@@ -15,7 +15,15 @@ import {
 } from "node:http";
 import * as crypto from "node:crypto";
 import type { Corridor } from "@corridor/manifest";
-import { execute, type EngineDeps } from "@corridor/engine";
+import { execute, type EngineDeps, type ExecuteOptions } from "@corridor/engine";
+import {
+  ALL_PRICE_LABELS,
+  planRoutes,
+  type PriceLabel,
+  type RoutePlanningOptions,
+  type RoutePolicy,
+  type RouteRequest as PlanRouteRequest,
+} from "@corridor/router";
 import {
   constantTimeEqual,
   err,
@@ -26,6 +34,32 @@ import {
   type PartyRef,
   type PaymentIntent,
 } from "@corridor/types";
+import {
+  parseChosenRouteOption,
+  signRouteOption,
+  verifyRouteOption,
+  type ChosenRouteOption,
+  type ChosenRouteOptionPayload,
+  type ChosenRouteOptionQuote,
+  type RouteOptionRejection,
+} from "./route-option";
+
+export { signRouteOption, verifyRouteOption };
+export { planRoutes };
+export type {
+  DroppedRoute,
+  PlannedRouteOption,
+  RateHistorySource,
+  RoutePlan,
+  RoutePlanningContext,
+  RoutePlanningOptions,
+} from "@corridor/router";
+export type {
+  ChosenRouteOption,
+  ChosenRouteOptionPayload,
+  ChosenRouteOptionQuote,
+  RouteOptionRejection,
+};
 
 export interface RateLimitOptions {
   /** Bucket size (max burst). */
@@ -98,6 +132,17 @@ export interface ServiceOptions {
    * Timeout in milliseconds for each individual readiness check. Default 5000 ms.
    */
   readinessTimeoutMs?: number;
+  /**
+   * HMAC-SHA256 key used to verify signed `routeOption` payloads submitted on
+   * `POST /payments`. Fails closed when omitted and a client submits `routeOption`.
+   */
+  routeOptionSecret?: string;
+  /**
+   * Dependencies for `POST /routes` (RFC 0004 route planning). Without them the
+   * endpoint answers 501: a planner needs an attestation source, because it
+   * never offers an anchor nobody has vouched for. See `RoutePlanningOptions`.
+   */
+  routePlanning?: RoutePlanningOptions;
 }
 
 /** Default cap on a buffered request body. A payment intent is well under 1 KiB. */
@@ -232,6 +277,14 @@ export const STATUS_BY_CODE: Record<CorridorErrorCode, number> = {
   // like CORRIDOR_HALTED: a well-formed request refused because no trusted
   // route is available, not a fault in the caller's input or in this server.
   ROUTE_REFUSED: 503,
+  // Raised by the service before the engine runs. The response status follows the
+  // failed check (400 bad signature, 409 expired, 422 otherwise); 422 is the default.
+  ROUTE_OPTION_INVALID: 422,
+  // A run that has reached settling was resumed against a different receiving
+  // domain than the one it opened with. 409: the run is pinned once settlement
+  // starts, so the re-route is a conflict the caller cannot resolve by retrying
+  // the same key — the stored run is left untouched and resumable. See RFC 0004.
+  ROUTE_PINNED: 409,
 };
 
 /** Token-bucket rate limiter, keyed per client. In-memory; swap for Redis at scale. */
@@ -306,7 +359,12 @@ const PAYMENT_FIELDS = new Set([
   "recipient",
   "sourceAmount",
   "destinationFields",
+  "routeOption",
 ]);
+
+export type ParsedPaymentIntent = PaymentIntent & {
+  routeOption?: ChosenRouteOption;
+};
 
 /** idempotencyKey becomes a Postgres primary key and a log field. Bounded and
  *  charset-checked here the same way the web route bounds it (web/app/api/payments/route.ts):
@@ -375,7 +433,7 @@ function parseParty(
  * error mapping follows): field names and bounds, never upstream URLs or
  * response bodies.
  */
-export function parsePaymentBody(o: unknown): Outcome<PaymentIntent, PaymentBodyError> {
+export function parsePaymentBody(o: unknown): Outcome<ParsedPaymentIntent, PaymentBodyError> {
   if (!isPlainObject(o)) {
     return reject("<body>", "expected a JSON object");
   }
@@ -458,6 +516,15 @@ export function parsePaymentBody(o: unknown): Outcome<PaymentIntent, PaymentBody
     }
   }
 
+  let routeOption: ChosenRouteOption | undefined;
+  if (o.routeOption !== undefined) {
+    const parsedOption = parseChosenRouteOption(o.routeOption);
+    if (!parsedOption.ok) {
+      return reject("routeOption", parsedOption.error);
+    }
+    routeOption = parsedOption.value;
+  }
+
   return ok({
     idempotencyKey,
     corridorId,
@@ -465,6 +532,158 @@ export function parsePaymentBody(o: unknown): Outcome<PaymentIntent, PaymentBody
     recipient,
     sourceAmount,
     ...(destinationFields ? { destinationFields } : {}),
+    ...(routeOption ? { routeOption } : {}),
+  });
+}
+
+/** The only top-level fields POST /routes accepts: RFC 0004's `RouteRequest`. */
+const ROUTE_FIELDS = new Set([
+  "sourceAmount",
+  "destAsset",
+  "destCountry",
+  "payoutMethod",
+  "policy",
+]);
+const POLICY_FIELDS = new Set([
+  "allowedLabels",
+  "guaranteeEstimates",
+  "estimateWindowDays",
+  "estimateMarginBps",
+]);
+const MAX_ASSET_ID = 128;
+const MAX_PAYOUT_METHOD = 64;
+const MAX_ESTIMATE_WINDOW_DAYS = 90;
+const COUNTRY_PATTERN = /^[A-Za-z]{2}$/;
+
+function parseRoutePolicy(raw: unknown): Outcome<RoutePolicy, PaymentBodyError> {
+  if (!isPlainObject(raw)) return reject("policy", "expected an object");
+  for (const key of Object.keys(raw)) {
+    if (!POLICY_FIELDS.has(key)) return reject(`policy.${key}`, "unknown field");
+  }
+  const policy: {
+    allowedLabels?: PriceLabel[];
+    guaranteeEstimates?: boolean;
+    estimateWindowDays?: number;
+    estimateMarginBps?: number;
+  } = {};
+  if (raw.allowedLabels !== undefined) {
+    const labels = raw.allowedLabels;
+    if (!Array.isArray(labels)) {
+      return reject("policy.allowedLabels", "expected an array of price labels");
+    }
+    for (const label of labels) {
+      if (!(ALL_PRICE_LABELS as readonly unknown[]).includes(label)) {
+        return reject(
+          "policy.allowedLabels",
+          "each label must be locked, indicative or estimated",
+        );
+      }
+    }
+    if (new Set(labels).size !== labels.length) {
+      return reject("policy.allowedLabels", "must not repeat a label");
+    }
+    policy.allowedLabels = labels as PriceLabel[];
+  }
+  if (raw.guaranteeEstimates !== undefined) {
+    if (typeof raw.guaranteeEstimates !== "boolean") {
+      return reject("policy.guaranteeEstimates", "expected a boolean");
+    }
+    policy.guaranteeEstimates = raw.guaranteeEstimates;
+  }
+  if (raw.estimateWindowDays !== undefined) {
+    const days = raw.estimateWindowDays;
+    if (
+      !Number.isInteger(days) ||
+      (days as number) < 1 ||
+      (days as number) > MAX_ESTIMATE_WINDOW_DAYS
+    ) {
+      return reject(
+        "policy.estimateWindowDays",
+        `must be an integer from 1 to ${MAX_ESTIMATE_WINDOW_DAYS}`,
+      );
+    }
+    policy.estimateWindowDays = days as number;
+  }
+  if (raw.estimateMarginBps !== undefined) {
+    const bps = raw.estimateMarginBps;
+    if (!Number.isInteger(bps) || (bps as number) < 0 || (bps as number) > 9_999) {
+      return reject("policy.estimateMarginBps", "must be an integer from 0 to 9999");
+    }
+    policy.estimateMarginBps = bps as number;
+  }
+  return ok(policy);
+}
+
+/**
+ * Parse a POST /routes body: RFC 0004's `RouteRequest`, strictly, with the same
+ * `{field, reason}` errors as POST /payments. The amount's syntax is checked by
+ * the caller (422 `AMOUNT_INVALID`), exactly as for a payment.
+ */
+export function parseRoutesBody(o: unknown): Outcome<PlanRouteRequest, PaymentBodyError> {
+  if (!isPlainObject(o)) {
+    return reject("<body>", "expected a JSON object");
+  }
+  for (const key of Object.keys(o)) {
+    if (!ROUTE_FIELDS.has(key)) {
+      return reject(key, "unknown field");
+    }
+  }
+
+  const rawSourceAmount = o.sourceAmount;
+  if (!isPlainObject(rawSourceAmount)) {
+    return reject("sourceAmount", "expected an object with asset and amount strings");
+  }
+  if (typeof rawSourceAmount.asset !== "string") {
+    return reject("sourceAmount.asset", "expected a string");
+  }
+  if (rawSourceAmount.asset.length === 0 || rawSourceAmount.asset.length > MAX_ASSET_ID) {
+    return reject("sourceAmount.asset", `must be 1-${MAX_ASSET_ID} characters`);
+  }
+  if (typeof rawSourceAmount.amount !== "string") {
+    return reject("sourceAmount.amount", "expected a string");
+  }
+  const sourceAmount = { asset: rawSourceAmount.asset, amount: rawSourceAmount.amount };
+
+  const destAsset = o.destAsset;
+  if (typeof destAsset !== "string") {
+    return reject("destAsset", "expected a string");
+  }
+  if (destAsset.length === 0 || destAsset.length > MAX_ASSET_ID) {
+    return reject("destAsset", `must be 1-${MAX_ASSET_ID} characters`);
+  }
+
+  const destCountry = o.destCountry;
+  if (typeof destCountry !== "string") {
+    return reject("destCountry", "expected a string");
+  }
+  if (!COUNTRY_PATTERN.test(destCountry)) {
+    return reject("destCountry", "must be an ISO 3166-1 alpha-2 code");
+  }
+
+  let payoutMethod: string | undefined;
+  if (o.payoutMethod !== undefined) {
+    if (typeof o.payoutMethod !== "string") {
+      return reject("payoutMethod", "expected a string");
+    }
+    if (o.payoutMethod.length === 0 || o.payoutMethod.length > MAX_PAYOUT_METHOD) {
+      return reject("payoutMethod", `must be 1-${MAX_PAYOUT_METHOD} characters`);
+    }
+    payoutMethod = o.payoutMethod;
+  }
+
+  let policy: RoutePolicy | undefined;
+  if (o.policy !== undefined) {
+    const parsedPolicy = parseRoutePolicy(o.policy);
+    if (!parsedPolicy.ok) return parsedPolicy;
+    policy = parsedPolicy.value;
+  }
+
+  return ok({
+    sourceAmount,
+    destAsset,
+    destCountry: destCountry.toUpperCase(),
+    ...(payoutMethod !== undefined ? { payoutMethod } : {}),
+    ...(policy !== undefined ? { policy } : {}),
   });
 }
 
@@ -667,14 +886,53 @@ export function createService(options: ServiceOptions): Service {
           },
         };
       }
+
+      const { routeOption, ...paymentIntent } = intent;
+      // A locked option carries the quote the sender was shown. It goes to the engine as
+      // ExecuteOptions.quote (#733), which honours it and refuses it once expired
+      // (QUOTE_EXPIRED) instead of re-quoting at a different rate.
+      let pinnedQuote: ExecuteOptions["quote"];
+      if (routeOption !== undefined) {
+        const verified = verifyRouteOption(routeOption, options.routeOptionSecret, {
+          corridorId: paymentIntent.corridorId,
+          sourceAmount: paymentIntent.sourceAmount,
+          receivingDomain: corridor.dest.endpoints.home_domain,
+          nowMs: now(),
+        });
+        if (!verified.ok) {
+          return {
+            status: verified.error.status,
+            body: {
+              error: "ROUTE_OPTION_INVALID",
+              reason: verified.error.code,
+              field: "routeOption",
+              message: verified.error.message,
+            },
+          };
+        }
+        if (verified.value.label === "locked" && verified.value.quote) {
+          const pinned = verified.value.quote;
+          pinnedQuote = {
+            id: pinned.id,
+            price: pinned.price,
+            expiresAt: pinned.expiresAt,
+            sourceAmount: pinned.sourceAmount,
+            destAmount: pinned.destAmount,
+            ...(pinned.fee ? { fee: pinned.fee } : {}),
+            firm: true,
+          };
+        }
+      }
+
       // Owner comes from the VALIDATED bearer, never from the body — a client
       // must not be able to claim another tenant's runs by asking.
       // The request id travels with it: every log line and audit entry the run
       // produces is stamped with the same id this response echoes.
-      const p = execute(intent, corridor, options.deps, {
+      const p = execute(paymentIntent, corridor, options.deps, {
         owner: presentedKey,
         requestId: ctx.requestId,
         ...(ctx.traceparent ? { traceparent: ctx.traceparent } : {}),
+        ...(pinnedQuote ? { quote: pinnedQuote } : {}),
       });
       trackExecution(intent.idempotencyKey, p);
       const result = await p;
@@ -685,6 +943,59 @@ export function createService(options: ServiceOptions): Service {
         status: STATUS_BY_CODE[result.error.code] ?? 500,
         body: { error: result.error.code, message: result.error.message },
       };
+    }
+
+    // --- POST /routes ---
+    // RFC 0004 route planning: ranked options for a payment, before paying.
+    // Read-only at the anchors (a firm quote is requested, never accepted), so
+    // it carries no idempotency key. Same auth and rate limit as /payments.
+    if (req.method === "POST" && path === "/routes") {
+      if (draining) {
+        return { status: 503, body: { error: "draining" } };
+      }
+      if (!options.routePlanning) {
+        return {
+          status: 501,
+          body: {
+            error: "ROUTE_PLANNING_UNCONFIGURED",
+            message: "route planning is not configured on this service",
+          },
+        };
+      }
+      const parsed = parseRoutesBody(req.body);
+      if (!parsed.ok) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid route request",
+            field: parsed.error.field,
+            reason: parsed.error.reason,
+          },
+        };
+      }
+      if (!isSettleableAmount(parsed.value.sourceAmount.amount)) {
+        return {
+          status: 422,
+          body: {
+            error: "AMOUNT_INVALID",
+            field: "sourceAmount.amount",
+            message: "amount must be a positive decimal",
+          },
+        };
+      }
+      const plan = await planRoutes(
+        parsed.value,
+        [...options.corridors.values()],
+        options.routePlanning,
+        {
+          ...(options.deps.health ? { health: options.deps.health } : {}),
+          ...(options.deps.unprovenMaxAmount !== undefined
+            ? { unprovenMaxAmount: options.deps.unprovenMaxAmount }
+            : {}),
+          now,
+        },
+      );
+      return { status: 200, body: plan };
     }
 
     // --- POST /callbacks/sep31/:corridorId ---
@@ -749,6 +1060,22 @@ export function createService(options: ServiceOptions): Service {
       if (!run || (options.apiKeys && !ownerMatches(run.owner, presentedKey))) {
         return { status: 404, body: { error: "not found" } };
       }
+      const corridor = options.corridors.get(run.corridorId);
+      const runRoute = run as typeof run & {
+        receivingDomain?: string;
+        routeProtocol?: string;
+        priceLabel?: "locked" | "indicative" | "estimated";
+      };
+      const receivingDomain = runRoute.receivingDomain ?? corridor?.dest.endpoints.home_domain;
+      const protocol = runRoute.routeProtocol ?? corridor?.dest.protocol;
+      const priceLabel =
+        runRoute.priceLabel ??
+        (run.quoteFirm === true
+          ? "locked"
+          : run.quoteFirm === false
+            ? "indicative"
+            : undefined);
+
       return {
         status: 200,
         body: {
@@ -757,10 +1084,13 @@ export function createService(options: ServiceOptions): Service {
           state: run.state,
           transactionId: run.transactionId,
           stellarTxHash: run.stellarTxHash,
+          ...(receivingDomain && protocol ? { route: { receivingDomain, protocol } } : {}),
+          ...(priceLabel ? { price: { label: priceLabel } } : {}),
           // Only the error CODE, never the stored message: lastError is
           // `${code}: ${message}` and the message carries anchor URLs, upstream
           // HTTP bodies and other internals the caller has no business seeing.
           error: errorCode(run.lastError),
+          ...(run.estimateGap !== undefined ? { estimateGap: run.estimateGap } : {}),
         },
       };
     }
