@@ -15,6 +15,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 ### Changed — Banxa probe findings (#659)
 
 - `contracts/anchors.json` records that `stellar-sep-24.banxa.com` answers `toml_fetch` with HTTP 403.
+
 ### Added — onboarding guide, non-engineer glossary, and smart router price label docs ([#642](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/642), [#705](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/705), [#706](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/706))
 
 - Added `docs/onboarding.md` (#642): guide for sending businesses detailing receiver KYB checks, company profile and customer data collection (SEP-12), exporter technical integration, lane pre-flight verification, and legal/licensing boundaries.
