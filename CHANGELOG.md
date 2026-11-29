@@ -12,6 +12,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `corridor new --from-registry <domain>` writes a draft manifest from the on-chain attestation.
   What the registry does not hold is left as a `TODO` that fails validation.
 - An "Add my anchor" issue template and a README section on asking to be listed.
+### Added — lane check cache (#633)
+
+- `LaneCheckCache` in `@corridor/router` keeps a lane check result for 24 hours and refreshes it in
+  the background, never serving one more than 48 hours old. `unknown` results are not cached.
+
+### Changed — Banxa probe findings (#659)
+
+- `contracts/anchors.json` records that `stellar-sep-24.banxa.com` answers `toml_fetch` with HTTP 403.
 
 ### Added — onboarding guide, non-engineer glossary, and smart router price label docs ([#642](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/642), [#705](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/705), [#706](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/706))
 
