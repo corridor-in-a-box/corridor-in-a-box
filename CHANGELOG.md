@@ -7,6 +7,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — mainnet preparation: probe workflow, testnet host guide, attestation window
+
+- `.github/workflows/probe-mainnet-anchors.yml` probes the anchor fleet daily, read-only, and
+  uploads the results as an artifact (#699).
+- `docs/testnet-host-deployment.md` describes running the service and rate collector on an
+  always-on testnet host (#695), with tests for `GET /readyz`.
+- `docs/mainnet-registry.md` records the state of the 4-week attestation window (#697).
+
 ### Added — a reference FX source for rate history ([#592](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/592))
 
 - `docs/reference-fx-sources.md` compares four reference FX sources on coverage (NGN, ZAR, MXN,
