@@ -14,6 +14,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - Confirmed that none of the four anchors hosts an active `stellar.toml`, advertises SEPs, or serves
   a SEP-31 receive endpoint.
 - Recorded dated technical findings in `contracts/anchors.json` and added regression tests in `tests/probe-anchor-apac-findings.test.ts`.
+
 ### Added — a reference FX source for rate history ([#592](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/592))
 
 - `docs/reference-fx-sources.md` compares four reference FX sources on coverage (NGN, ZAR, MXN,
