@@ -11,6 +11,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 - The dashboard lists anchors whose `stellar.toml` was read first. An anchor whose toml was never
   probed now says "stellar.toml not probed" instead of "no SEP endpoints".
+
 ### Added — mainnet preparation: probe workflow, testnet host guide, attestation window
 
 - `.github/workflows/probe-mainnet-anchors.yml` probes the anchor fleet daily, read-only, and
