@@ -11,6 +11,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 - The dashboard lists anchors whose `stellar.toml` was read first. An anchor whose toml was never
   probed now says "stellar.toml not probed" instead of "no SEP endpoints".
+
 ### Added — `corridor new --from-registry` and an anchor listing request (#670, #671)
 
 - `corridor new --from-registry <domain>` writes a draft manifest from the on-chain attestation.
