@@ -14,6 +14,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `docs/testnet-host-deployment.md` describes running the service and rate collector on an
   always-on testnet host (#695), with tests for `GET /readyz`.
 - `docs/mainnet-registry.md` records the state of the 4-week attestation window (#697).
+
 ### Changed — anchor probe findings documented for Arf, OwlPay, Lightnet, and Mercuryo ([#658](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/658), [#657](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/657), [#656](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/656), [#655](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/655))
 
 - Probed `arf.one` (#658), `owlting.com` (#657), `lightnet.io` (#656), and `mercuryo.io` (#655): all four
