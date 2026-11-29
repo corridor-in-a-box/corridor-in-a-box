@@ -13,6 +13,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   transaction, read from the recorded history.
 - Docs now say the payment walkthrough runs the real `@corridor/engine` with mock adapters.
 - CI checks markdown links when a pull request changes a `.md` file.
+### Added — `corridor new --from-registry` and an anchor listing request (#670, #671)
+
+- `corridor new --from-registry <domain>` writes a draft manifest from the on-chain attestation.
+  What the registry does not hold is left as a `TODO` that fails validation.
+- An "Add my anchor" issue template and a README section on asking to be listed.
 
 ### Added — lane check cache (#633)
 
