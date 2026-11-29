@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { Networks } from "@stellar/stellar-sdk";
-import { manifestFromProbe, manifestFromAttestation } from "@corridor/manifest";
+import { manifestFromProbe, manifestFromAttestation, attestsSep31 } from "@corridor/manifest";
 import { probeAnchor, sepBit, tomlValue } from "@corridor/probe";
 import { AnchorRegistry, type AnchorAttestation } from "@corridor/registry";
 import deploymentsData from "../../../contracts/deployments.json";
@@ -125,6 +125,7 @@ export async function newCommand(
     parsed.value;
 
   if (fromRegistry) {
+    // One flag picks both the registry that is read and the network the draft settles on.
     const net = network ?? "testnet";
     const deployments = deploymentsData as unknown as Record<
       string,
@@ -155,9 +156,7 @@ export async function newCommand(
       return EXIT_FAILED;
     }
 
-    const sep31Passed =
-      attestation.seps.includes(31) && attestation.probesPassed.includes("sep31_info");
-    if (!sep31Passed && !allowNotRunnable) {
+    if (!attestsSep31(attestation) && !allowNotRunnable) {
       console.error(
         `✗ anchor "${domain}" does not attest serving SEP-31 (requires SEP-31 advertised and sep31_info probe passed). Consider SEP-6 or SEP-24 support, or re-run with --allow-not-runnable.`,
       );
@@ -168,7 +167,7 @@ export async function newCommand(
     try {
       yamlText = manifestFromAttestation(attestation, {
         sourceAsset,
-        network,
+        network: net,
         allowNotRunnable,
       });
     } catch (e) {
