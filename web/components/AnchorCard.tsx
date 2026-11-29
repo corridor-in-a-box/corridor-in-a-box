@@ -2,15 +2,12 @@ import { CircleCheck, CircleSlash, CircleHelp, Clock, ExternalLink } from "lucid
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { CopyButton } from "@/components/CopyButton";
-import {
-  PROBE_NAMES,
-  REGISTRY_NETWORK,
-  STALE_AFTER_LEDGERS,
-  type AnchorAttestation,
-} from "@/lib/registry";
+import { NetworkBadge } from "@/components/NetworkBadge";
+import { PROBE_NAMES, STALE_AFTER_LEDGERS, type AnchorAttestation } from "@/lib/registry";
 import { approxLedgerDuration } from "@/lib/freshness";
+import { anchorCardCopy } from "@/lib/anchor-card-copy";
 import { addressUrl, ledgerUrl, shortAddress } from "@/lib/explorer";
-import { NO_TOML_HASH, canJudgeSep31, displayTomlHash, sepSummary } from "@/lib/anchor-status";
+import type { NetworkId } from "@/lib/network";
 
 /**
  * One attested anchor.
@@ -20,42 +17,69 @@ import { NO_TOML_HASH, canJudgeSep31, displayTomlHash, sepSummary } from "@/lib/
  * when someone called it. Showing only the first is what made a corridor
  * pointing at a non-existent domain look healthy.
  *
- * The same goes for an empty SEP list: when the probe could not read the
- * stellar.toml, the card says so instead of claiming the anchor has no endpoints.
+ * `network` is the registry the attestation was read from. The card says so, and
+ * its ledger and attester links go to that network's explorer: the same domain can
+ * be attested on testnet and on mainnet, and those are different facts.
  */
-export function AnchorCard({ anchor }: { anchor: AnchorAttestation }) {
+export function AnchorCard({
+  anchor,
+  network,
+}: {
+  anchor: AnchorAttestation;
+  network: NetworkId;
+}) {
   const stale = anchor.staleness > STALE_AFTER_LEDGERS;
-  // Green requires the capability to be advertised AND probed green AND fresh.
-  const usable = anchor.servesSep31 && !stale;
-  const tomlHash = displayTomlHash(anchor);
+  const copy = anchorCardCopy(anchor, stale);
 
   return (
     <Card className="flex flex-col gap-4">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="truncate font-mono text-sm font-semibold">{anchor.domain}</h3>
-          <div className="mt-1 text-sm text-secondary-text">
-            {sepSummary(anchor)}
-          </div>
+          <div className="mt-1 text-sm text-secondary-text">{copy.sepsLabel}</div>
         </div>
-        {usable ? (
-          <Badge variant="success">
-            <CircleCheck size={12} /> serves SEP-31
-          </Badge>
-        ) : anchor.servesSep31 ? (
-          <Badge variant="warning">
-            <Clock size={12} /> stale
-          </Badge>
-        ) : canJudgeSep31(anchor) ? (
-          <Badge variant="default">
-            <CircleSlash size={12} /> no SEP-31
-          </Badge>
-        ) : (
-          <Badge variant="default">
-            <CircleHelp size={12} /> SEP-31 unknown
-          </Badge>
-        )}
+        <div className="flex shrink-0 flex-col items-end gap-1.5">
+          {copy.badge === "serves-sep31" ? (
+            <Badge variant="success">
+              <CircleCheck size={12} /> serves SEP-31
+            </Badge>
+          ) : copy.badge === "stale" ? (
+            <Badge variant="warning">
+              <Clock size={12} /> stale
+            </Badge>
+          ) : copy.badge === "unreachable" ? (
+            <Badge variant="default">
+              <CircleHelp size={12} /> stellar.toml unreachable
+            </Badge>
+          ) : copy.badge === "not-probed" ? (
+            <Badge variant="default">
+              <CircleHelp size={12} /> SEP-31 unknown
+            </Badge>
+          ) : (
+            <Badge variant="default">
+              <CircleSlash size={12} /> no SEP-31
+            </Badge>
+          )}
+          <NetworkBadge network={network} />
+        </div>
       </div>
+
+      {(anchor.countries?.length ?? 0) > 0 || (anchor.receiveAssets?.length ?? 0) > 0 ? (
+        <dl className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-secondary-text">
+          {anchor.receiveAssets && anchor.receiveAssets.length > 0 && (
+            <div className="flex items-center gap-1">
+              <dt className="font-medium text-primary-text">Receives (probed)</dt>
+              <dd className="font-mono">{anchor.receiveAssets.join(", ")}</dd>
+            </div>
+          )}
+          {anchor.countries && anchor.countries.length > 0 && (
+            <div className="flex items-center gap-1">
+              <dt className="font-medium text-primary-text">Countries (declared)</dt>
+              <dd className="font-mono">{anchor.countries.join(", ")}</dd>
+            </div>
+          )}
+        </dl>
+      ) : null}
 
       {/* Per-probe results. A probe that was never run is rendered differently
           from one that ran and failed — "we didn't check" and "it doesn't work"
@@ -90,7 +114,7 @@ export function AnchorCard({ anchor }: { anchor: AnchorAttestation }) {
         <div>
           attested at ledger{" "}
           <a
-            href={ledgerUrl(REGISTRY_NETWORK, anchor.attestedLedger)}
+            href={ledgerUrl(network, anchor.attestedLedger)}
             target="_blank"
             rel="noreferrer"
             aria-label={`Ledger ${anchor.attestedLedger} on stellar.expert (opens in a new tab)`}
@@ -106,7 +130,7 @@ export function AnchorCard({ anchor }: { anchor: AnchorAttestation }) {
         <div className="flex items-center gap-1">
           attested by{" "}
           <a
-            href={addressUrl(REGISTRY_NETWORK, anchor.attester)}
+            href={addressUrl(network, anchor.attester)}
             target="_blank"
             rel="noreferrer"
             title={anchor.attester}
@@ -119,17 +143,15 @@ export function AnchorCard({ anchor }: { anchor: AnchorAttestation }) {
         </div>
         <div className="flex min-w-0 items-center gap-1">
           <span className="shrink-0">toml sha256</span>
-          {tomlHash ? (
+          {copy.tomlHash ? (
             <>
-              <span className="truncate font-mono" title={tomlHash}>
-                {tomlHash}
+              <span className="truncate font-mono" title={copy.tomlHash}>
+                {copy.tomlHash}
               </span>
-              <CopyButton value={tomlHash} label="toml sha256" />
+              <CopyButton value={copy.tomlHash} label="toml sha256" />
             </>
           ) : (
-            <span className="font-mono" title="stellar.toml was not fetched, so there is no hash">
-              {NO_TOML_HASH}
-            </span>
+            <span className="font-mono text-secondary-text" title="stellar.toml was never fetched">—</span>
           )}
         </div>
       </div>
