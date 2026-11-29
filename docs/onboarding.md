@@ -1,6 +1,6 @@
 # Onboarding Guide for Sending Businesses
 
-This document explains how a sending business (remittance operator, payment service provider, or corporate sender) onboard with receiving anchors using `corridor-in-a-box`, how lane readiness is checked, and where the boundaries of technical orchestration and legal responsibility lie.
+This document explains how a sending business (remittance operator, payment service provider, or corporate sender) onboards with receiving anchors using `corridor-in-a-box`, how lane readiness is checked, and where the boundaries of technical orchestration and legal responsibility lie.
 
 ---
 
@@ -55,7 +55,7 @@ Sending businesses integrate their existing accounting, ERP, or payment initiati
 - **HTTP Service API**: The `@corridor/service` package provides an authenticated, rate-limited HTTP server exposing `POST /payments`, `GET /payments/:id`, and `/readyz` health endpoints conforming to OpenAPI 3.1.
 - **CLI Workflow**: Operators can run dry-runs and automated verification using `corridor plan` and `corridor canary`.
 - **Database & Idempotency Store**: Payments are secured with durable Postgres idempotency keys (`idempotency_key`), preventing duplicate payouts during network interruptions or worker restarts.
-- **Key Management**: Signing secrets for on-chain settlement are managed via hardware security modules or cloud KMS providers (`AwsKmsSigner`, `GcpKmsSigner`, or `VaultTransitSigner`), ensuring private keys never touch application memory.
+- **Key Management**: Signing secrets for on-chain settlement can be held by a KMS or vault (`AwsKmsSigner`, `GcpKmsSigner`, or `VaultTransitSigner`), so the private key stays inside that system. The local signer, which reads a secret from the environment, does hold the key in memory and is for testnet use. See [key management](key-management.md).
 
 ---
 

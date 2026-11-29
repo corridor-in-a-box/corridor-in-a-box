@@ -34,6 +34,11 @@ Everything in this repo is publishable as-is.
 > optional, separate on-chain oracle for publishing corridor data — never as part
 > of moving money.
 
+**Custody.** The project never holds your funds, or a key that can move them. Each
+business runs the engine against its own account with its own signer. Who holds the
+money at each step, and what the project does and does not do, is in
+[docs/custody.md](./docs/custody.md).
+
 ## Quickstart
 
 ```bash
@@ -42,8 +47,10 @@ pnpm lint               # eslint + prettier
 pnpm typecheck          # whole monorepo, one tsc pass
 pnpm test               # vitest: engine, manifest, money, sep31, stellar, …
 pnpm example            # run a payment end-to-end (mocked anchor + settle)
+pnpm example:plan-and-pay   # quote three mock anchors, rank them, pay the best one
 pnpm mock:anchor        # scriptable local SEP-1/10/12/31/38 anchor (stall, KYC reject, refund, …): the quickest full corridor
 pnpm cli plan corridors/reference.corridor.yaml   # offline pre-flight / liveness check
+pnpm cli routes --amount 100 --to NGN --country NG # what the planner would offer, and why; sends nothing
 CORRIDOR_SIGNER_SECRET=S… pnpm cli canary corridors/reference.corridor.yaml \
   --amount 1.00 --dry-run                          # real anchor up to the pre-settle gate, no payment
 CORRIDOR_SIGNER_SECRET=S… pnpm cli canary corridors/reference.corridor.yaml \
@@ -86,14 +93,16 @@ packages/
   service/       thin HTTP API over the engine (auth + rate limiting, an
                  OpenAPI 3.1 spec, an optional Redis limiter), zero deps
   otel/          OpenTelemetry adapters for the engine's Metrics and Logger
-  cli/           validate a manifest; print an offline runnability plan
+  cli/           validate a manifest; print an offline runnability plan;
+                 `routes` shows the ranked RFC 0004 route options
 corridors/       the manifests — ALL corridor-specifics live here,
                  nowhere else (README.md there catalogues them)
 contracts/       Soroban registry + attester contracts
 scripts/         reference-anchor.sh, assert-testnet-corridor.ts, the
                  corridor catalog, adapter scaffold and release checks
-docs/            threat model, key management, onboarding, glossary, bespoke adapters,
-                 "why not Anchor Platform", SEP coverage, operations, …
+docs/            onboarding, glossary, route planner guide, threat model,
+                 key management, bespoke adapters, "why not Anchor Platform",
+                 SEP coverage, operations, rate history (docs/rate-history.md), …
 examples/        runnable end-to-end demos, the service launcher and a
                  scriptable mock anchor (`pnpm mock:anchor`)
 ```
@@ -110,10 +119,12 @@ Three boundaries do the work:
    in this repo.
 3. **router seam** — the open repo ships the `RouteResolver` interface plus two
    resolvers: `StaticRouteResolver` (trust the manifest) and
-   `RegistryRouteResolver` (require a fresh on-chain attestation). A
-   health-/rate-weighted resolver could be supplied separately; it is not
-   included or injected by this repo. The interface is the seam for that
-   possible future component.
+   `RegistryRouteResolver` (require a fresh on-chain attestation). See
+   [docs/route-planner.md](./docs/route-planner.md) for how routes are evaluated,
+   ranked, and resolved, and [docs/route-resolver.md](./docs/route-resolver.md)
+   for the module loader contract. A health-/rate-weighted resolver could be
+   supplied separately; it is not included or injected by this repo. The
+   interface is the seam for that possible future component.
 
 ## Routing and Price Labels
 
@@ -125,7 +136,7 @@ Every route option carries a plain **price label** indicating how its exchange r
 - **`indicative`**: A prevailing market price queried from an anchor's live price feed (SEP-38 `GET /price`) when the anchor does not offer firm quotes. It reflects current market conditions, but the final received amount may adjust if market rates move before settlement.
 - **`estimated`**: A fallback price projection calculated from historical corridor rate data when an anchor provides neither a firm quote nor a live `/price` endpoint.
 
-For details on the resolver interface and planner conformance, see [docs/route-resolver.md](./docs/route-resolver.md). For business onboarding and legal responsibilities, see [docs/onboarding.md](./docs/onboarding.md). For plain-language definitions of all terminology, see the [Glossary](./docs/glossary.md).
+For how routes are ranked, see the [route planner guide](./docs/route-planner.md); for the resolver interface and planner conformance, see [docs/route-resolver.md](./docs/route-resolver.md). For business onboarding and legal responsibilities, see [docs/onboarding.md](./docs/onboarding.md). For plain-language definitions of all terminology, see the [Glossary](./docs/glossary.md).
 
 ## Corridor sequencing
 
@@ -257,6 +268,11 @@ listing, and the country the anchor **declared** in its own
 itself, verified by nobody. Both are written by a separate `attest_meta` call,
 under their own storage key and their own cooldown, so an attester already in the
 field keeps working and a sweep can write both halves in one ledger.
+
+The receive list is written once more with the `min_amount` and `max_amount` the
+anchor stated beside each asset (`attest_receive`, read back with `get_receive`),
+so a planner can rule a lane out by amount without calling the anchor. A bound the
+anchor did not state is absent, never zero.
 
 The two lines above read `not recorded` and `no country declared` because that
 record was written before the metadata existed. That is the case the design has
@@ -479,6 +495,16 @@ real](#proof-the-settle-leg-is-real) above (ledger 4024693). `reconcile →
 completed` was proven against the reference anchor on 2026-11-16 (see the update
 in [Proof against a real SEP-31 anchor](#proof-against-a-real-sep-31-anchor)),
 which closes Phase 1. No payment has moved through a third-party anchor yet.
+
+## Fork the send app
+
+The `web/` app is a complete send starter: a sender picks a corridor, sends
+testnet funds and watches the payment arrive, state by state. To copy and
+rebrand it, read [the send-app fork guide](./docs/send-app-fork-guide.md) — it
+covers what to change, how to point the app at a real `@corridor/service`, and
+the two things a fork cannot copy: **your own money-transmission licence and
+your own KMS-backed signing key**. The app is testnet only; real money is your
+licence and your key, not this repo's.
 
 ## License
 
