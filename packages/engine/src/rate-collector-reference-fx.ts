@@ -55,6 +55,8 @@ export const DEFAULT_ECB_MARGIN_BPS = 200;
 export const ECB_MAX_DATE_GAP_DAYS = 4;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** A host that does not answer must not hang the collector's tick. */
+const FETCH_TIMEOUT_MS = 10_000;
 const CURRENCY_RE = /^[A-Z]{3}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DECIMAL_RE = /^\d+(?:\.\d+)?$/;
@@ -222,6 +224,7 @@ export async function fetchCurrencyApiFile(
     try {
       const res = await (options.fetch ?? fetch)(url, {
         headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
       if (!res.ok) {
         failures.push(`HTTP ${res.status} for ${url}`);
@@ -259,7 +262,10 @@ export async function fetchEcbDaily(
   options: CollectReferenceFxOptions = {},
 ): Promise<EcbDailyRates> {
   const url = options.ecbUrl ?? ECB_DAILY_URL;
-  const res = await (options.fetch ?? fetch)(url, { headers: { accept: "application/xml" } });
+  const res = await (options.fetch ?? fetch)(url, {
+    headers: { accept: "application/xml" },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
   if (!res.ok) throw new Error(`ECB daily rates failed: HTTP ${res.status} for ${url}`);
   return parseEcbDaily(await res.text());
 }

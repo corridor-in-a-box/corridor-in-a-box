@@ -20,6 +20,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `pnpm rate:collector` runs the step for the pairs in `config/reference-fx-pairs.json`
   (`RATE_COLLECTOR_REFERENCE_FX_PAIRS` names another file), at most once an hour.
 - `docs/rate-history.md` names the source, the cross-check and the licence.
+
 ### Added — `corridor routes`: see the planner's ranked options from the CLI ([#619](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/619))
 
 - `corridor routes --amount 100 --to NGN --country NG` builds an RFC 0004 `RouteRequest`
