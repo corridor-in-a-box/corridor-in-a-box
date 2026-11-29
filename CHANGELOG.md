@@ -15,6 +15,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 ### Changed — Banxa probe findings (#659)
 
 - `contracts/anchors.json` records that `stellar-sep-24.banxa.com` answers `toml_fetch` with HTTP 403.
+
 ### Added — mainnet preparation: probe workflow, testnet host guide, attestation window
 
 - `.github/workflows/probe-mainnet-anchors.yml` probes the anchor fleet daily, read-only, and
