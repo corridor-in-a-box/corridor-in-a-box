@@ -16,6 +16,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 ### Changed — ClickPesa probe findings documented ([#652](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/652))
 
 - Re-probed `connect.clickpesa.com` (#652): recorded dated findings in `contracts/anchors.json` confirming `toml_fetch` fails due to DNS resolution failure (`getaddrinfo ENOTFOUND connect.clickpesa.com`).
+
 ### Changed — anchor probe findings documented for Arf, OwlPay, Lightnet, and Mercuryo ([#658](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/658), [#657](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/657), [#656](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/656), [#655](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/655))
 
 - Probed `arf.one` (#658), `owlting.com` (#657), `lightnet.io` (#656), and `mercuryo.io` (#655): all four
