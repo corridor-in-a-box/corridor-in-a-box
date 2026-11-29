@@ -144,6 +144,60 @@ and is the only state that may re-enter \`verifying\`. \`recovering\` and
 `,
   },
   {
+    slug: "route-planner",
+    title: "Route planner",
+    description: "How a route is chosen: steps, price labels, ranking and fallback.",
+    body: `# Route planner: how a route is chosen
+
+A sender says "send this amount to this country, in this currency". The route
+planner turns that into a ranked list of ways to pay, each with an honest price
+label and the reasons it ranked where it did. It only decides: the sending
+business's own signer executes the payment. The design is RFC 0004, sections 1, 2 and 5.
+
+\`@corridor/router\` ships the planner's types and most of its steps as building
+blocks, including ranking (\`rank()\`, #611) and the reliability score
+(\`reliability()\`, #612). The engine falls back to the next route before funds
+move (#626). \`planRoutes()\` wires the steps together (all but the lane check):
+\`POST /routes\` (#617) serves it and \`corridor routes\` (#619) runs it from the
+CLI. No class implementing \`RoutePlanner\` ships yet.
+
+## The steps
+
+1. **Candidates:** configured corridors whose destination matches the requested currency and country (\`candidates()\`).
+2. **Evidence:** keep only anchors with a fresh registry attestation; unknown is refused (\`filterByEvidence()\`).
+3. **Lane check:** keep only receiving anchors that have onboarded this sending business (\`checkLane()\`).
+4. **Limits:** drop anchors whose limits exclude the amount, or that need details the request cannot supply.
+5. **Health:** drop anchors whose circuit breaker is open.
+6. **Price:** ask each anchor for a price and label it. No price and too little history means unpriceable, ranked last.
+7. **Rank:** order the rest and return every option, dropped ones with their reason.
+
+## The three labels
+
+| Label | Shown to the sender as | Source |
+|---|---|---|
+| **\`locked\`** | "Recipient gets ₦X. Locked for 60 s." | A firm SEP-38 quote. |
+| **\`indicative\`** | "About ₦X. Final amount set at payout." | The anchor's current price, not promised. |
+| **\`estimated\`** | "At least ₦X (estimated)" if guaranteed, otherwise "About ₦X (estimated)" | Rate history: P25 of the last 7 days, minus a 0.5% margin. |
+
+## Ranking and fallback
+
+- **Ranking:** by what the recipient gets, priced cautiously (locked as quoted; indicative and estimated minus the margin), then by reliability (this business's own success rate on the anchor over 30 days, scaled down for an old attestation), then by speed. Deterministic, with reasons on every option.
+- **Fallback:** before funds move (quote refused, KYC rejected, or opening the transaction failed), the run fails and the engine tries the resolver's \`alternates\` as linked runs under \`<key>:alt1\`, \`<key>:alt2\`, up to \`maxAlternates\` (default 2). After settlement starts, never switch; recovery follows the refund path, and a resume that would change the anchor is refused with \`ROUTE_PINNED\`.
+
+## Route types in plain words
+
+- **SEP-31 (available):** anchor to anchor; the receiving anchor pays the recipient.
+- **SEP-6 (next):** the business withdraws straight to the recipient's account. *The third-party caveat:* SEP-6 was built for customers moving their own money, so it is offered only when the manifest declares \`third_party_payout: true\`, confirmed with the anchor. The flag (#644) and the planner rule that reads it in \`candidates()\` (#645) are on main.
+- **Wallet (in build):** a plain Stellar payment to the recipient's own wallet; the recipient cashes out later on their own.
+
+## Plugging in your own planner
+
+Implement \`RoutePlanner\` from \`@corridor/router\` using the step functions, prove it with \`describePlannerContract\` from \`@corridor/router/testing\`, and hand its choice to the engine through a signed \`routeOption\` on \`POST /payments\` or your own \`RouteResolver\` module.
+
+See the complete guide in \`docs/route-planner.md\` and \`docs/rfcs/0004-smart-router.md\`.
+`,
+  },
+  {
     slug: "http-api",
     title: "HTTP API",
     description: "The @corridor/service endpoints.",
@@ -172,17 +226,20 @@ Body is a \`PaymentIntent\`:
 |---|---|---|
 | \`200\` | — | Payment completed successfully, run state returned, health check ok, or metrics rendered |
 | \`400\` | \`invalid payment body\`, \`invalid JSON\` | Malformed JSON or invalid \`PaymentIntent\` body structure |
+| \`400\` | \`ROUTE_OPTION_INVALID\` (\`INVALID_SIGNATURE\`) | The signed \`routeOption\` on \`POST /payments\` has a missing or wrong HMAC signature; nothing was started |
 | \`401\` | \`unauthorized\` | Missing or invalid Bearer API key |
 | \`403\` | \`KYC_REJECTED\` | Receiving anchor rejected customer KYC |
 | \`403\` | \`PRESETTLE_RECEIVER_NOT_ACCEPTED\` | The recipient's SEP-12 status is no longer ACCEPTED at the pre-settle gate; nothing was sent |
 | \`404\` | \`unknown corridor\`, \`not found\` | Unknown corridor ID, run key not found (or foreign tenant key), or unmatched route |
 | \`409\` | \`IDEMPOTENCY_CONFLICT\` | Replay with conflicting parameters or in-flight payment with same key |
 | \`409\` | \`QUOTE_EXPIRED\` | Anchor quote expired before settlement could begin |
+| \`409\` | \`ROUTE_OPTION_INVALID\` (\`EXPIRED\`) | The signed \`routeOption\`, or the locked quote it carries, has expired; ask for a fresh option |
 | \`409\` | \`KYC_REQUIRED\` | Customer KYC incomplete or customer action required |
 | \`409\` | \`PRESETTLE_TX_MISMATCH\` | The transaction the anchor opened is not what the engine was about to pay (amount, deposit account or memo); nothing was sent |
 | \`409\` | \`PRESETTLE_QUOTE_WINDOW\` | The firm quote would not survive settle and confirm; nothing was sent |
 | \`409\` | \`MANIFEST_CHANGED\` | Corridor manifest changed since the run started; resume refused before settle |
 | \`409\` | \`DRY_RUN_COMPLETE\` | A \`dryRun: true\` run passed the pre-settle gate and stopped before settling; nothing was sent. The HTTP API never starts dry runs, so this code only appears from the engine or CLI |
+| \`409\` | \`ROUTE_PINNED\` | A resumed run had reached \`settling\` but the resolver returned a different receiving anchor; the route is pinned once settlement starts, so the re-route is refused and the stored run is left untouched. Nothing was sent |
 | \`413\` | \`payload too large\` | Request body exceeds \`maxBodyBytes\` cap (default 64 KiB) |
 | \`422\` | \`AMOUNT_INVALID\` | Amount is not a positive decimal or cannot be settled |
 | \`422\` | \`CAPABILITY_MISMATCH\` | Adapter capabilities do not match corridor manifest or settlement strategies |
@@ -191,6 +248,7 @@ Body is a \`PaymentIntent\`:
 | \`422\` | \`PRESETTLE_INSUFFICIENT_FUNDS\` | The signer's balance cannot cover amount, fee and reserve; nothing was sent |
 | \`422\` | \`PRESETTLE_AMOUNT_OUT_OF_RANGE\` | Amount is outside the anchor's or manifest's min/max; nothing was sent |
 | \`422\` | \`CORRIDOR_UNPROVEN\` | Amount is above the canary cap on a lane that is not yet \`PROVEN\` |
+| \`422\` | \`ROUTE_OPTION_INVALID\` (\`MISMATCH\`, \`INVALID_LOCKED_QUOTE\`, \`UNCONFIGURED\`) | The signed \`routeOption\` does not match this payment (corridor, amount or receiving anchor), its locked quote is malformed, or the server has no \`CORRIDOR_ROUTE_OPTION_SECRET\` |
 | \`429\` | \`rate_limited\` | Token-bucket rate limit exceeded for client IP or API key |
 | \`500\` | \`SETTLEMENT_FAILED\` | On-chain Stellar payment transaction failed |
 | \`500\` | \`RECONCILE_MISMATCH\` | Settled amounts or assets do not match anchor transaction record |
@@ -207,6 +265,7 @@ Body is a \`PaymentIntent\`:
 
 ## Other endpoints
 
+- \`POST /routes\` — plan and rank route options for a payment before paying.
 - \`GET /payments/:key\` — current run state (scoped to authenticated tenant).
 - \`GET /healthz\` — liveness (public, unmetered).
 - \`GET /readyz\` — readiness: 200 when every check passes, 503 while draining or when one fails (public, unmetered).
@@ -267,6 +326,93 @@ this engine talks to it.
 | Owns the settle leg | No | Yes (native Stellar payment) |
 | Multi-anchor routing | No | Seam only (\`RouteResolver\`); no multi-anchor resolver ships yet |
 | Idempotency / recovery | N/A | Core |
+`,
+  },
+  {
+    slug: "onboarding",
+    title: "Onboarding guide",
+    description: "Onboarding guide for sending businesses, receiver checks, and compliance responsibilities.",
+    body: `# Onboarding Guide for Sending Businesses
+
+This document explains how sending businesses onboard with receiving anchors, how lane readiness is verified, and where legal responsibilities lie.
+
+## Role of corridor-in-a-box
+
+\`corridor-in-a-box\` is an open-source technical orchestration engine for cross-border payment corridors over Stellar. It coordinates the five canonical payment verbs across standards-compliant anchors:
+
+\`quote → comply → settle → reconcile → recover\`
+
+The software is not a bank, custodian, or money transmitter. It does not hold funds, provide liquidity, or provide legal authorization to transfer funds.
+
+## What a Receiver Checks
+
+Receiving anchors are licensed financial institutions or money service businesses in destination jurisdictions. When establishing a commercial lane, a receiving anchor typically evaluates:
+
+1. **Entity Verification & KYB**: Certificate of incorporation, registered address, good standing, and identification of Ultimate Beneficial Owners (UBOs).
+2. **AML/CFT Controls**: Sanctions screening policies, source-of-funds verification, and transaction monitoring controls.
+3. **Corridor Profile & Projected Volumes**: Expected payment volumes, currencies, and destination payout channels.
+
+## The Company Profile and Customer Data (SEP-12)
+
+Sending businesses provide customer compliance details to destination anchors using Stellar's **SEP-12** specification. In SEP-31 cross-border corridors:
+
+- **Sender Profile (\`sep31-sender\`)**: Legal company name, registration number, registered jurisdiction, tax ID, and authorized representative details.
+- **Receiver Profile (\`sep31-receiver\`)**: Recipient legal name, destination bank/sort code, account number or mobile money wallet identifier.
+
+## Lane Checks & Pre-Flight Verification
+
+Before routing production volume, sending businesses verify lane health:
+
+1. **Structural Manifest Validation**: Run \`corridor plan <corridor.yaml>\` to inspect the execution pipeline and verify destination endpoints.
+2. **On-Chain Attestation**: Verify fresh attestations on the Soroban registry using \`pnpm registry:read\`.
+3. **Pre-Settle Safety Gate**: Automated safety checks verify that the anchor accepted the transfer before funds move on chain.
+4. **Circuit Breakers**: Consecutive failures trigger the health store breaker (\`CORRIDOR_HALTED\`), halting traffic during anchor outages.
+
+## Legal and Regulatory Responsibility
+
+The sending business remains strictly responsible for holding required money transmitter licenses, providing statutory consumer disclosures, performing sanctions/AML screenings, executing bilateral commercial contracts with receivers, and managing settlement risk.
+`,
+  },
+  {
+    slug: "glossary",
+    title: "Glossary",
+    description: "Plain, one-sentence definitions of key terms for non-engineers.",
+    body: `# Glossary
+
+Plain, one-sentence definitions of key terms used across \`corridor-in-a-box\` and Stellar cross-border payments.
+
+## Core Concepts
+
+- **Anchor**: A licensed financial entity or gateway that bridges off-chain banking systems and the on-chain Stellar network.
+- **Corridor (or Lane)**: A configured payment route between a source currency/jurisdiction and a destination currency/jurisdiction operated by specific anchors.
+- **Manifest**: A YAML file defining a corridor's endpoints, assets, compliance methods, and settlement rules without requiring code changes.
+- **Bridge Asset**: An on-chain digital currency (such as USDC) used as an intermediate settlement asset between the sending anchor and receiving anchor.
+- **Settle Leg**: The native Stellar transaction that transfers the bridge asset from the sender's account to the receiving anchor's deposit address.
+- **Reconciliation**: The automated process where the engine polls the receiving anchor until the final fiat payout is confirmed completed.
+- **Idempotency**: A safety guarantee ensuring that retrying a payment request with the same idempotency key never creates duplicate payouts or double spends.
+- **Circuit Breaker**: An automated safety mechanism that halts new payments on a failing corridor after consecutive anchor errors.
+- **Registry**: An on-chain Soroban contract that stores tamper-evident, verifiable conformance facts and probe history for anchors.
+- **Attestation**: A signed, timestamped record on the Soroban registry proving that an anchor was tested and verified against Stellar standards.
+
+## Standards & Protocols
+
+- **SEP (Stellar Ecosystem Proposal)**: A public, community-governed technical standard specifying interoperability rules on Stellar.
+- **SEP-1**: The standard defining \`stellar.toml\`, a discovery file hosted at \`/.well-known/stellar.toml\` describing an anchor's published capabilities and endpoints.
+- **SEP-6**: A protocol for deposit and withdrawal where an anchor handles asset transfers directly through programmatic API requests.
+- **SEP-10**: A cryptographic challenge-response authentication standard using Stellar keypairs to issue JSON Web Tokens (JWTs) for API access.
+- **SEP-12**: A standardized KYC protocol allowing anchors to collect customer identification and compliance data programmatically.
+- **SEP-24**: An interactive deposit and withdrawal standard where an anchor presents a hosted web view to the user for compliance and payout details.
+- **SEP-31**: The cross-border remittance protocol enabling direct, business-to-business payments between sending and receiving financial institutions.
+- **SEP-38**: The Anchor RFQ (Request for Quote) standard for querying indicative prices and locking firm exchange rates between assets.
+
+## Routing & Quotation
+
+- **RouteResolver**: The pluggable routing interface that selects the appropriate destination anchor and execution parameters for a payment intent.
+- **RoutePlanner**: The component that evaluates available corridors, filters out inactive or non-compliant options, and presents ranked choices.
+- **Locked Price**: A guaranteed exchange rate backed by a firm SEP-38 quote with a fixed expiration window (\`expiresAt\`).
+- **Indicative Price**: A prevailing market exchange rate queried from an anchor's live price feed when a firm guaranteed quote is unavailable.
+- **Estimated Price**: A fallback price projection calculated from historical rates when an anchor publishes neither firm quotes nor a live price feed.
+- **Pre-Settle Gate**: A mandatory verification check performed immediately before broadcasting on-chain funds to confirm anchor acceptance.
 `,
   },
 ];
