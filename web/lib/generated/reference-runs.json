@@ -1,6 +1,29 @@
 {
   "runs": [
     {
+      "runId": 48650632722,
+      "date": "2026-12-10T21:22:55.000Z",
+      "outcome": "success",
+      "durationSeconds": 118,
+      "trail": [
+        "created",
+        "quoted",
+        "compliant",
+        "opened",
+        "verifying",
+        "settling",
+        "settled",
+        "reconciled",
+        "completed"
+      ],
+      "txHashes": [
+        "3ddca39da95ab73ddef860ea87273bbec67ccf3a575c1afcbf2bea09bf33b910",
+        "558a8cf79b182b547a9fe39600b70364927b7129b57ade60849c5fe2a1a1e052",
+        "2b32b80dc4a487c89345ef163ffc69dac563a998fb74186d965e63717e36e424"
+      ],
+      "runUrl": "https://github.com/corridor-in-a-box/corridor-in-a-box/actions/runs/48650632722"
+    },
+    {
       "runId": 48386059823,
       "date": "2026-12-09T19:27:32.000Z",
       "outcome": "success",
