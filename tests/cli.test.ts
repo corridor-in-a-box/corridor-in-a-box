@@ -259,11 +259,18 @@ describe("corridor CLI", () => {
     expect(r.stdout).toContain("no per-customer KYC");
   });
 
-  it("plan: reports VERIFIED for ng-cowrie", () => {
-    const r = run(["plan", "corridors/ng-cowrie.corridor.yaml"]);
+  it("plan: reports VERIFIED for zeam", () => {
+    const r = run(["plan", "corridors/zeam.corridor.yaml"]);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("liveness: ✓ VERIFIED");
-    expect(r.stdout).toContain("2026-10-17");
+    expect(r.stdout).toContain("2026-12-16");
+  });
+
+  it("plan: reports ng-cowrie as not verified once its date is removed", () => {
+    const r = run(["plan", "corridors/ng-cowrie.corridor.yaml"]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).not.toContain("liveness: ✓ VERIFIED");
+    expect(r.stdout).toContain("UNVERIFIED");
   });
 
   it("plan: does not claim SEP-38 or all five steps for an external-quote corridor", () => {
