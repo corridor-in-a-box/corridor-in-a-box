@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — receipts guide for businesses and wallets (#960)
+
+- `docs/receipts-integration.md`: configuration, endpoints, CLI commands and the meaning of each
+  provenance, marking what exists today and which open issue adds the rest.
+
 ### Added — signed receipt types and schema (#842)
 
 - `@corridor/receipts` defines the shared `Receipt` type and Zod schema, including provenance, SEP status values and decimal-string `Money` amounts.
