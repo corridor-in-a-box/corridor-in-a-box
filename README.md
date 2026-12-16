@@ -12,15 +12,15 @@ corridor is a new `*.corridor.yaml` file — not a fork.
 **Live demo:** [corridor-in-a-box.vercel.app](https://corridor-in-a-box.vercel.app)
 — the corridor dashboard and a payment walkthrough. **The walkthrough runs the
 real `@corridor/engine`**: it uses mock anchor and settlement adapters, so no
-funds move and nothing touches the Stellar network. `ng-cowrie` is the one exception **in the demo's
-bundled lanes**: its endpoints were probed against Cowrie's production API on
-2026-08-11 — SEP-10 signed a challenge, SEP-12 answered, and SEP-31 `/info`
-returned a non-empty receive list — so it renders `VERIFIED`. That means
-endpoints were checked, not that money moved: Cowrie publishes no SEP-38 quote
-server, no payment has been attempted, and no business relationship is in place.
-`corridors/zeam.corridor.yaml` is a second probed lane in the repo — `VERIFIED`
-since 2026-10-17, see the sequencing table below — and every other shipped
-manifest renders `UNVERIFIED` or `NOT RUNNABLE` (see [Liveness](#liveness-has-four-states-and-green-has-to-be-earned)).
+funds move and nothing touches the Stellar network. `zeam` is the one exception **in the demo's
+bundled lanes**: its endpoints were re-probed against Zeam's production API on
+2026-12-16 — SEP-10 signed a challenge, SEP-12 answered, SEP-38 returned a firm
+quote and SEP-31 `/info` returned a non-empty receive list — so it renders
+`VERIFIED`. That means endpoints were checked, not that money moved: no payment
+has been attempted, and no business relationship is in place. `ng-cowrie` was
+`VERIFIED` until its last confirmation (2026-10-17) expired; a re-probe on
+2026-12-16 could not reach cowrie.exchange, so it now renders `UNVERIFIED`.
+Every other shipped manifest renders `UNVERIFIED` or `NOT RUNNABLE` (see [Liveness](#liveness-has-four-states-and-green-has-to-be-earned)).
 
 This repo contains the **open, runnable corridor engine** and the `RouteResolver`
 seam. The intended open-core design leaves room for a proprietary anchor
@@ -143,12 +143,12 @@ For how routes are ranked, see the [route planner guide](./docs/route-planner.md
 Picking the destination is the binding constraint, not the code. SEP-31 needs a
 _live receiving anchor_ on the destination side, so corridors ship in this order:
 
-| Stage  | Corridor                                                                           | Why                                                                                                                                                                                                      |
-| ------ | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **#0** | `reference.corridor.yaml` (Anchor Platform reference, testnet)                     | Run it yourself, no agreements. Proves the engine moves through all five verbs against a conformant SEP-31 server. **Start here.**                                                                       |
-| **#1** | `ng-cowrie.corridor.yaml` (USD → NGN via Cowrie Exchange) — **VERIFIED endpoints** | First real lane. Endpoints confirmed 2026-08-11 via `@corridor/probe`. `quote_source: external` (no SEP-38). No payment attempted, no business relationship in place — see the manifest's `status_note`. |
-| **#2** | `zeam.corridor.yaml` (USD → ZAR via Zeam) — **VERIFIED endpoints**                 | Second real lane, and the first with a firm-quote path: probed 2026-10-17, SEP-10/12/31/38 all answer and SEP-31 receives USDC. No payment attempted, no business relationship in place.                 |
-| later  | `ng-cn.corridor.yaml` (Nigeria → China)                                            | The headline case study. Becomes runnable on the same engine the day a compliant RMB SEP-31 off-ramp exists — fill in `dest.endpoints`, nothing else.                                                    |
+| Stage  | Corridor                                                                                    | Why                                                                                                                                                                                                                                                                |
+| ------ | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **#0** | `reference.corridor.yaml` (Anchor Platform reference, testnet)                              | Run it yourself, no agreements. Proves the engine moves through all five verbs against a conformant SEP-31 server. **Start here.**                                                                                                                                 |
+| **#1** | `ng-cowrie.corridor.yaml` (USD → NGN via Cowrie Exchange) — **UNVERIFIED since 2026-12-16** | First real lane. Endpoints last confirmed 2026-10-17 via `@corridor/probe`; a re-probe on 2026-12-16 could not reach the anchor. `quote_source: external` (no SEP-38). No payment attempted, no business relationship in place — see the manifest's `status_note`. |
+| **#2** | `zeam.corridor.yaml` (USD → ZAR via Zeam) — **VERIFIED endpoints**                          | Second real lane, and the first with a firm-quote path: re-probed 2026-12-16, SEP-10/12/31/38 all answer and SEP-31 receives USDC. No payment attempted, no business relationship in place.                                                                        |
+| later  | `ng-cn.corridor.yaml` (Nigeria → China)                                                     | The headline case study. Becomes runnable on the same engine the day a compliant RMB SEP-31 off-ramp exists — fill in `dest.endpoints`, nothing else.                                                                                                              |
 
 > **Template**: `mx-example.corridor.yaml` (Mexico) shows the _shape_ of a real
 > corridor but **every endpoint in it is fictional** — `corridor plan` reports it
@@ -183,12 +183,12 @@ type a URL into a YAML file. So `corridor plan` and the dashboard report:
 | `PROVEN`       | A canary payment also completed through the lane, and that proof is still fresh.         |
 
 `VERIFIED` requires `dest.endpoints.endpoints_verified_at` — a date a human sets
-only after actually looking. Two shipped manifests have it: `ng-cowrie`, probed
-on 2026-08-11 (SEP-10, SEP-12 and SEP-31 answered), and `zeam`, probed on
-2026-10-17 (SEP-10, SEP-12, SEP-31 and a firm SEP-38 quote). For both, this does
-not mean money moved — no payment has been attempted and no business relationship
-is in place, and Cowrie publishes no SEP-38 quote server. Every other shipped
-manifest is currently `UNVERIFIED` or `NOT RUNNABLE`. Green has to be earned;
+only after actually looking. One shipped manifest has it today: `zeam`,
+re-probed on 2026-12-16 (SEP-10, SEP-12, SEP-31 and a firm SEP-38 quote). That
+does not mean money moved — no payment has been attempted and no business
+relationship is in place. `ng-cowrie` lost its date on 2026-12-16: its last
+confirmation had expired and a re-probe could not reach the anchor. Every other
+shipped manifest is currently `UNVERIFIED` or `NOT RUNNABLE`. Green has to be earned;
 here, `VERIFIED` means endpoints were checked, not that a payment was made.
 
 `PROVEN` additionally requires a `proof:` block, and it is the one field nobody

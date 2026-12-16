@@ -609,8 +609,8 @@ describe("manifest", () => {
       }
     });
 
-    it("reports gaps and warning for external quote_source (ng-cowrie)", () => {
-      const loaded = loadCorridor("corridors/ng-cowrie.corridor.yaml");
+    it("reports gaps and warning for external quote_source", () => {
+      const loaded = loadCorridor("tests/fixtures/external-quote.corridor.yaml");
       expect(loaded.ok).toBe(true);
       if (loaded.ok) {
         const live = liveness(loaded.value);

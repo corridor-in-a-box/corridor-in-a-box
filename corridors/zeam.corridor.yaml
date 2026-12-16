@@ -6,9 +6,9 @@
 # https://anchors.stellar.org/ → search "Zeam" → TOML `https://mint.zeam.money/
 # .well-known/stellar.toml`; the app itself is at https://zeam.money).
 #
-# Confirmed 2026-10-17 by running `@corridor/probe` against it
-# (`pnpm probe:anchor mint.zeam.money`, toml sha256
-# 92a309791b0eefff07c1e2e509f93c51aac9947daa5ed1507bc8a5e12511dde7):
+# First confirmed 2026-10-17 (toml sha256 92a30979…). Re-probed 2026-12-16 by
+# running `@corridor/probe` against it (`pnpm probe:anchor mint.zeam.money`,
+# toml sha256 03c5c1227b7e5781cc247bee74ac02b98bf2f41173543747f25e4be6da1dfcd9):
 #   - toml_fetch    ok
 #   - sep10_auth    challenge signed, JWT issued
 #   - sep38_quote   firm quote returned with a future expiry
@@ -53,7 +53,7 @@
 #   lane, the Gateway sandbox needs business onboarding this repo does not
 #   have, and no real funds were used.
 id: zeam
-status_note: "REAL — Zeam (mint.zeam.money), probed 2026-10-17: SEP-10/12/31/38 all answer. Testnet/sandbox payment checked 2026-11-24: not possible — toml and SEP-10 are public-network only; Zeam's sandbox is for its API Gateway and needs a business-portal account this repo does not have. No payment attempted."
+status_note: "REAL — Zeam (mint.zeam.money), re-probed 2026-12-16: SEP-10/12/31/38 all answer. Testnet/sandbox payment checked 2026-11-24: not possible — toml and SEP-10 are public-network only; Zeam's sandbox is for its API Gateway and needs a business-portal account this repo does not have. No payment attempted."
 
 source:
   name: USD Sending Anchor
@@ -75,7 +75,7 @@ dest:
     kyc_server: https://anchor.zeam.money/customer
     # ANCHOR_QUOTE_SERVER
     quote_server: https://anchor.zeam.money/sep38
-    endpoints_verified_at: "2026-10-17"
+    endpoints_verified_at: "2026-12-16"
 
 fx:
   path: ["USD", "USDC", "ZAR"]

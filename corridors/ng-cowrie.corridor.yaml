@@ -1,12 +1,18 @@
 # Corridor — USD → Nigeria (NGN) via Cowrie Exchange, a real SEP-31 anchor.
 #
-# Unlike mx-example, every endpoint below is REAL. Confirmed 2026-10-17 by
-# actually running `@corridor/probe` against cowrie.exchange's live production
-# API (see CHANGELOG.md): the URLs are copied verbatim from its published
-# stellar.toml, SEP-10 signed a challenge and got back a real JWT, SEP-12
+# Unlike mx-example, every endpoint below is REAL: the URLs are copied verbatim
+# from Cowrie's published stellar.toml. They were last confirmed 2026-10-17 by
+# running `@corridor/probe` against cowrie.exchange's live production API (see
+# CHANGELOG.md): SEP-10 signed a challenge and got back a real JWT, SEP-12
 # answered, and SEP-31 `/info` returned a non-empty receive list (NGNT, USDC).
-# That is why `dest.endpoints.endpoints_verified_at` is set below and
-# `corridor plan` reports this lane VERIFIED.
+#
+# UNVERIFIED since 2026-12-16. That confirmation passed the 45-day limit on
+# 2026-12-01, and a re-probe on 2026-12-16 could not reach the anchor:
+# `pnpm probe:anchor cowrie.exchange` failed at toml_fetch (timeout), and
+# https://cowrie.exchange/ and its /.well-known/stellar.toml did not connect
+# within 30 s on three tries, while mint.zeam.money answered from the same
+# machine. So `endpoints_verified_at` is removed and `corridor plan` reports
+# this lane UNVERIFIED. Re-probe and set it again once a probe passes.
 #
 # What is NOT true: no payment has been attempted, and none should be without
 # a KYC'd business relationship with Cowrie — this repo has no such
@@ -33,7 +39,7 @@
 #   Outcome: not attempted. No sandbox payment is possible today, and no real
 #   funds were used.
 id: ng-cowrie
-status_note: "REAL — Cowrie Exchange (Lagos, Nigeria), confirmed 2026-10-17. No SEP-38. Sandbox payment checked 2026-11-24: not possible — toml and SEP-10 are public-network only, no public sandbox found, no business relationship. No payment attempted."
+status_note: "REAL endpoints — Cowrie Exchange (Lagos, Nigeria), last confirmed 2026-10-17; UNVERIFIED since 2026-12-16, when a re-probe could not reach cowrie.exchange. No SEP-38. Sandbox payment checked 2026-11-24: not possible — toml and SEP-10 are public-network only, no public sandbox found, no business relationship. No payment attempted."
 
 source:
   name: USD Sending Anchor
@@ -50,7 +56,6 @@ dest:
     transfer_server_sep31: https://api.cowrie.exchange/sep31/direct
     web_auth: https://api.cowrie.exchange/web_auth
     kyc_server: https://api.cowrie.exchange/kyc
-    endpoints_verified_at: "2026-10-17"
 
 fx:
   path: ["USD", "USDC", "NGN"]

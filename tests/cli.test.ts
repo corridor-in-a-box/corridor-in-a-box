@@ -259,15 +259,22 @@ describe("corridor CLI", () => {
     expect(r.stdout).toContain("no per-customer KYC");
   });
 
-  it("plan: reports VERIFIED for ng-cowrie", () => {
-    const r = run(["plan", "corridors/ng-cowrie.corridor.yaml"]);
+  it("plan: reports VERIFIED for zeam", () => {
+    const r = run(["plan", "corridors/zeam.corridor.yaml"]);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("liveness: ✓ VERIFIED");
-    expect(r.stdout).toContain("2026-10-17");
+    expect(r.stdout).toContain("2026-12-16");
+  });
+
+  it("plan: reports ng-cowrie as not verified once its date is removed", () => {
+    const r = run(["plan", "corridors/ng-cowrie.corridor.yaml"]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).not.toContain("liveness: ✓ VERIFIED");
+    expect(r.stdout).toContain("UNVERIFIED");
   });
 
   it("plan: does not claim SEP-38 or all five steps for an external-quote corridor", () => {
-    const r = run(["plan", "corridors/ng-cowrie.corridor.yaml"]);
+    const r = run(["plan", "tests/fixtures/external-quote.corridor.yaml"]);
     expect(r.status).toBe(0);
     // The lane has quote_source: external and no quote_server, so the plan must
     // not advertise a SEP-38 endpoint or certify every step. The operator's own
@@ -282,7 +289,7 @@ describe("corridor CLI", () => {
     expect(r.stdout).toMatch(
       /1\. quote\s+external\s+operator-supplied rate \(not verified by this tool\)/,
     );
-    expect(r.stdout).toContain("liveness: ✓ VERIFIED — dest endpoints confirmed 2026-10-17");
+    expect(r.stdout).toContain("liveness: ✓ VERIFIED — dest endpoints confirmed 2026-01-01");
     expect(r.stdout).toContain("not covered by endpoints_verified_at — 1. quote (external)");
   });
 
@@ -537,7 +544,12 @@ describe("corridor CLI", () => {
     });
 
     it("mainnet refusal without flag: exits 3 when --network public is omitted", () => {
-      const r = run(["canary", "corridors/ng-cowrie.corridor.yaml", "--amount", "1.00"]);
+      const r = run([
+        "canary",
+        "tests/fixtures/external-quote.corridor.yaml",
+        "--amount",
+        "1.00",
+      ]);
       expect(r.status).toBe(3);
       expect(r.stderr).toContain("settles on MAINNET");
       expect(r.stderr).toContain("Pass --network public explicitly");
