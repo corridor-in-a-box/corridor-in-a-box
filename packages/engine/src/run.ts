@@ -82,6 +82,7 @@ import {
   type RouteChoice,
 } from "./observability";
 import type { CheckResult, GateContext, PreSettleGate } from "./gate";
+import type { ReceiptSink } from "./receipts";
 import {
   BREAKER_METRICS,
   MeteredCorridorHealthStore,
@@ -134,6 +135,11 @@ export interface EngineDeps {
   alerting?: Alerting;
   /** Counter/timing sink. Defaults to a no-op. */
   metrics?: Metrics;
+  /**
+   * Where collected transfer receipts go (RFC 0005). Defaults to a no-op, so
+   * the engine never depends on how receipts are stored.
+   */
+  receipts?: ReceiptSink;
   /** Maximum payment amount while a corridor has no fresh canary proof. Defaults to "10". */
   unprovenMaxAmount?: string;
   /**
