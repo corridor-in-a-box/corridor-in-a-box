@@ -16,7 +16,8 @@
 //   SUMMARY_FILE=...              alternative markdown summary output path
 //   SKIP_DOCTOR=1                 skip the preflight check
 
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCorridor, type Corridor } from "@corridor/manifest";
 import { execute, type EngineDeps } from "@corridor/engine";
@@ -629,14 +630,16 @@ export async function main(): Promise<void> {
   });
   const { deps, signer, adapter, store } = wired;
 
-  console.log(`\n======================================================`);
-  console.log(`Starting Load Test: ${concurrency} concurrent payments`);
-  console.log(`  Corridor:  ${corridor.id}`);
-  console.log(`  Anchor:    ${anchorUrl}`);
-  console.log(`  Horizon:   ${horizonUrl}`);
-  console.log(`  Signer:    ${signer.publicKey}`);
-  console.log(`  Amount:    ${amount} ${corridor.settlement.bridge_asset}`);
-  console.log(`======================================================\n`);
+  if (!jsonOutput) {
+    console.log(`\n======================================================`);
+    console.log(`Starting Load Test: ${concurrency} concurrent payments`);
+    console.log(`  Corridor:  ${corridor.id}`);
+    console.log(`  Anchor:    ${anchorUrl}`);
+    console.log(`  Horizon:   ${horizonUrl}`);
+    console.log(`  Signer:    ${signer.publicKey}`);
+    console.log(`  Amount:    ${amount} ${corridor.settlement.bridge_asset}`);
+    console.log(`======================================================\n`);
+  }
 
   const senderReg = await registerSep12Customer(
     adapter,
@@ -709,6 +712,7 @@ export async function main(): Promise<void> {
   });
 
   if (jsonFile) {
+    mkdirSync(dirname(jsonFile), { recursive: true });
     writeFileSync(jsonFile, JSON.stringify(jsonSummary, null, 2) + "\n", "utf8");
   }
   if (jsonOutput) {
@@ -722,7 +726,9 @@ export async function main(): Promise<void> {
   if (summaryPath) {
     try {
       appendFileSync(summaryPath, fullReport + "\n", "utf8");
-      console.log(`\n✓ Written report to step summary: ${summaryPath}`);
+      if (!jsonOutput) {
+        console.log(`\n✓ Written report to step summary: ${summaryPath}`);
+      }
     } catch (err) {
       console.warn(`Warning: Could not write step summary to ${summaryPath}: ${String(err)}`);
     }
