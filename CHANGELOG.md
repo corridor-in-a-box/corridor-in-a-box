@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — design note on how the fair rate is worked out (#916)
+
+- `docs/receipts-fair-rate.md`: the promised, delivered and fair amounts, the all-in cost in
+  World Bank terms, a worked example and the caveats. Nothing is built yet.
+
 ### Added — signed receipt types and schema (#842)
 
 - `@corridor/receipts` defines the shared `Receipt` type and Zod schema, including provenance, SEP status values and decimal-string `Money` amounts.
