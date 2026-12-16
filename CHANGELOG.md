@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — ReceiptSink port in the engine (#923)
+
+- `@corridor/engine` takes an optional `ReceiptSink` on `EngineDeps.receipts`, injected like
+  `Metrics`, with `noopReceiptSink` as the default and `InMemoryReceiptSink` for tests.
+
 ### Added — signed receipt types and schema (#842)
 
 - `@corridor/receipts` defines the shared `Receipt` type and Zod schema, including provenance, SEP status values and decimal-string `Money` amounts.
