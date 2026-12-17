@@ -867,3 +867,53 @@ export function parseProbeArgs(args: readonly string[]): { domain?: string; json
 export * from "./report";
 export * from "./loader";
 export * from "./receive";
+
+export interface Sep38CoverageResult {
+  readonly ok: boolean;
+  readonly sep38AssetsCount: number;
+  readonly corsAllowOrigin?: string;
+  readonly assets: readonly string[];
+  readonly status?: number;
+}
+
+/**
+ * Strictly read-only probe of a SEP-38 quote server's `/info` endpoint,
+ * capturing supported asset count (`sep38AssetsCount`) and CORS
+ * `Access-Control-Allow-Origin` header (`corsAllowOrigin`) (#1018).
+ */
+export async function probeSep38Coverage(
+  quoteServerUrl: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Sep38CoverageResult> {
+  const base = quoteServerUrl.replace(/\/+$/, "");
+  try {
+    const res = await fetchImpl(`${base}/info`, { method: "GET" });
+    const corsAllowOrigin = res.headers?.get?.("access-control-allow-origin") ?? undefined;
+    if (!res.ok) {
+      return {
+        ok: false,
+        sep38AssetsCount: 0,
+        ...(corsAllowOrigin ? { corsAllowOrigin } : {}),
+        assets: [],
+        status: res.status,
+      };
+    }
+    const body = (await res.json()) as { assets?: { asset?: string }[] };
+    const assets = Array.isArray(body?.assets)
+      ? body.assets.map((a) => (typeof a?.asset === "string" ? a.asset : "")).filter(Boolean)
+      : [];
+    return {
+      ok: true,
+      sep38AssetsCount: assets.length,
+      ...(corsAllowOrigin ? { corsAllowOrigin } : {}),
+      assets,
+      status: res.status,
+    };
+  } catch {
+    return {
+      ok: false,
+      sep38AssetsCount: 0,
+      assets: [],
+    };
+  }
+}
