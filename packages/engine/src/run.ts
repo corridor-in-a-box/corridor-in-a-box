@@ -2109,3 +2109,283 @@ function meteredHealth(deps: EngineDeps): CorridorHealthStore | undefined {
 function truncate(s: string, max: number): string {
   return s.length <= max ? s : `${s.slice(0, max - 1)}…`;
 }
+
+export interface ResumeStuckRunsOptions {
+  readonly corridors: ReadonlyMap<string, Corridor>;
+  readonly deps: Omit<EngineDeps, "idempotency">;
+  readonly staleAfterMs: number;
+  readonly now?: () => number;
+  readonly limit?: number;
+  readonly corridorId?: string;
+  readonly states?: readonly CorridorState[];
+  readonly trustManifestWithoutAttestation?: boolean;
+}
+
+export type StuckRunAction =
+  "resumed" | "moved_to_recovering" | "skipped_fresh" | "skipped_locked" | "failed";
+
+export interface StuckRunSweepResult {
+  readonly idempotencyKey: string;
+  readonly corridorId: string;
+  readonly initialState: CorridorState;
+  readonly action: StuckRunAction;
+  readonly finalState?: CorridorState;
+  readonly error?: string;
+}
+
+export interface StuckRunSweepReport {
+  readonly scanned: number;
+  readonly resumed: number;
+  readonly movedToRecovering: number;
+  readonly skippedFresh: number;
+  readonly skippedLocked: number;
+  readonly failed: number;
+  readonly results: readonly StuckRunSweepResult[];
+}
+
+const DEFAULT_SWEEP_STATES: readonly CorridorState[] = [
+  "quoted",
+  "compliant",
+  "settling",
+  "settled",
+  "recovering",
+];
+
+/**
+ * Background watchdog / crash-resume sweeper for abandoned runs.
+ *
+ * - Resumes `settled` runs safely to reconciliation/completion without re-settling.
+ * - Moves stale `settling` runs to `recovering` -> `held` rather than risking a double-spend.
+ * - Parks stale `recovering` runs in `held` and fails stale pre-open (`quoted`/`compliant`) runs.
+ * - Uses `store.withRunLock` (Postgres advisory lock when backed by Postgres) so
+ *   concurrent replicas never process the same run simultaneously.
+ */
+export async function resumeStuckRuns(
+  store: IdempotencyStore,
+  opts: ResumeStuckRunsOptions,
+): Promise<StuckRunSweepReport> {
+  const clock = opts.now ?? Date.now;
+  const states = opts.states ?? DEFAULT_SWEEP_STATES;
+  const results: StuckRunSweepResult[] = [];
+  let scanned = 0;
+  let resumed = 0;
+  let movedToRecovering = 0;
+  let skippedFresh = 0;
+  let skippedLocked = 0;
+  let failed = 0;
+
+  const engineDeps: EngineDeps = { ...opts.deps, idempotency: store };
+  const logger = opts.deps.logger ?? silentLogger;
+
+  const advanceRunState = async (
+    run: StoredRun,
+    to: CorridorState,
+    reason?: string,
+  ): Promise<void> => {
+    const from = run.state;
+    if (!canTransition(from, to)) {
+      throw new Error(`illegal sweeper transition ${from} -> ${to}`);
+    }
+    run.state = to;
+    run.version += 1;
+    if (reason) run.lastError = reason;
+    await store.put(run);
+    await emitTransition(engineDeps, run, from, clock(), reason);
+  };
+
+  for (const state of states) {
+    const candidates = await store.listByState(state, {
+      limit: opts.limit,
+      corridorId: opts.corridorId,
+    });
+    for (const candidate of candidates) {
+      scanned += 1;
+      if (
+        candidate.updatedAt !== undefined &&
+        clock() - candidate.updatedAt < opts.staleAfterMs
+      ) {
+        skippedFresh += 1;
+        results.push({
+          idempotencyKey: candidate.idempotencyKey,
+          corridorId: candidate.corridorId,
+          initialState: candidate.state,
+          action: "skipped_fresh",
+        });
+        continue;
+      }
+
+      const work = async (): Promise<StuckRunSweepResult> => {
+        const fresh = await store.get(candidate.idempotencyKey);
+        if (
+          !fresh ||
+          isTerminal(fresh.state) ||
+          (fresh.updatedAt !== undefined && clock() - fresh.updatedAt < opts.staleAfterMs)
+        ) {
+          return {
+            idempotencyKey: candidate.idempotencyKey,
+            corridorId: candidate.corridorId,
+            initialState: candidate.state,
+            action: "skipped_fresh",
+          };
+        }
+
+        const corridor = opts.corridors.get(fresh.corridorId);
+        if (!corridor) {
+          return {
+            idempotencyKey: fresh.idempotencyKey,
+            corridorId: fresh.corridorId,
+            initialState: fresh.state,
+            action: "failed",
+            error: `unknown corridor ${fresh.corridorId}`,
+          };
+        }
+
+        if (fresh.state === "settled") {
+          const syntheticIntent: PaymentIntent = {
+            idempotencyKey: fresh.idempotencyKey,
+            corridorId: fresh.corridorId,
+            sender: { id: "stuck-run-sweeper" },
+            recipient: { id: "stuck-run-sweeper" },
+            sourceAmount: {
+              asset: corridor.source.asset,
+              amount: fresh.settlementAmount ?? "0.01",
+            },
+          };
+          const out = await execute(syntheticIntent, corridor, engineDeps, {
+            trustManifestWithoutAttestation: opts.trustManifestWithoutAttestation,
+          });
+          if (!out.ok) {
+            return {
+              idempotencyKey: fresh.idempotencyKey,
+              corridorId: fresh.corridorId,
+              initialState: "settled",
+              action: "failed",
+              error: out.error.message,
+            };
+          }
+          return {
+            idempotencyKey: fresh.idempotencyKey,
+            corridorId: fresh.corridorId,
+            initialState: "settled",
+            action: "resumed",
+            finalState: out.value.state,
+          };
+        }
+
+        if (fresh.state === "settling") {
+          await advanceRunState(
+            fresh,
+            "recovering",
+            "STALE_SETTLING: moved to recovering by stuck-run sweeper",
+          );
+          await advanceRunState(
+            fresh,
+            "held",
+            "STALE_SETTLING: held for operator review after ambiguous settlement",
+          );
+          return {
+            idempotencyKey: fresh.idempotencyKey,
+            corridorId: fresh.corridorId,
+            initialState: "settling",
+            action: "moved_to_recovering",
+            finalState: fresh.state,
+          };
+        }
+
+        if (fresh.state === "recovering") {
+          await advanceRunState(
+            fresh,
+            "held",
+            fresh.lastError ??
+              "STALE_RECOVERING: held for operator review by stuck-run sweeper",
+          );
+          return {
+            idempotencyKey: fresh.idempotencyKey,
+            corridorId: fresh.corridorId,
+            initialState: "recovering",
+            action: "moved_to_recovering",
+            finalState: fresh.state,
+          };
+        }
+
+        if (fresh.state === "quoted" || fresh.state === "compliant") {
+          const initial = fresh.state;
+          await advanceRunState(
+            fresh,
+            "recovering",
+            `STALE_${initial.toUpperCase()}: moved to recovering by stuck-run sweeper`,
+          );
+          await advanceRunState(
+            fresh,
+            "failed",
+            `STALE_${initial.toUpperCase()}: expired before opening anchor transaction`,
+          );
+          return {
+            idempotencyKey: fresh.idempotencyKey,
+            corridorId: fresh.corridorId,
+            initialState: initial,
+            action: "moved_to_recovering",
+            finalState: fresh.state,
+          };
+        }
+
+        return {
+          idempotencyKey: fresh.idempotencyKey,
+          corridorId: fresh.corridorId,
+          initialState: fresh.state,
+          action: "skipped_fresh",
+        };
+      };
+
+      try {
+        let item: StuckRunSweepResult;
+        if (store.withRunLock) {
+          const locked = await store.withRunLock(candidate.idempotencyKey, work);
+          if (!locked.acquired) {
+            skippedLocked += 1;
+            results.push({
+              idempotencyKey: candidate.idempotencyKey,
+              corridorId: candidate.corridorId,
+              initialState: candidate.state,
+              action: "skipped_locked",
+            });
+            continue;
+          }
+          item = locked.value;
+        } else {
+          item = await work();
+        }
+        results.push(item);
+        if (item.action === "resumed") resumed += 1;
+        else if (item.action === "moved_to_recovering") movedToRecovering += 1;
+        else if (item.action === "skipped_fresh") skippedFresh += 1;
+        else if (item.action === "failed") failed += 1;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        logger.log("error", "corridor.sweeper.error", {
+          idempotencyKey: candidate.idempotencyKey,
+          corridorId: candidate.corridorId,
+          error: msg,
+        });
+        failed += 1;
+        results.push({
+          idempotencyKey: candidate.idempotencyKey,
+          corridorId: candidate.corridorId,
+          initialState: candidate.state,
+          action: "failed",
+          error: msg,
+        });
+      }
+    }
+  }
+
+  return {
+    scanned,
+    resumed,
+    movedToRecovering,
+    skippedFresh,
+    skippedLocked,
+    failed,
+    results,
+  };
+}

@@ -26,7 +26,8 @@
 //   pnpm exec vitest run tests/integration/crash-resume.test.ts
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { parseCorridor, type Corridor } from "@corridor/manifest";
+import { createMockAdapter } from "@corridor/adapter-kit";
+import { loadCorridor, parseCorridor, type Corridor } from "@corridor/manifest";
 import { Sep31Adapter } from "@corridor/sep31";
 import { StellarSep10Signer, StellarSettlementSubmitter } from "@corridor/stellar";
 import { Keypair } from "@stellar/stellar-sdk";
@@ -36,6 +37,7 @@ import {
   InMemoryIdempotencyStore,
   PostgresIdempotencyStore,
   migrate,
+  resumeStuckRuns,
   type Queryable,
   type SettlementSubmitter,
 } from "@corridor/engine";
@@ -303,5 +305,249 @@ describe("crash-resume (gating)", () => {
 
   it("Postgres variant is skipped unless CORRIDOR_TEST_DATABASE_URL is also set", () => {
     expect(typeof hasDb).toBe("boolean");
+  });
+});
+
+describe("resumeStuckRuns sweeper", () => {
+  function fixtureCorridor(): Corridor {
+    const loaded = loadCorridor("corridors/reference.corridor.yaml");
+    if (!loaded.ok) throw new Error("fixture manifest failed to load");
+    return {
+      ...loaded.value,
+      dest: {
+        ...loaded.value.dest,
+        endpoints: { ...loaded.value.dest.endpoints, endpoints_verified_at: "1970-01-01" },
+      } as Corridor["dest"],
+      proof: {
+        canary_completed_at: "1970-01-01T00:00:00Z",
+        stellar_tx_hash: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        anchor_transaction_id: "canary-test",
+        amount: "1",
+        max_age_days: 50000,
+      },
+    };
+  }
+
+  function mockSubmitter() {
+    let submitCalls = 0;
+    const submitter: SettlementSubmitter = {
+      async submit() {
+        submitCalls += 1;
+        return {
+          ok: true as const,
+          value: { kind: "stellar" as const, stellarTxHash: `hash-${submitCalls}`, ledger: 1 },
+        };
+      },
+      async refund() {
+        return {
+          ok: false as const,
+          error: { code: "SETTLEMENT_FAILED" as const, message: "no", retryable: false },
+        };
+      },
+    };
+    return { submitter, getSubmitCalls: () => submitCalls };
+  }
+
+  it("resumes stale settled runs to completed without re-settling", async () => {
+    const corridor = fixtureCorridor();
+    let clock = 1_000_000;
+    const store = new InMemoryIdempotencyStore(() => clock);
+    const { submitter, getSubmitCalls } = mockSubmitter();
+    const adapter = createMockAdapter();
+    const opened = await adapter.openTransaction(
+      {
+        idempotencyKey: "k-settled",
+        corridorId: corridor.id,
+        sender: { id: "s1" },
+        recipient: { id: "r1" },
+        sourceAmount: { asset: "USDC", amount: "10" },
+      },
+      {
+        id: "q1",
+        price: "1",
+        expiresAt: clock + 60_000,
+        sourceAmount: { asset: "USDC", amount: "10" },
+        destAmount: { asset: "iso4217:USD", amount: "10" },
+        firm: true,
+      },
+      corridor,
+    );
+    if (!opened.ok) throw new Error("open failed");
+
+    await store.create({
+      idempotencyKey: "k-settled",
+      corridorId: corridor.id,
+      state: "settled",
+      version: 5,
+      transactionId: opened.value.transactionId,
+      stellarTxHash: "original-hash-1",
+      settlementKind: "stellar",
+      settlementRef: { kind: "stellar", stellarTxHash: "original-hash-1" },
+      settlementAmount: "10",
+      updatedAt: clock,
+    });
+
+    clock += 60_000; // advance past staleAfterMs
+    const report = await resumeStuckRuns(store, {
+      corridors: new Map([[corridor.id, corridor]]),
+      deps: {
+        resolver: new StaticRouteResolver(() => adapter, {
+          trustManifestWithoutAttestation: true,
+        }),
+        submitter,
+        trustManifestWithoutAttestation: true,
+        unsafeSkipPreSettleGate: true,
+      },
+      staleAfterMs: 30_000,
+      now: () => clock,
+      trustManifestWithoutAttestation: true,
+    });
+
+    expect(report.resumed).toBe(1);
+    expect(getSubmitCalls()).toBe(0);
+    const updated = await store.get("k-settled");
+    expect(updated?.state).toBe("completed");
+    expect(updated?.stellarTxHash).toBe("original-hash-1");
+  });
+
+  it("prevents concurrent sweepers from double-resuming the same settled run", async () => {
+    const corridor = fixtureCorridor();
+    let clock = 1_000_000;
+    const store = new InMemoryIdempotencyStore(() => clock);
+    const { submitter, getSubmitCalls } = mockSubmitter();
+    const baseAdapter = createMockAdapter();
+
+    let releasePoll!: () => void;
+    const pollGate = new Promise<void>((resolve) => {
+      releasePoll = resolve;
+    });
+    let pollCalls = 0;
+
+    const slowAdapter = {
+      ...baseAdapter,
+      async getTransaction(txId: string) {
+        pollCalls += 1;
+        if (pollCalls === 1) {
+          await pollGate;
+        }
+        return baseAdapter.getTransaction(txId);
+      },
+    };
+
+    const opened = await baseAdapter.openTransaction(
+      {
+        idempotencyKey: "k-race",
+        corridorId: corridor.id,
+        sender: { id: "s1" },
+        recipient: { id: "r1" },
+        sourceAmount: { asset: "USDC", amount: "10" },
+      },
+      {
+        id: "q1",
+        price: "1",
+        expiresAt: clock + 60_000,
+        sourceAmount: { asset: "USDC", amount: "10" },
+        destAmount: { asset: "iso4217:USD", amount: "10" },
+        firm: true,
+      },
+      corridor,
+    );
+    if (!opened.ok) throw new Error("open failed");
+
+    await store.create({
+      idempotencyKey: "k-race",
+      corridorId: corridor.id,
+      state: "settled",
+      version: 5,
+      transactionId: opened.value.transactionId,
+      stellarTxHash: "race-hash-1",
+      settlementKind: "stellar",
+      settlementRef: { kind: "stellar", stellarTxHash: "race-hash-1" },
+      settlementAmount: "10",
+      updatedAt: clock,
+    });
+
+    clock += 60_000;
+    const sweepOpts = {
+      corridors: new Map([[corridor.id, corridor]]),
+      deps: {
+        resolver: new StaticRouteResolver(() => slowAdapter, {
+          trustManifestWithoutAttestation: true,
+        }),
+        submitter,
+        trustManifestWithoutAttestation: true,
+        unsafeSkipPreSettleGate: true,
+      },
+      staleAfterMs: 30_000,
+      now: () => clock,
+      trustManifestWithoutAttestation: true,
+    };
+
+    const p1 = resumeStuckRuns(store, sweepOpts);
+    // Let sweeper 1 acquire the lock and enter pollStatus before sweeper 2 starts.
+    await new Promise((r) => setTimeout(r, 10));
+    const p2 = resumeStuckRuns(store, sweepOpts);
+    releasePoll();
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.resumed + r2.resumed).toBe(1);
+    expect(r1.skippedLocked + r2.skippedLocked).toBe(1);
+    expect(getSubmitCalls()).toBe(0);
+    expect((await store.get("k-race"))?.state).toBe("completed");
+  });
+
+  it("moves stale settling runs to recovering/held without re-settling, and leaves fresh runs alone", async () => {
+    const corridor = fixtureCorridor();
+    let clock = 1_000_000;
+    const store = new InMemoryIdempotencyStore(() => clock);
+    const { submitter, getSubmitCalls } = mockSubmitter();
+    const adapter = createMockAdapter();
+
+    await store.create({
+      idempotencyKey: "k-settling-stale",
+      corridorId: corridor.id,
+      state: "settling",
+      version: 4,
+      updatedAt: clock,
+    });
+    await store.create({
+      idempotencyKey: "k-quoted-stale",
+      corridorId: corridor.id,
+      state: "quoted",
+      version: 2,
+      updatedAt: clock,
+    });
+    await store.create({
+      idempotencyKey: "k-fresh",
+      corridorId: corridor.id,
+      state: "settled",
+      version: 5,
+      transactionId: "tx-fresh",
+      stellarTxHash: "fresh-hash",
+      updatedAt: clock + 50_000,
+    });
+
+    clock += 60_000;
+    const report = await resumeStuckRuns(store, {
+      corridors: new Map([[corridor.id, corridor]]),
+      deps: {
+        resolver: new StaticRouteResolver(() => adapter, {
+          trustManifestWithoutAttestation: true,
+        }),
+        submitter,
+        trustManifestWithoutAttestation: true,
+        unsafeSkipPreSettleGate: true,
+      },
+      staleAfterMs: 30_000,
+      now: () => clock,
+      trustManifestWithoutAttestation: true,
+    });
+
+    expect(getSubmitCalls()).toBe(0);
+    expect(report.movedToRecovering).toBe(2);
+    expect(report.skippedFresh).toBe(1);
+    expect((await store.get("k-settling-stale"))?.state).toBe("held");
+    expect((await store.get("k-quoted-stale"))?.state).toBe("failed");
+    expect((await store.get("k-fresh"))?.state).toBe("settled");
   });
 });
