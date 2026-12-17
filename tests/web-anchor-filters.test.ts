@@ -78,3 +78,34 @@ describe("web anchor filters", () => {
     expect(filterChoices(all)).toEqual({ assets: ["USDC"], countries: ["BR", "NG"] });
   });
 });
+
+describe("URL query-param sanitization & round-trip serialization (#1050)", () => {
+  it("sanitizes invalid sep, country, asset, and control-char q values to defaults", async () => {
+    const { EMPTY_FILTERS, filterSearch, parseFilters, sanitizeFilters } =
+      await import("../web/lib/anchor-filters");
+
+    const parsed = sanitizeFilters(
+      parseFilters("?sep=999&country=NIGERIA&asset=bad$asset!&q=test\u0000\u001f"),
+    );
+    expect(parsed).toEqual({
+      sep: "",
+      asset: "",
+      country: "",
+      q: "test",
+    });
+
+    const valid = parseFilters("?sep=31-served&country=ng&asset=USDC&q=cowrie");
+    expect(valid).toEqual({
+      sep: "31-served",
+      asset: "USDC",
+      country: "NG",
+      q: "cowrie",
+    });
+
+    const roundTrip = filterSearch("?network=testnet", valid);
+    expect(roundTrip).toContain("network=testnet");
+    expect(parseFilters(roundTrip)).toEqual(valid);
+
+    expect(filterSearch("?network=testnet&sep=31", EMPTY_FILTERS)).toBe("?network=testnet");
+  });
+});
