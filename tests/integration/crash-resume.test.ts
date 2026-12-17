@@ -550,4 +550,90 @@ describe("resumeStuckRuns sweeper", () => {
     expect((await store.get("k-quoted-stale"))?.state).toBe("failed");
     expect((await store.get("k-fresh"))?.state).toBe("settled");
   });
+
+  describe("runs it cannot finish", () => {
+    const START = 1_000_000;
+    const corridor = fixtureCorridor();
+
+    /** A store holding `runs`, all stale, and the options to sweep it with. */
+    async function stale(
+      ...runs: readonly { key: string; state: "settled" | "recovering"; corridorId?: string }[]
+    ) {
+      const store = new InMemoryIdempotencyStore(() => START);
+      for (const { key, state, corridorId } of runs) {
+        await store.create({
+          idempotencyKey: key,
+          corridorId: corridorId ?? corridor.id,
+          state,
+          version: 5,
+          ...(state === "settled" ? { transactionId: "tx-1", stellarTxHash: "hash-1" } : {}),
+        });
+      }
+      const { submitter, getSubmitCalls } = mockSubmitter();
+      const adapter = createMockAdapter();
+      const opts = {
+        corridors: new Map([[corridor.id, corridor]]),
+        deps: {
+          resolver: new StaticRouteResolver(() => adapter, {
+            trustManifestWithoutAttestation: true,
+          }),
+          submitter,
+          unsafeSkipPreSettleGate: true,
+        },
+        staleAfterMs: 30_000,
+        now: () => START + 60_000,
+        trustManifestWithoutAttestation: true,
+      };
+      return { store, opts, getSubmitCalls };
+    }
+
+    it("holds a stale recovering run for an operator", async () => {
+      const { store, opts, getSubmitCalls } = await stale({ key: "k", state: "recovering" });
+      const report = await resumeStuckRuns(store, opts);
+
+      expect(report).toMatchObject({ scanned: 1, movedToRecovering: 1, failed: 0 });
+      expect(await store.get("k")).toMatchObject({
+        state: "held",
+        lastError: expect.stringContaining("STALE_RECOVERING"),
+      });
+      expect(getSubmitCalls()).toBe(0);
+    });
+
+    it("reports a run whose corridor is not configured and leaves it as it was", async () => {
+      const { store, opts } = await stale({ key: "k", state: "settled", corridorId: "gone" });
+      const report = await resumeStuckRuns(store, opts);
+
+      expect(report).toMatchObject({ failed: 1, resumed: 0 });
+      expect(report.results[0]?.error).toBe("unknown corridor gone");
+      expect((await store.get("k"))?.state).toBe("settled");
+    });
+
+    it("logs a run that throws and still sweeps the next one, with no lock support", async () => {
+      const { store, opts, getSubmitCalls } = await stale(
+        { key: "k-bad", state: "recovering" },
+        { key: "k-good", state: "recovering" },
+      );
+      const put = store.put.bind(store);
+      store.put = async (run) => {
+        if (run.idempotencyKey === "k-bad") throw new Error("database is down");
+        return put(run);
+      };
+      Object.defineProperty(store, "withRunLock", { value: undefined });
+      const logged: unknown[] = [];
+
+      const report = await resumeStuckRuns(store, {
+        ...opts,
+        deps: { ...opts.deps, logger: { log: (...entry) => void logged.push(entry) } },
+      });
+
+      expect(report).toMatchObject({ scanned: 2, failed: 1, movedToRecovering: 1 });
+      expect(logged).toContainEqual([
+        "error",
+        "corridor.sweeper.error",
+        expect.objectContaining({ idempotencyKey: "k-bad", error: "database is down" }),
+      ]);
+      expect((await store.get("k-good"))?.state).toBe("held");
+      expect(getSubmitCalls()).toBe(0);
+    });
+  });
 });
