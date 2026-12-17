@@ -95,3 +95,40 @@ describe("corridor catalog", () => {
     expect(ids).toEqual([...corridors.map((c) => c.id)].sort());
   });
 });
+
+describe("manifest migration linter — deprecated field detection (#1017)", () => {
+  it("reports zero deprecation warnings across all bundled corridors/*.corridor.yaml", async () => {
+    const { readdirSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { detectDeprecatedManifestFields, loadCorridor } =
+      await import("@corridor/manifest");
+
+    const files = readdirSync("corridors").filter((f) => f.endsWith(".corridor.yaml"));
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const loaded = loadCorridor(join("corridors", file));
+      expect(loaded.ok, file).toBe(true);
+      if (loaded.ok) {
+        expect(detectDeprecatedManifestFields(loaded.value), file).toEqual([]);
+      }
+    }
+  });
+
+  it("flags deprecated fields with exact replacements and exits 1 under --strict", async () => {
+    const { detectDeprecatedManifestFields } = await import("@corridor/manifest");
+    const { evaluateManifestDeprecations } = await import("../packages/cli/src/lint");
+
+    const warnings = detectDeprecatedManifestFields({
+      dest: { endpoints: { sep31_url: "https://a.example/sep31" } },
+      settlement: { asset: "USDC" },
+    });
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]?.replacement).toBe("dest.endpoints.transfer_server_sep31");
+    expect(warnings[1]?.replacement).toBe("settlement.bridge_asset");
+
+    expect(evaluateManifestDeprecations(warnings, { strict: false }).exitCode).toBe(0);
+    const strictRes = evaluateManifestDeprecations(warnings, { strict: true });
+    expect(strictRes.exitCode).toBe(1);
+    expect(strictRes.output).toContain("dest.endpoints.transfer_server_sep31");
+  });
+});
