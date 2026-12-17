@@ -16,9 +16,12 @@
 import type { Sep31Anchor, Corridor } from "@corridor/manifest";
 import {
   anchorCustomerIdOf,
+  applyPrice,
+  compareAmounts,
   fail,
   isValidAmount,
   ok,
+  subAmounts,
   type Money,
   type Outcome,
   type PaymentIntent,
@@ -30,9 +33,9 @@ import {
   type KycResult,
   type OpenTransaction,
   type Quote,
+  type QuoteProvider,
   type RefundRef,
   Sep12ComplianceCheck,
-  Sep38QuoteProvider,
   type TransactionStatus,
   parseRefunds,
 } from "@corridor/adapter-kit";
@@ -54,6 +57,398 @@ export interface Sep31AdapterOptions {
   fetchImpl?: FetchLike;
   /** SEP-10 signer. Without it the adapter calls anchors anonymously. */
   sep10?: Sep10Signer;
+}
+
+/** Provenance of a negotiated SEP-38 quote. */
+export type Sep38QuoteProvenance = "sep38_firm" | "sep38_indicative";
+
+/** SEP-38 quote annotated with typed firm vs indicative provenance. */
+export interface NegotiatedSep38Quote extends Quote {
+  readonly provenance: Sep38QuoteProvenance;
+}
+
+export interface Sep38MultiContextQuoteAdapterOptions {
+  /** SEP-38 context parameter (defaults to `"sep31"`). */
+  readonly context?: string;
+  readonly fetchImpl?: FetchLike;
+  readonly name?: string;
+  readonly authToken?: (corridor: Corridor) => Promise<Outcome<string | undefined>>;
+  readonly quoteServer?: string | ((corridor: Corridor) => string | undefined);
+  readonly now?: () => number;
+}
+
+const SEP38_QUOTE_TOLERANCE = "0.01";
+const FALLBACK_STATUSES = new Set([404, 405, 501]);
+
+function sep38SellAsset(corridor: Corridor): string {
+  const bridge = corridor.settlement.bridge_asset;
+  if (bridge.toUpperCase() === "XLM" || bridge.toLowerCase() === "native") {
+    return "stellar:native";
+  }
+  const issuer = corridor.settlement.asset_issuer;
+  return issuer ? `stellar:${bridge}:${issuer}` : `stellar:${bridge}`;
+}
+
+function checkTotalPriceInvariant(params: {
+  quoteId: string;
+  totalPrice: string | undefined;
+  buyAmount: string;
+  sellAmount: string;
+}): string | undefined {
+  const { quoteId, totalPrice, buyAmount, sellAmount } = params;
+  if (!totalPrice) return undefined;
+  if (!isValidAmount(totalPrice)) {
+    return `quote ${quoteId} total_price "${totalPrice}" is malformed`;
+  }
+  if (!isValidAmount(buyAmount)) {
+    return `quote ${quoteId} buy_amount "${buyAmount}" is malformed`;
+  }
+  const impliedSell = applyPrice(buyAmount, totalPrice);
+  if (!impliedSell.ok) {
+    return `quote ${quoteId} failed decimal invariant check: ${impliedSell.error.message}`;
+  }
+  const drift = subAmounts(impliedSell.value, sellAmount);
+  const tolerance = applyPrice(sellAmount, SEP38_QUOTE_TOLERANCE);
+  if (!drift.ok || !tolerance.ok) return undefined;
+  const absDrift = drift.value.startsWith("-") ? drift.value.slice(1) : drift.value;
+  const within = compareAmounts(absDrift, tolerance.value);
+  if (!within.ok || within.value <= 0) return undefined;
+  return (
+    `quote ${quoteId} is internally inconsistent — ` +
+    `total_price ${totalPrice} × buy_amount ${buyAmount} = ` +
+    `${impliedSell.value}, but sell_amount is ${sellAmount}`
+  );
+}
+
+/**
+ * Multi-context SEP-38 quote adapter with automatic firm -> indicative fallback.
+ *
+ * 1. Requests a firm quote via `POST /quote` with `context=sep31`.
+ * 2. If the anchor does not support firm quotes (HTTP 404/405/501), falls back
+ *    to `GET /price?context=sep31...` and then `GET /prices?context=sep31...`.
+ * 3. Validates `sell_asset` / `buy_asset` parity and exact decimal math
+ *    invariants (`total_price × buy_amount ≈ sell_amount`), and tags the
+ *    returned quote with `provenance: "sep38_firm" | "sep38_indicative"`.
+ */
+export class Sep38MultiContextQuoteAdapter implements QuoteProvider {
+  readonly source = "sep38" as const;
+  private indicativeCounter = 0;
+
+  constructor(private readonly opts: Sep38MultiContextQuoteAdapterOptions = {}) {}
+
+  async quote(
+    intent: PaymentIntent,
+    corridor: Corridor,
+  ): Promise<Outcome<NegotiatedSep38Quote>> {
+    const name = this.opts.name ?? corridor.dest.name ?? "SEP-38";
+    const endpoints = corridor.dest.endpoints as Record<string, unknown>;
+    const server =
+      typeof this.opts.quoteServer === "function"
+        ? this.opts.quoteServer(corridor)
+        : (this.opts.quoteServer ??
+          (typeof endpoints.quote_server === "string" ? endpoints.quote_server : undefined));
+    if (!server) {
+      return fail("QUOTE_UNAVAILABLE", `${name}: anchor exposes no SEP-38 quote server`);
+    }
+
+    let authHeader: Record<string, string> = {};
+    if (this.opts.authToken) {
+      const auth = await this.opts.authToken(corridor);
+      if (!auth.ok) return auth;
+      if (auth.value) {
+        authHeader = { authorization: `Bearer ${auth.value}` };
+      }
+    }
+
+    const fetchImpl = this.opts.fetchImpl ?? fetch;
+    const context = this.opts.context ?? "sep31";
+    const sellAsset = sep38SellAsset(corridor);
+    const buyAsset = corridor.dest.asset;
+    const now = this.opts.now ?? (() => Date.now());
+    const baseUrl = server.replace(/\/+$/, "");
+
+    try {
+      const firmRes = await fetchImpl(`${baseUrl}/quote`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...authHeader,
+        },
+        body: JSON.stringify({
+          context,
+          sell_asset: sellAsset,
+          buy_asset: buyAsset,
+          sell_amount: intent.sourceAmount.amount,
+        }),
+      });
+
+      if (firmRes.ok) {
+        const j = (await firmRes.json()) as {
+          id: string;
+          price: string;
+          total_price?: string;
+          expires_at: string;
+          sell_asset?: string;
+          buy_asset?: string;
+          sell_amount?: string;
+          buy_amount: string;
+          fee?: { total: string; asset: string };
+        };
+
+        if (j.sell_asset && j.sell_asset !== sellAsset) {
+          return fail(
+            "QUOTE_UNAVAILABLE",
+            `${name}: quote sell_asset "${j.sell_asset}" does not match expected "${sellAsset}"`,
+          );
+        }
+        if (j.buy_asset && j.buy_asset !== buyAsset) {
+          return fail(
+            "QUOTE_UNAVAILABLE",
+            `${name}: quote buy_asset "${j.buy_asset}" does not match expected "${buyAsset}"`,
+          );
+        }
+
+        const sellAmount = j.sell_amount ?? intent.sourceAmount.amount;
+        if (!isValidAmount(sellAmount)) {
+          return fail(
+            "QUOTE_UNAVAILABLE",
+            `${name}: quote sell_amount "${sellAmount}" is malformed`,
+          );
+        }
+        if (!isValidAmount(j.buy_amount)) {
+          return fail(
+            "QUOTE_UNAVAILABLE",
+            `${name}: quote buy_amount "${j.buy_amount}" is malformed`,
+          );
+        }
+
+        const problem = checkTotalPriceInvariant({
+          quoteId: j.id,
+          totalPrice: j.total_price,
+          buyAmount: j.buy_amount,
+          sellAmount,
+        });
+        if (problem) return fail("QUOTE_UNAVAILABLE", `${name}: ${problem}`);
+
+        let fee: Money | undefined;
+        if (j.fee) {
+          if (j.fee.asset !== sellAsset) {
+            return fail(
+              "QUOTE_UNAVAILABLE",
+              `${name}: quote fee asset "${j.fee.asset}" does not match sell asset "${sellAsset}"`,
+            );
+          }
+          if (isValidAmount(j.fee.total)) {
+            fee = { asset: intent.sourceAmount.asset, amount: j.fee.total };
+          }
+        }
+
+        return ok<NegotiatedSep38Quote>({
+          id: j.id,
+          price: j.price,
+          expiresAt: Date.parse(j.expires_at),
+          sourceAmount: { asset: intent.sourceAmount.asset, amount: sellAmount },
+          destAmount: { asset: buyAsset, amount: j.buy_amount },
+          ...(fee && { fee }),
+          firm: true,
+          provenance: "sep38_firm",
+        });
+      }
+
+      if (!FALLBACK_STATUSES.has(firmRes.status)) {
+        return fail("QUOTE_UNAVAILABLE", `${name}: quote HTTP ${firmRes.status}`, {
+          retryable: firmRes.status >= 500,
+        });
+      }
+
+      // Automatic fallback to indicative GET /price, then GET /prices.
+      const priceParams = new URLSearchParams({
+        context,
+        sell_asset: sellAsset,
+        buy_asset: buyAsset,
+        sell_amount: intent.sourceAmount.amount,
+      });
+      const priceRes = await fetchImpl(`${baseUrl}/price?${priceParams.toString()}`, {
+        method: "GET",
+        headers: authHeader,
+      });
+
+      if (priceRes.ok) {
+        const p = (await priceRes.json()) as {
+          price: string;
+          total_price?: string;
+          sell_asset?: string;
+          buy_asset?: string;
+          sell_amount?: string;
+          buy_amount: string;
+          fee?: { total: string; asset: string };
+        };
+
+        if (p.sell_asset && p.sell_asset !== sellAsset) {
+          return fail(
+            "QUOTE_UNAVAILABLE",
+            `${name}: indicative price sell_asset "${p.sell_asset}" does not match expected "${sellAsset}"`,
+          );
+        }
+        if (p.buy_asset && p.buy_asset !== buyAsset) {
+          return fail(
+            "QUOTE_UNAVAILABLE",
+            `${name}: indicative price buy_asset "${p.buy_asset}" does not match expected "${buyAsset}"`,
+          );
+        }
+
+        const sellAmount = p.sell_amount ?? intent.sourceAmount.amount;
+        if (!isValidAmount(sellAmount) || !isValidAmount(p.buy_amount)) {
+          return fail("QUOTE_UNAVAILABLE", `${name}: indicative price amounts are malformed`);
+        }
+
+        const id = `sep38-ind-${++this.indicativeCounter}`;
+        const problem = checkTotalPriceInvariant({
+          quoteId: id,
+          totalPrice: p.total_price,
+          buyAmount: p.buy_amount,
+          sellAmount,
+        });
+        if (problem) return fail("QUOTE_UNAVAILABLE", `${name}: ${problem}`);
+
+        let fee: Money | undefined;
+        if (p.fee) {
+          if (p.fee.asset !== sellAsset) {
+            return fail(
+              "QUOTE_UNAVAILABLE",
+              `${name}: indicative fee asset "${p.fee.asset}" does not match sell asset "${sellAsset}"`,
+            );
+          }
+          if (isValidAmount(p.fee.total)) {
+            fee = { asset: intent.sourceAmount.asset, amount: p.fee.total };
+          }
+        }
+
+        return ok<NegotiatedSep38Quote>({
+          id,
+          price: p.price,
+          expiresAt: now() + corridor.fx.quote_ttl_seconds * 1000,
+          sourceAmount: { asset: intent.sourceAmount.asset, amount: sellAmount },
+          destAmount: { asset: buyAsset, amount: p.buy_amount },
+          ...(fee && { fee }),
+          firm: false,
+          provenance: "sep38_indicative",
+        });
+      }
+
+      if (!FALLBACK_STATUSES.has(priceRes.status)) {
+        return fail(
+          "QUOTE_UNAVAILABLE",
+          `${name}: indicative /price HTTP ${priceRes.status}`,
+          {
+            retryable: priceRes.status >= 500,
+          },
+        );
+      }
+
+      const pricesParams = new URLSearchParams({
+        context,
+        sell_asset: sellAsset,
+        sell_amount: intent.sourceAmount.amount,
+      });
+      const pricesRes = await fetchImpl(`${baseUrl}/prices?${pricesParams.toString()}`, {
+        method: "GET",
+        headers: authHeader,
+      });
+
+      if (!pricesRes.ok) {
+        return fail(
+          "QUOTE_UNAVAILABLE",
+          `${name}: indicative /prices HTTP ${pricesRes.status}`,
+          {
+            retryable: pricesRes.status >= 500,
+          },
+        );
+      }
+
+      const body = (await pricesRes.json()) as {
+        buy_assets?: { asset: string; price: string; decimals?: number }[];
+      };
+      const match = (body.buy_assets ?? []).find((entry) => entry.asset === buyAsset);
+      if (!match) {
+        return fail(
+          "QUOTE_UNAVAILABLE",
+          `${name}: indicative /prices response does not include buy_asset "${buyAsset}"`,
+        );
+      }
+      if (!isValidAmount(match.price)) {
+        return fail(
+          "QUOTE_UNAVAILABLE",
+          `${name}: indicative /prices price "${match.price}" is malformed`,
+        );
+      }
+
+      // SEP-38 /prices defines price = sell_amount / buy_amount, so buy_amount = sell_amount / price.
+      // Use exact decimal math via BigInt scaling to derive buy_amount without IEEE-754 drift.
+      const derivedBuy = divideExactDecimal(
+        intent.sourceAmount.amount,
+        match.price,
+        match.decimals ?? 7,
+      );
+      if (!derivedBuy) {
+        return fail(
+          "QUOTE_UNAVAILABLE",
+          `${name}: cannot derive buy_amount from sell_amount "${intent.sourceAmount.amount}" and price "${match.price}"`,
+        );
+      }
+
+      const id = `sep38-ind-${++this.indicativeCounter}`;
+      const problem = checkTotalPriceInvariant({
+        quoteId: id,
+        totalPrice: match.price,
+        buyAmount: derivedBuy,
+        sellAmount: intent.sourceAmount.amount,
+      });
+      if (problem) return fail("QUOTE_UNAVAILABLE", `${name}: ${problem}`);
+
+      return ok<NegotiatedSep38Quote>({
+        id,
+        price: match.price,
+        expiresAt: now() + corridor.fx.quote_ttl_seconds * 1000,
+        sourceAmount: { asset: intent.sourceAmount.asset, amount: intent.sourceAmount.amount },
+        destAmount: { asset: buyAsset, amount: derivedBuy },
+        firm: false,
+        provenance: "sep38_indicative",
+      });
+    } catch (cause) {
+      return fail("ANCHOR_UNAVAILABLE", `${name}: quote request failed`, {
+        retryable: true,
+        cause,
+      });
+    }
+  }
+}
+
+function parseDecimalParts(value: string): { digits: bigint; scale: number } | undefined {
+  if (!/^\d+(?:\.\d+)?$/.test(value)) return undefined;
+  const [intPart, fracPart = ""] = value.split(".");
+  return { digits: BigInt(intPart + fracPart), scale: fracPart.length };
+}
+
+function divideExactDecimal(
+  numerator: string,
+  denominator: string,
+  outScale: number,
+): string | undefined {
+  const num = parseDecimalParts(numerator);
+  const den = parseDecimalParts(denominator);
+  if (!num || !den || den.digits === 0n) return undefined;
+  const scaleDiff = outScale + den.scale - num.scale;
+  const scaledNum =
+    scaleDiff >= 0
+      ? num.digits * 10n ** BigInt(scaleDiff)
+      : num.digits / 10n ** BigInt(-scaleDiff);
+  const quotient = scaledNum / den.digits;
+  if (outScale <= 0) return quotient.toString();
+  const s = quotient.toString().padStart(outScale + 1, "0");
+  const intPart = s.slice(0, s.length - outScale);
+  const fracPart = s.slice(s.length - outScale).replace(/0+$/, "");
+  return fracPart ? `${intPart}.${fracPart}` : intPart;
 }
 
 /** Terminal non-success at the anchor: stop polling, hand over to recovery. */
@@ -160,7 +555,7 @@ export class Sep31Adapter implements AnchorAdapter {
   private readonly fetchImpl: FetchLike;
   private readonly sep10: Sep10Client;
   private readonly sep10Signer?: Sep10Signer;
-  private readonly sep38Provider: Sep38QuoteProvider;
+  private readonly sep38Provider: Sep38MultiContextQuoteAdapter;
   /** SEP-12 status read; absent when the dest exposes no `kyc_server`. */
   private readonly sep12?: Sep12ComplianceCheck;
 
@@ -181,7 +576,7 @@ export class Sep31Adapter implements AnchorAdapter {
       opts.sep10,
       this.fetchImpl,
     );
-    this.sep38Provider = new Sep38QuoteProvider({
+    this.sep38Provider = new Sep38MultiContextQuoteAdapter({
       context: "sep31",
       fetchImpl: this.fetchImpl,
       name: this.name,
