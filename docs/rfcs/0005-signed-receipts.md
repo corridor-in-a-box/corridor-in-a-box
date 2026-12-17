@@ -93,9 +93,8 @@ exactly as it arrived.
 
 The SDF Anchor Platform documents that it signs callbacks for SEP-6, SEP-24 and
 SEP-31 ([AP callback signing](https://developers.stellar.org/docs/platforms/anchor-platform/admin-guide/events/integration#callback-signing)).
-Whether a given anchor sends callbacks to a client it has not registered is not
-known yet; [#949](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/949)
-finds out for SDF's public test anchor.
+SDF's public test anchor sends none to a client it has not registered
+([tested 2026-12-17](../testanchor-callbacks.md), #949).
 
 ## Decisions
 
@@ -312,7 +311,7 @@ The full list goes in `docs/threat-model.md` (#956). The main ones:
 ## Open questions
 
 1. Does SDF's test anchor send signed callbacks to a client it has not
-   registered? (#949)
+   registered? (#949) No: see [the finding](../testanchor-callbacks.md).
 2. Which receipt fields may go on chain? (#957)
 3. Reuse `SIGNING_KEY` for receipts, or a separate optional key? (#838)
 4. JCS (RFC 8785) or raw bytes as the canonical form for the SEP draft's signed

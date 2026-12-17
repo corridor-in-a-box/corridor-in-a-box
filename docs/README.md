@@ -12,6 +12,7 @@ operational runbooks for `corridor-in-a-box`.
 | **[Adapters](adapters.md)**                                                     | Building and verifying anchor adapters (`AnchorAdapter`) for SEP-31, SEP-6, and bespoke APIs.                                   |
 | **[Operations runbook](operations.md)**                                         | Deploying, monitoring, Prometheus metrics, circuit breakers, and key rotation.                                                  |
 | **[Threat model](threat-model.md)**                                             | Security architecture, boundaries, assets, threat actors, and mitigations.                                                      |
+| **[Testanchor callbacks](testanchor-callbacks.md)**                             | Dated finding: SDF's test anchor sends no callbacks to a client it has not registered.                                          |
 | **[Key management](key-management.md)**                                         | Keeping distribution account signing seeds out of memory via KMS / HSM vaults.                                                  |
 | **[SEP coverage](sep-coverage.md)**                                             | Protocol scope: why the engine targets SEP-31, where SEP-6 fits, and why SEP-24 is excluded from unattended runs.               |
 | **[Mainnet registry](mainnet-registry.md)**                                     | Soroban attestation registry and attester contract deployment on Stellar Mainnet.                                               |
