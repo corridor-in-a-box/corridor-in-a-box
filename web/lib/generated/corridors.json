@@ -229,10 +229,6 @@
       "breaker": {
         "consecutive_failures": 3
       }
-    },
-    "limits": {
-      "min_amount": "14000",
-      "max_amount": "8500000"
     }
   },
   {

@@ -49,9 +49,8 @@ settlement:
   network: public
   asset_issuer: GDYSPBVZHPQTYMGSYNOHRZQNLB3ZWFVQ2F7EP7YBOLRGD42XIC3QUX5G # CLPX issuer from kbtrading.org toml
 
-limits:
-  min_amount: "14000"
-  max_amount: "8500000"
+# No `limits`: they are in the source asset (USDC), and the anchor only publishes its
+# own in CLPX (14000 to 8500000), so they cannot be copied here.
 
 recovery:
   max_retries: 3
