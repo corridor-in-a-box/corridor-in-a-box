@@ -1,0 +1,48 @@
+{
+  "name": "@corridor/receipts",
+  "version": "0.1.0",
+  "description": "Typed signed transfer receipts from Stellar anchors.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/corridor-in-a-box/corridor-in-a-box.git",
+    "directory": "packages/receipts"
+  },
+  "bugs": {
+    "url": "https://github.com/corridor-in-a-box/corridor-in-a-box/issues"
+  },
+  "homepage": "https://github.com/corridor-in-a-box/corridor-in-a-box#readme",
+  "keywords": [
+    "stellar",
+    "corridor",
+    "receipts",
+    "sep6",
+    "sep24",
+    "sep31"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "source": "./src/index.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup"
+  },
+  "dependencies": {
+    "@corridor/probe": "workspace:*",
+    "@corridor/types": "workspace:*",
+    "@stellar/stellar-sdk": "^17.4.0",
+    "zod": "^4.6.7"
+  }
+}

@@ -19,6 +19,7 @@
       "@corridor/manifest": ["./packages/manifest/src/index.ts"],
       "@corridor/manifest/liveness": ["./packages/manifest/src/liveness.ts"],
       "@corridor/probe": ["./packages/probe/src/index.ts"],
+      "@corridor/receipts": ["./packages/receipts/src/index.ts"],
       "@corridor/registry": ["./packages/registry/src/index.ts"],
       "@corridor/attester": ["./packages/attester/src/index.ts"],
       "@corridor/adapter-kit": ["./packages/adapter-kit/src/index.ts"],

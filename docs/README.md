@@ -42,3 +42,4 @@ operational runbooks for `corridor-in-a-box`.
 | **[RFC 0002](rfcs/0002-source-side-funding.md)**         | Source-side funding (prefunded, SEP-6 deposit, bespoke, SEP-24 handoff). |
 | **[RFC 0003](rfcs/0003-sep24-interactive-handoff.md)**   | SEP-24 interactive handoff contract addendum.                            |
 | **[RFC 0004](rfcs/0004-smart-router.md)**                | Smart router, reusable onboarding and the road to mainnet.               |
+| **[RFC 0005](rfcs/0005-signed-receipts.md)**             | Signed transfer receipts across SEP-6, SEP-24 and SEP-31.                |

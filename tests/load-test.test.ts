@@ -2,13 +2,16 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  buildJsonSummary,
   computeMetrics,
   computePercentile,
   detectDuplicateSettlements,
   detectOnChainDuplicates,
+  evaluateLoadTestThresholds,
   fetchSignerTransactionsSince,
   formatMarkdownReport,
   MAX_CONCURRENCY,
+  parseLoadTestCliArgs,
   parseLoadTestInputs,
   type OnChainTransaction,
   type PaymentAttemptResult,
@@ -87,12 +90,72 @@ describe("Load test metrics & duplicate settlement detection (#681)", () => {
     expect(dupCheck.uniqueSettled).toBe(2);
   });
 
-  it("correctly computes percentiles", () => {
-    const values = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
-    expect(computePercentile(values, 50)).toBe(50);
-    expect(computePercentile(values, 90)).toBe(90);
-    expect(computePercentile(values, 95)).toBe(100);
-    expect(computePercentile(values, 100)).toBe(100);
+  it("correctly computes p50, p90, p95, and p99 percentiles across edge cases", () => {
+    expect(computePercentile([], 50)).toBe(0);
+    expect(computePercentile([42], 99)).toBe(42);
+    const hundred = Array.from({ length: 100 }, (_, i) => (i + 1) * 10);
+    expect(computePercentile(hundred, 50)).toBe(500);
+    expect(computePercentile(hundred, 90)).toBe(900);
+    expect(computePercentile(hundred, 95)).toBe(950);
+    expect(computePercentile(hundred, 99)).toBe(990);
+    expect(computePercentile(hundred, 100)).toBe(1000);
+  });
+
+  it("parses --json and --max-p95-ms CLI flags and enforces threshold exit codes (#1057)", () => {
+    expect(parseLoadTestCliArgs([])).toEqual({
+      ok: true,
+      value: { json: false, jsonFile: undefined, maxP95Ms: undefined },
+    });
+    expect(parseLoadTestCliArgs(["--json", "--max-p95-ms", "250"])).toEqual({
+      ok: true,
+      value: { json: true, jsonFile: undefined, maxP95Ms: 250 },
+    });
+    expect(parseLoadTestCliArgs(["--json=artifacts/load.json", "--max-p95-ms=180.5"])).toEqual(
+      {
+        ok: true,
+        value: { json: true, jsonFile: "artifacts/load.json", maxP95Ms: 180.5 },
+      },
+    );
+    expect(parseLoadTestCliArgs(["--max-p95-ms", "0"]).ok).toBe(false);
+    expect(parseLoadTestCliArgs(["--max-p95-ms=-10"]).ok).toBe(false);
+    expect(parseLoadTestCliArgs(["--max-p95-ms"]).ok).toBe(false);
+    expect(parseLoadTestCliArgs(["--unknown-flag"]).ok).toBe(false);
+
+    const results: PaymentAttemptResult[] = Array.from({ length: 20 }, (_, i) => ({
+      index: i + 1,
+      idempotencyKey: `k-${i + 1}`,
+      ok: true,
+      state: "completed",
+      latencyMs: (i + 1) * 20,
+      stellarTxHash: `tx-${i + 1}`,
+    }));
+    const metrics = computeMetrics(results, 2000);
+    expect(metrics.latency.p50).toBe(200);
+    expect(metrics.latency.p95).toBe(380);
+    expect(metrics.latency.p99).toBe(400);
+
+    const passEval = evaluateLoadTestThresholds(metrics, { maxP95Ms: 400 });
+    expect(passEval.ok).toBe(true);
+    expect(passEval.exitCode).toBe(0);
+
+    const failEval = evaluateLoadTestThresholds(metrics, { maxP95Ms: 300 });
+    expect(failEval.ok).toBe(false);
+    expect(failEval.exitCode).toBeGreaterThan(0);
+    expect(failEval.reasons[0]).toContain(
+      "p95 latency 380ms exceeded --max-p95-ms threshold 300ms",
+    );
+
+    const summary = buildJsonSummary(metrics, {
+      corridorId: "reference-testnet",
+      concurrency: 20,
+      amount: "0.10",
+      anchorUrl: "http://anchor.local",
+      maxP95Ms: 400,
+    });
+    expect(summary.throughputPerSec).toBe(10);
+    expect(summary.errorRatePercent).toBe(0);
+    expect(summary.p95ThresholdPassed).toBe(true);
+    expect(summary.latency.p95).toBe(380);
   });
 
   it("computes comprehensive load test metrics for 100 payments", () => {

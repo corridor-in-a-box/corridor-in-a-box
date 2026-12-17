@@ -232,7 +232,7 @@
   },
   {
     "id": "ng-cowrie",
-    "status_note": "REAL — Cowrie Exchange (Lagos, Nigeria), confirmed 2026-10-17. No SEP-38. Sandbox payment checked 2026-11-24: not possible — toml and SEP-10 are public-network only, no public sandbox found, no business relationship. No payment attempted.",
+    "status_note": "REAL endpoints — Cowrie Exchange (Lagos, Nigeria), last confirmed 2026-10-17; UNVERIFIED since 2026-12-16, when a re-probe could not reach cowrie.exchange. No SEP-38. Sandbox payment checked 2026-11-24: not possible — toml and SEP-10 are public-network only, no public sandbox found, no business relationship. No payment attempted.",
     "source": {
       "name": "USD Sending Anchor",
       "asset": "USDC",
@@ -249,8 +249,7 @@
         "home_domain": "cowrie.exchange",
         "transfer_server_sep31": "https://api.cowrie.exchange/sep31/direct",
         "web_auth": "https://api.cowrie.exchange/web_auth",
-        "kyc_server": "https://api.cowrie.exchange/kyc",
-        "endpoints_verified_at": "2026-10-17"
+        "kyc_server": "https://api.cowrie.exchange/kyc"
       }
     },
     "fx": {
@@ -351,7 +350,7 @@
   },
   {
     "id": "zeam",
-    "status_note": "REAL — Zeam (mint.zeam.money), probed 2026-10-17: SEP-10/12/31/38 all answer. Testnet/sandbox payment checked 2026-11-24: not possible — toml and SEP-10 are public-network only; Zeam's sandbox is for its API Gateway and needs a business-portal account this repo does not have. No payment attempted.",
+    "status_note": "REAL — Zeam (mint.zeam.money), re-probed 2026-12-16: SEP-10/12/31/38 all answer. Testnet/sandbox payment checked 2026-11-24: not possible — toml and SEP-10 are public-network only; Zeam's sandbox is for its API Gateway and needs a business-portal account this repo does not have. No payment attempted.",
     "source": {
       "name": "USD Sending Anchor",
       "asset": "USDC",
@@ -370,7 +369,7 @@
         "web_auth": "https://anchor.zeam.money/auth",
         "kyc_server": "https://anchor.zeam.money/customer",
         "quote_server": "https://anchor.zeam.money/sep38",
-        "endpoints_verified_at": "2026-10-17"
+        "endpoints_verified_at": "2026-12-16"
       }
     },
     "fx": {
