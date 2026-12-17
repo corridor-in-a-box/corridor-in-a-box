@@ -217,8 +217,12 @@ gcloud kms keys create signing \
   --location global \
   --purpose asymmetric-signing \
   --default-algorithm ec-sign-ed25519 \
-  --protection-level hsm
+  --protection-level software
 ```
+
+Cloud KMS does not support HSM-backed Ed25519 (`EC_SIGN_ED25519` is `software`-only),
+so operators who require hardware key custody should use AWS KMS
+(`ECC_NIST_EDWARDS25519`) or HashiCorp Vault Transit instead.
 
 Grant only `viewPublicKey` and `useToSign` on the specific `cryptoKeyVersion`
 (either via a custom role containing only `cloudkms.cryptoKeyVersions.viewPublicKey`
