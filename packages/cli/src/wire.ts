@@ -28,7 +28,12 @@ import {
   type RunResult,
   type SettlementRequest,
 } from "@corridor/engine";
-import { compareAmounts, type Outcome, type PaymentIntent } from "@corridor/types";
+import {
+  compareAmounts,
+  redactSecrets,
+  type Outcome,
+  type PaymentIntent,
+} from "@corridor/types";
 import deploymentsData from "../../../contracts/deployments.json";
 
 // Exit codes mirroring docs/operations.md:150-153 and verify:corridor
@@ -450,7 +455,7 @@ export async function executeCanary(
     const doc = preflightDoctor({ skipDoctor: opts.skipDoctor });
     if (!doc.ok) {
       if (doc.error) {
-        console.error(`✗ ${doc.error}`);
+        console.error(`✗ ${redactSecrets(doc.error)}`);
       } else {
         console.error(
           `\n✗ the reference anchor is not fit to run a corridor (doctor exit ${doc.status}).`,
@@ -461,7 +466,7 @@ export async function executeCanary(
 
     const quotable = await assertAssetQuotable(corridor, opts.anchorUrl);
     if (!quotable.ok) {
-      console.error(`✗ ${quotable.error}`);
+      console.error(`✗ ${redactSecrets(quotable.error ?? "")}`);
       return {
         exitCode: quotable.refused ? EXIT_REFUSED : EXIT_STACK_UNFIT,
         error: quotable.error,
@@ -599,7 +604,7 @@ export async function executeCanary(
   }
 
   if (!result.ok) {
-    console.error(`\n✗ ${result.error.code} — ${result.error.message}`);
+    console.error(`\n✗ ${result.error.code} — ${redactSecrets(result.error.message)}`);
     console.error(`  terminal state: ${stored?.state ?? "unknown"}`);
     return {
       exitCode: EXIT_NOT_COMPLETED,
@@ -612,7 +617,7 @@ export async function executeCanary(
 
   if (result.value.state !== "completed") {
     console.error(`\n✗ terminal state is "${result.value.state}", not "completed"`);
-    if (stored?.lastError) console.error(`  last error: ${stored.lastError}`);
+    if (stored?.lastError) console.error(`  last error: ${redactSecrets(stored.lastError)}`);
     return {
       exitCode: EXIT_NOT_COMPLETED,
       trail,

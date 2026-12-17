@@ -12,6 +12,7 @@ import {
   constantTimeEqual,
   isSettleableAmount,
   ok,
+  redactSecrets,
   subAmounts,
   type CorridorError,
   type Money,
@@ -1577,6 +1578,7 @@ async function emitTransition(
   },
   links?: { fallbackFrom?: string; fallbackTo?: string },
 ): Promise<void> {
+  const safeError = error ? redactSecrets(error) : undefined;
   const entry: AuditEntry = {
     idempotencyKey: run.idempotencyKey,
     corridorId: run.corridorId,
@@ -1584,7 +1586,7 @@ async function emitTransition(
     to: run.state,
     version: run.version,
     at,
-    ...(error && { error }),
+    ...(safeError && { error: safeError }),
     ...(routeTrust && { routeTrust }),
     ...(links?.fallbackFrom && { fallbackFrom: links.fallbackFrom }),
     ...(links?.fallbackTo && { fallbackTo: links.fallbackTo }),
@@ -1594,7 +1596,10 @@ async function emitTransition(
     ...(meta?.amountFee !== undefined && { amountFee: meta.amountFee }),
     ...(meta?.quoteSupplied && { quoteSupplied: true }),
     // A copy, so a caller mutating its array afterwards cannot change what was recorded.
-    ...(meta?.checks && meta.checks.length > 0 && { checks: [...meta.checks] }),
+    ...(meta?.checks &&
+      meta.checks.length > 0 && {
+        checks: meta.checks.map((c) => ({ ...c, detail: redactSecrets(c.detail) })),
+      }),
     ...(meta?.route && { route: meta.route }),
   };
   const logger = deps.logger ?? silentLogger;
@@ -1609,13 +1614,13 @@ async function emitTransition(
       check: c.name,
       passed: c.passed,
       ...(c.code && { code: c.code }),
-      detail: c.detail,
+      detail: redactSecrets(c.detail),
       durationMs: c.durationMs,
     });
   }
   // The per-check lines carry the results; keep the transition line flat.
   const { checks: _checks, ...transition } = entry;
-  logger.log(error ? "error" : "info", "corridor.transition", transition);
+  logger.log(safeError ? "error" : "info", "corridor.transition", transition);
   const metrics = deps.metrics ?? noopMetrics;
   metrics.increment("corridor.transition", { to: run.state, corridor: run.corridorId });
   if (isTerminal(run.state)) {
@@ -1624,12 +1629,13 @@ async function emitTransition(
   await deps.audit?.record(entry);
   if (run.state === "held" || run.state === "refund_pending") {
     try {
+      const rawLastError = run.lastError ?? error;
       await deps.alerting?.raise({
         kind: run.state,
         corridorId: run.corridorId,
         idempotencyKey: run.idempotencyKey,
         stellarTxHash: run.stellarTxHash,
-        lastError: run.lastError ?? error,
+        lastError: rawLastError ? redactSecrets(rawLastError) : undefined,
         at,
       });
     } catch (alertError) {
@@ -1637,7 +1643,9 @@ async function emitTransition(
         corridorId: run.corridorId,
         idempotencyKey: run.idempotencyKey,
         kind: run.state,
-        error: alertError instanceof Error ? alertError.message : String(alertError),
+        error: redactSecrets(
+          alertError instanceof Error ? alertError.message : String(alertError),
+        ),
       });
     }
   }
