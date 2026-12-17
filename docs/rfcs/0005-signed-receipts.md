@@ -264,6 +264,9 @@ contract stores anything:
 3. **A redacted receipt the anchor signs.** The anchor signs a minimal receipt
    object with no personal data. This needs the SEP draft and anchor adoption.
 
+[docs/receipts-privacy.md](../receipts-privacy.md) classifies every field and proposes
+option 1, with option 3 as the goal.
+
 Until #957 is decided, the contract work proceeds on testnet with synthetic
 bodies from the mock anchor only.
 

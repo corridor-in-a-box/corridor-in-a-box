@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — receipts privacy proposal (#957)
+
+- `docs/receipts-privacy.md` classifies every SEP-6, SEP-24 and SEP-31 transaction field and proposes publishing a hash commitment on chain, never the body.
+
 ### Added — signed receipt types and schema (#842)
 
 - `@corridor/receipts` defines the shared `Receipt` type and Zod schema, including provenance, SEP status values and decimal-string `Money` amounts.
