@@ -1512,3 +1512,41 @@ describe("corridor routes (#619)", () => {
     });
   });
 });
+
+describe("corridor simulate (#1037)", () => {
+  it("runs a dry-run walkthrough with zero on-chain submission in text and JSON modes", () => {
+    const textRes = run(["simulate", "corridors/mock.corridor.yaml", "--amount", "10"]);
+    expect(textRes.status, textRes.stderr).toBe(0);
+    expect(textRes.stdout).toContain("quote:");
+    expect(textRes.stdout).toContain("comply:");
+    expect(textRes.stdout).toContain("pre_settle_gate:");
+    expect(textRes.stdout).toContain("skipped_dry_run");
+
+    const jsonRes = run([
+      "simulate",
+      "corridors/mock.corridor.yaml",
+      "--amount",
+      "10",
+      "--json",
+    ]);
+    expect(jsonRes.status, jsonRes.stderr).toBe(0);
+    const parsed = JSON.parse(jsonRes.stdout) as {
+      dryRun: boolean;
+      submittedOnChain: boolean;
+      steps: { step: string }[];
+    };
+    expect(parsed.dryRun).toBe(true);
+    expect(parsed.submittedOnChain).toBe(false);
+    expect(parsed.steps.map((s) => s.step)).toEqual([
+      "quote",
+      "comply",
+      "pre_settle_gate",
+      "settle",
+    ]);
+  });
+
+  it("exits with code 2 when --amount is missing or invalid", () => {
+    expect(run(["simulate", "corridors/mock.corridor.yaml"]).status).toBe(2);
+    expect(run(["simulate", "corridors/mock.corridor.yaml", "--amount", "-5"]).status).toBe(2);
+  });
+});
