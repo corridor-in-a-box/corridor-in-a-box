@@ -195,6 +195,52 @@ export async function runConformance(
             ? `opened tx ${opened.value.transactionId} with ${kind} instructions`
             : `openTransaction succeeded but returned no transactionId, no instructions, or instruction kind "${String(kind)}" not listed in capabilities().settlement`,
         });
+
+        // Probe 4b: idempotent retry safety — retrying openTransaction with the same
+        // idempotencyKey must return the same transactionId, never a duplicate payout.
+        if (hasInstructions) {
+          try {
+            const retried = await adapter.openTransaction(
+              ctx.intent,
+              dummyQuote,
+              ctx.corridor,
+            );
+            if (!retried || typeof retried.ok !== "boolean") {
+              results.push({
+                name: "openTransaction is idempotent on retry",
+                passed: false,
+                detail: "retried openTransaction returned a non-Outcome value",
+              });
+            } else if (!retried.ok) {
+              results.push({
+                name: "openTransaction is idempotent on retry",
+                passed: false,
+                detail: `retried openTransaction with idempotencyKey "${ctx.intent.idempotencyKey}" failed with ${retried.error.code}: ${retried.error.message}`,
+              });
+            } else if (retried.value.transactionId !== opened.value.transactionId) {
+              results.push({
+                name: "openTransaction is idempotent on retry",
+                passed: false,
+                detail:
+                  `retrying openTransaction with idempotencyKey "${ctx.intent.idempotencyKey}" opened a duplicate transaction: ` +
+                  `first "${opened.value.transactionId}", retry "${retried.value.transactionId}". ` +
+                  `Deduplicate openTransaction by intent.idempotencyKey so retries never open duplicate payouts.`,
+              });
+            } else {
+              results.push({
+                name: "openTransaction is idempotent on retry",
+                passed: true,
+                detail: `retry with idempotencyKey "${ctx.intent.idempotencyKey}" returned the same transactionId "${retried.value.transactionId}"`,
+              });
+            }
+          } catch (e) {
+            results.push({
+              name: "openTransaction is idempotent on retry",
+              passed: false,
+              detail: `retried openTransaction threw: ${e instanceof Error ? e.message : String(e)}`,
+            });
+          }
+        }
       } else {
         results.push({
           name: "openTransaction returns valid Outcome",
