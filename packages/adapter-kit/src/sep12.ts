@@ -77,3 +77,76 @@ export class Sep12ComplianceCheck {
     }
   }
 }
+
+export const SEP12_ALLOWED_MIME_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "application/pdf",
+] as const;
+
+export type Sep12AllowedMimeType = (typeof SEP12_ALLOWED_MIME_TYPES)[number];
+
+/** Maximum binary KYC attachment size: 5 MiB. */
+export const SEP12_MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+
+export interface Sep12BinaryAttachment {
+  readonly field: string;
+  readonly filename: string;
+  readonly contentType: string;
+  readonly data: Uint8Array;
+}
+
+/**
+ * Validate a SEP-12 binary KYC attachment against the strict MIME allowlist
+ * and 5 MB payload size guard without ever echoing binary contents (#1001).
+ */
+export function validateSep12Attachment(
+  attachment: Sep12BinaryAttachment,
+  maxBytes: number = SEP12_MAX_ATTACHMENT_BYTES,
+): Outcome<void> {
+  const mime = attachment.contentType.trim().toLowerCase();
+  if (!(SEP12_ALLOWED_MIME_TYPES as readonly string[]).includes(mime)) {
+    return fail(
+      "KYC_REQUIRED",
+      `SEP-12 attachment "${attachment.field}" has unsupported MIME type "${mime}" (allowed: ${SEP12_ALLOWED_MIME_TYPES.join(", ")})`,
+      { retryable: false },
+    );
+  }
+  if (attachment.data.byteLength === 0) {
+    return fail("KYC_REQUIRED", `SEP-12 attachment "${attachment.field}" is empty`, {
+      retryable: false,
+    });
+  }
+  if (attachment.data.byteLength > maxBytes) {
+    return fail(
+      "KYC_REQUIRED",
+      `SEP-12 attachment "${attachment.field}" exceeds maximum size (${attachment.data.byteLength} > ${maxBytes} bytes)`,
+      { retryable: false },
+    );
+  }
+  return ok(undefined);
+}
+
+/**
+ * Build a `multipart/form-data` `FormData` payload for SEP-12 `PUT /customer`
+ * combining text fields and validated binary KYC attachments (#1001).
+ */
+export function buildSep12MultipartBody(
+  fields: Readonly<Record<string, string>>,
+  attachments: readonly Sep12BinaryAttachment[],
+  maxBytes: number = SEP12_MAX_ATTACHMENT_BYTES,
+): Outcome<FormData> {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) {
+    form.set(k, v);
+  }
+  for (const att of attachments) {
+    const valid = validateSep12Attachment(att, maxBytes);
+    if (!valid.ok) return valid;
+    const copy = new Uint8Array(att.data.byteLength);
+    copy.set(att.data);
+    const blob = new Blob([copy], { type: att.contentType.trim().toLowerCase() });
+    form.set(att.field, blob, att.filename);
+  }
+  return ok(form);
+}
