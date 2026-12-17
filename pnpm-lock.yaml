@@ -240,6 +240,21 @@ importers:
         specifier: ^17.4.0
         version: 17.4.0
 
+  packages/receipts:
+    dependencies:
+      '@corridor/probe':
+        specifier: workspace:*
+        version: link:../probe
+      '@corridor/types':
+        specifier: workspace:*
+        version: link:../types
+      '@stellar/stellar-sdk':
+        specifier: ^17.4.0
+        version: 17.4.0
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
   packages/registry:
     dependencies:
       '@corridor/types':

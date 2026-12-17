@@ -7,6 +7,28 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — signed receipt types and schema (#842)
+
+- `@corridor/receipts` defines the shared `Receipt` type and Zod schema, including provenance, SEP status values and decimal-string `Money` amounts.
+
+### Added — anchor signing key resolver (#846)
+
+- `@corridor/receipts` exports `AnchorKeyResolver`, which reads an anchor's `SIGNING_KEY` from its `stellar.toml` and keeps it for `ttlMs` (default 15 minutes), so a receipt callback does not cost a fetch. Concurrent lookups for one domain share one request, and the toml is read with the same domain and URL checks as `@corridor/probe`.
+- When a refresh sees a different key, the old one is returned as `previous` for `rotationWindowMs` (default 24 hours, provisional until the receipts SEP draft, #838, fixes the rotation rules).
+- Lookups return an `Outcome` and fail closed: an unreadable or invalid toml reports `FETCH_FAILED`, `BAD_TOML`, `NO_SIGNING_KEY` or `BAD_SIGNING_KEY`, even when an expired key is cached, and failures are not cached.
+
+### Added — ed25519 receipt signature verification (#845)
+
+- `@corridor/receipts` exports `verifyReceiptSignature` with distinct errors for malformed input, invalid public keys and invalid signatures.
+
+### Added — receipts contract domain key bindings (#890)
+
+- `contracts/receipts` adds admin and attester roles plus attester-authorised `bind_key(domain, key)` storage.
+
+### Added — receipts contract reads and pagination (#898)
+
+- `contracts/receipts` stores compact receipt records, exposes `get_receipt(hash)` and page-bounded `receipts_for(domain, cursor, limit)`, and accepts signed receipt submissions against the bound domain key.
+
 ### Changed — MoneyGram Access probe (#223)
 
 - Re-probed 2026-11-30: SEP-24 only (no SEP-31 or SEP-6 server), SEP-10 challenge HTTP 400.

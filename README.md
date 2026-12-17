@@ -76,6 +76,7 @@ packages/
   manifest/      Zod schema for a corridor + loader  ← the abstraction lives here
   adapter-kit/   AnchorAdapter port + conformance probes + a mock adapter
   probe/         conformance probes for corridor/anchor behavior
+  receipts/      signed transfer receipt types and Zod schema
   registry/      conformance registry client
   attester/      attestation writer for the conformance registry
   sep31/         ONE generic adapter for any standards-compliant SEP-31
@@ -97,7 +98,7 @@ packages/
                  `routes` shows the ranked RFC 0004 route options
 corridors/       the manifests — ALL corridor-specifics live here,
                  nowhere else (README.md there catalogues them)
-contracts/       Soroban registry + attester contracts
+contracts/       Soroban registry, attester and receipts contracts
 scripts/         reference-anchor.sh, assert-testnet-corridor.ts, the
                  corridor catalog, adapter scaffold and release checks
 docs/            onboarding, glossary, route planner guide, threat model,
