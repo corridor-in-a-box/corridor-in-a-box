@@ -1604,4 +1604,90 @@ describe("amountRangeCheck gate check (sep31.amount.range)", () => {
     expect(caps.quotes).toEqual(["sep38_firm"]);
     expect(caps.kyc).toBe("sep12");
   });
+
+  it("openedTxCheck rejects missing depositAddress in strict mode and names the field", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+    const check = openedTxCheck(
+      {
+        getTransaction: async () =>
+          ok({
+            id: "tx-1",
+            status: "pending_sender",
+            settled: false,
+            amount: "100",
+            asset: "USDC",
+            memoType: "text",
+          } as TransactionStatus & ReportedTransactionFields),
+      },
+      { strict: true },
+    );
+
+    const result = await check.run(testGateContext(c, "100"));
+    expect(result.passed).toBe(false);
+    expect(result.code).toBe("PRESETTLE_TX_MISMATCH");
+    expect(result.detail).toContain("depositAddress");
+  });
+
+  it("openedTxCheck rejects unsupported memoType, mismatched asset, and amount discrepancies without leaking PII", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+    const secretMemo = "sensitive-customer-memo-987654321";
+    const otherDeposit = "GOTHERDEPOSITACCOUNTSECRET1234567890";
+    const check = openedTxCheck({
+      getTransaction: async () =>
+        ok({
+          id: "tx-1",
+          status: "pending_sender",
+          settled: false,
+          amount: "105.00",
+          asset: "EURC",
+          depositAddress: otherDeposit,
+          memo: secretMemo,
+          memoType: "return",
+        } as unknown as TransactionStatus & ReportedTransactionFields),
+    });
+
+    const result = await check.run(testGateContext(c, "100"));
+    expect(result.passed).toBe(false);
+    expect(result.code).toBe("PRESETTLE_TX_MISMATCH");
+    expect(result.detail).toContain("amount");
+    expect(result.detail).toContain("asset");
+    expect(result.detail).toContain("depositAddress");
+    expect(result.detail).toContain("memoType");
+    expect(result.detail).not.toContain(secretMemo);
+    expect(result.detail).not.toContain(otherDeposit);
+  });
+
+  it("openedTxCheck rejects unparseable amount_in and unexpected status", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+
+    const badAmount = openedTxCheck({
+      getTransaction: async () =>
+        ok({
+          id: "tx-1",
+          status: "pending_sender",
+          settled: false,
+          amount: "NaN-amount",
+          asset: "USDC",
+          depositAddress: "GDEPOSIT",
+          memoType: "text",
+        } as TransactionStatus & ReportedTransactionFields),
+    });
+    const r1 = await badAmount.run(testGateContext(c, "100"));
+    expect(r1.passed).toBe(false);
+    expect(r1.code).toBe("PRESETTLE_TX_MISMATCH");
+    expect(r1.detail).toContain("amount");
+
+    const badStatus = openedTxCheck({
+      getTransaction: async () =>
+        ok({
+          id: "tx-1",
+          status: "pending_receiver",
+          settled: false,
+        }),
+    });
+    const r2 = await badStatus.run(testGateContext(c, "100"));
+    expect(r2.passed).toBe(false);
+    expect(r2.code).toBe("PRESETTLE_TX_MISMATCH");
+    expect(r2.detail).toContain("status");
+  });
 });
