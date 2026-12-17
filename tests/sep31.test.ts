@@ -1605,3 +1605,61 @@ describe("amountRangeCheck gate check (sep31.amount.range)", () => {
     expect(caps.kyc).toBe("sep12");
   });
 });
+
+describe("Retry-After header awareness for HTTP 429 and 503 (#997)", () => {
+  it("parses delta-seconds and HTTP-date Retry-After headers and clamps extreme values", async () => {
+    const { DEFAULT_MAX_RETRY_AFTER_MS, parseRetryAfterMs } = await import("@corridor/sep31");
+    const now = Date.UTC(2026, 11, 17, 12, 0, 0);
+
+    expect(parseRetryAfterMs("5", now)).toBe(5_000);
+    expect(parseRetryAfterMs("999999", now)).toBe(DEFAULT_MAX_RETRY_AFTER_MS);
+    expect(parseRetryAfterMs("Thu, 17 Dec 2026 12:00:12 GMT", now)).toBe(12_000);
+    expect(parseRetryAfterMs("Thu, 17 Dec 2026 11:59:00 GMT", now)).toBe(0);
+    expect(parseRetryAfterMs("not-a-date", now)).toBeUndefined();
+    expect(parseRetryAfterMs(null, now)).toBeUndefined();
+  });
+
+  it("retries mocked 429 and 503 responses honoring clamped Retry-After waits", async () => {
+    const { fetchWithRetryAfter } = await import("@corridor/sep31");
+    const waits: number[] = [];
+    let calls = 0;
+    const now = Date.UTC(2026, 11, 17, 12, 0, 0);
+
+    const mockFetch = (async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          ok: false,
+          status: 429,
+          headers: new Headers({ "retry-after": "3" }),
+        } as Response;
+      }
+      if (calls === 2) {
+        return {
+          ok: false,
+          status: 503,
+          headers: new Headers({ "retry-after": "9999" }),
+        } as Response;
+      }
+      return { ok: true, status: 200, headers: new Headers() } as Response;
+    }) as unknown as typeof fetch;
+
+    const res = await fetchWithRetryAfter(
+      mockFetch,
+      "https://anchor.example/sep31/transactions/1",
+      undefined,
+      {
+        maxRetries: 2,
+        maxWaitMs: 10_000,
+        now: () => now,
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+      },
+    );
+
+    expect(res.status).toBe(200);
+    expect(calls).toBe(3);
+    expect(waits).toEqual([3_000, 10_000]);
+  });
+});

@@ -821,3 +821,73 @@ export function receiverKycCheck(adapter: ReceiverKycAdapterLike): GateCheck {
     },
   };
 }
+
+/** Safe upper bound (60s) on Retry-After waits so a malicious header cannot stall a worker. */
+export const DEFAULT_MAX_RETRY_AFTER_MS = 60_000;
+
+/**
+ * Parse an HTTP `Retry-After` header (delta-seconds or IMF-fixdate HTTP-date)
+ * into milliseconds, clamped to `[0, maxWaitMs]` (#997).
+ * Returns `undefined` if the header is missing or unparseable.
+ */
+export function parseRetryAfterMs(
+  headerValue: string | null | undefined,
+  nowMs: number = Date.now(),
+  maxWaitMs: number = DEFAULT_MAX_RETRY_AFTER_MS,
+): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return undefined;
+  const cap = Math.max(0, Math.floor(maxWaitMs));
+
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds) || seconds < 0) return undefined;
+    return Math.min(seconds * 1000, cap);
+  }
+
+  const parsedDate = Date.parse(trimmed);
+  if (!Number.isNaN(parsedDate)) {
+    const delta = Math.max(0, parsedDate - nowMs);
+    return Math.min(delta, cap);
+  }
+
+  return undefined;
+}
+
+export interface RetryAfterFetchOptions {
+  readonly maxRetries?: number;
+  readonly maxWaitMs?: number;
+  readonly defaultBackoffMs?: number;
+  readonly now?: () => number;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * Perform a fetch that honors `Retry-After` on HTTP 429 and 503 responses
+ * up to `maxRetries` (default 2), clamping waits to `maxWaitMs` (#997).
+ */
+export async function fetchWithRetryAfter(
+  fetchImpl: FetchLike,
+  url: string,
+  init?: RequestInit,
+  opts: RetryAfterFetchOptions = {},
+): Promise<Response> {
+  const maxRetries = Math.max(0, Math.floor(opts.maxRetries ?? 2));
+  const maxWaitMs = opts.maxWaitMs ?? DEFAULT_MAX_RETRY_AFTER_MS;
+  const defaultBackoffMs = opts.defaultBackoffMs ?? 1_000;
+  const now = opts.now ?? (() => Date.now());
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetchImpl(url, init);
+    if ((res.status === 429 || res.status === 503) && attempt < maxRetries) {
+      const header = res.headers?.get?.("retry-after") ?? undefined;
+      const waitMs =
+        parseRetryAfterMs(header, now(), maxWaitMs) ?? Math.min(defaultBackoffMs, maxWaitMs);
+      if (waitMs > 0) await sleep(waitMs);
+      continue;
+    }
+    return res;
+  }
+}
