@@ -498,3 +498,38 @@ export function sendBlockedBy(input: {
   if (!validateReceiverFields(input.fields, input.values).valid) return "fields_invalid";
   return null;
 }
+
+export type QuoteCountdownMilestone = "none" | "warning" | "expired";
+
+/**
+ * Determine the screen-reader announcement milestone for a locked quote.
+ * Only transitions at the 30s warning threshold and 0s expiry so polite
+ * live regions never spam per-second ticks.
+ */
+export function quoteCountdownMilestone(
+  secondsLeft: number | undefined,
+  warningSeconds = QUOTE_WARNING_SECONDS,
+): QuoteCountdownMilestone {
+  if (secondsLeft === undefined) return "none";
+  if (secondsLeft <= 0) return "expired";
+  if (secondsLeft <= warningSeconds) return "warning";
+  return "none";
+}
+
+/**
+ * Pure helper returning the polite `aria-live` announcement text for the
+ * current countdown milestone. Empty string when above the warning threshold.
+ */
+export function quoteCountdownAnnouncement(
+  secondsLeft: number | undefined,
+  warningSeconds = QUOTE_WARNING_SECONDS,
+): string {
+  const milestone = quoteCountdownMilestone(secondsLeft, warningSeconds);
+  if (milestone === "expired") {
+    return "Locked quote has expired. Use Refresh quote to request a new price.";
+  }
+  if (milestone === "warning") {
+    return `Less than ${warningSeconds} seconds remaining on the locked quote.`;
+  }
+  return "";
+}
