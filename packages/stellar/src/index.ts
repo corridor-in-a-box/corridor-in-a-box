@@ -1916,5 +1916,13 @@ export function balanceCheck(
   };
 }
 
-export { destinationCheck, type DestinationCheckOptions } from "./destination-check";
+export {
+  checkSettlementReadiness,
+  destinationCheck,
+  type DestinationCheckOptions,
+  type SettlementReadinessAccount,
+  type SettlementReadinessBalance,
+  type SettlementReadinessInput,
+  type SettlementReadinessResult,
+} from "./destination-check";
 export { tomlHashCheck, type TomlHashCheckOptions } from "./toml-hash-check";

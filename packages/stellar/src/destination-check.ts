@@ -1,6 +1,7 @@
 // The check that a destination account can receive the bridge asset, shared by
 // the pre-settle gate and the wallet route.
 
+import { fromScaled, STROOP_SCALE, toScaled } from "@corridor/types";
 import type { CheckResult, GateCheck, GateContext } from "@corridor/engine";
 import type { AccountFacts, AccountInspectorLike, HorizonAccountResponseLike } from "./index";
 
@@ -179,4 +180,149 @@ export function destinationCheck(
       });
     },
   };
+}
+
+export interface SettlementReadinessBalance {
+  readonly asset_type: string;
+  readonly asset_code?: string;
+  readonly asset_issuer?: string;
+  readonly balance: string;
+  readonly limit?: string;
+  readonly selling_liabilities?: string;
+  readonly buying_liabilities?: string;
+  readonly is_authorized?: boolean;
+}
+
+export interface SettlementReadinessAccount {
+  readonly subentry_count: number;
+  readonly num_sponsoring: number;
+  readonly num_sponsored: number;
+  readonly balances: readonly SettlementReadinessBalance[];
+}
+
+export interface SettlementReadinessInput {
+  readonly source: SettlementReadinessAccount;
+  readonly destination: SettlementReadinessAccount;
+  readonly asset: { readonly code: string; readonly issuer?: string };
+  readonly amount: string;
+  readonly feeXlm?: string;
+}
+
+export interface SettlementReadinessResult {
+  readonly ok: boolean;
+  readonly reason?: "op_underfunded" | "op_no_trust" | "op_line_full" | "invalid_amount";
+  readonly availableBalance: string;
+  readonly requiredReserve: string;
+}
+
+const BASE_RESERVE_STROOPS = 5_000_000n; // 0.5 XLM
+
+/**
+ * Pre-flight USDC trustline, limit, and XLM reserve sufficiency check before
+ * settlement submission (#1007). Uses exact BigInt stroop math.
+ */
+export function checkSettlementReadiness(
+  input: SettlementReadinessInput,
+): SettlementReadinessResult {
+  const entries = BigInt(
+    Math.max(
+      0,
+      2 +
+        input.source.subentry_count +
+        input.source.num_sponsoring -
+        input.source.num_sponsored,
+    ),
+  );
+  const requiredReserveScaled = entries * BASE_RESERVE_STROOPS;
+  const requiredReserve = fromScaled(requiredReserveScaled, STROOP_SCALE);
+
+  const amountScaled = toScaled(input.amount, STROOP_SCALE);
+  const feeScaled = toScaled(input.feeXlm ?? "0.00001", STROOP_SCALE);
+  if (!amountScaled.ok || amountScaled.value <= 0n || !feeScaled.ok) {
+    return {
+      ok: false,
+      reason: "invalid_amount",
+      availableBalance: "0",
+      requiredReserve,
+    };
+  }
+
+  const isNative =
+    input.asset.code.toUpperCase() === "XLM" || input.asset.code.toLowerCase() === "native";
+
+  const srcXlm = input.source.balances.find((b) => b.asset_type === "native");
+  const srcXlmBal = toScaled(srcXlm?.balance ?? "0", STROOP_SCALE);
+  const srcXlmLiab = toScaled(srcXlm?.selling_liabilities ?? "0", STROOP_SCALE);
+  const srcXlmAvailScaled =
+    (srcXlmBal.ok ? srcXlmBal.value : 0n) -
+    (srcXlmLiab.ok ? srcXlmLiab.value : 0n) -
+    requiredReserveScaled;
+
+  if (isNative) {
+    const availStr = fromScaled(srcXlmAvailScaled > 0n ? srcXlmAvailScaled : 0n, STROOP_SCALE);
+    if (srcXlmAvailScaled < amountScaled.value + feeScaled.value) {
+      return {
+        ok: false,
+        reason: "op_underfunded",
+        availableBalance: availStr,
+        requiredReserve,
+      };
+    }
+    return { ok: true, availableBalance: availStr, requiredReserve };
+  }
+
+  const matchAsset = (b: SettlementReadinessBalance) =>
+    b.asset_type !== "native" &&
+    b.asset_code?.toUpperCase() === input.asset.code.toUpperCase() &&
+    (!input.asset.issuer || !b.asset_issuer || b.asset_issuer === input.asset.issuer);
+
+  const srcAsset = input.source.balances.find(matchAsset);
+  const srcAssetBal = toScaled(srcAsset?.balance ?? "0", STROOP_SCALE);
+  const srcAssetLiab = toScaled(srcAsset?.selling_liabilities ?? "0", STROOP_SCALE);
+  const srcAssetAvailScaled =
+    (srcAssetBal.ok ? srcAssetBal.value : 0n) - (srcAssetLiab.ok ? srcAssetLiab.value : 0n);
+  const availableBalance = fromScaled(
+    srcAssetAvailScaled > 0n ? srcAssetAvailScaled : 0n,
+    STROOP_SCALE,
+  );
+
+  // 1. Sender must have enough XLM above reserve for fee AND enough bridge asset.
+  if (srcXlmAvailScaled < feeScaled.value || srcAssetAvailScaled < amountScaled.value) {
+    return {
+      ok: false,
+      reason: "op_underfunded",
+      availableBalance,
+      requiredReserve,
+    };
+  }
+
+  // 2. Destination must have an authorized trustline for the bridge asset.
+  const destTrustline = input.destination.balances.find(matchAsset);
+  if (!destTrustline || destTrustline.is_authorized === false) {
+    return {
+      ok: false,
+      reason: "op_no_trust",
+      availableBalance,
+      requiredReserve,
+    };
+  }
+
+  // 3. Destination trustline limit must accommodate current balance + buying liabilities + amount.
+  if (destTrustline.limit !== undefined) {
+    const destBal = toScaled(destTrustline.balance, STROOP_SCALE);
+    const destBuyLiab = toScaled(destTrustline.buying_liabilities ?? "0", STROOP_SCALE);
+    const destLim = toScaled(destTrustline.limit, STROOP_SCALE);
+    if (destBal.ok && destBuyLiab.ok && destLim.ok) {
+      if (destBal.value + destBuyLiab.value + amountScaled.value > destLim.value) {
+        return {
+          ok: false,
+          reason: "op_line_full",
+          availableBalance,
+          requiredReserve,
+        };
+      }
+    }
+  }
+
+  return { ok: true, availableBalance, requiredReserve };
 }
