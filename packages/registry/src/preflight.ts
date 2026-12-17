@@ -383,3 +383,69 @@ export async function preflightRegistry(
       `(docs/operations.md, "Registry and attester upgrades").`,
   };
 }
+
+/** Approximate Stellar ledgers per day (~5s close time). */
+export const LEDGERS_PER_DAY = 17_280;
+/** Default minimum remaining contract instance TTL before promotion (days). */
+export const DEFAULT_MIN_TTL_DAYS = 30;
+
+export interface PreflightHealthCheckItem {
+  readonly name: string;
+  readonly passed: boolean;
+  readonly detail: string;
+}
+
+/**
+ * Verify that a deployed contract instance TTL has at least `minDays` remaining (#1038).
+ */
+export function checkContractTtl(
+  liveUntilLedger: number,
+  currentLedger: number,
+  minDays: number = DEFAULT_MIN_TTL_DAYS,
+): PreflightHealthCheckItem {
+  const remainingLedgers = Math.max(0, liveUntilLedger - currentLedger);
+  const remainingDays = Math.floor(remainingLedgers / LEDGERS_PER_DAY);
+  const passed = remainingDays >= minDays;
+  return {
+    name: "contract.ttl",
+    passed,
+    detail: passed
+      ? `contract TTL has ${remainingDays} days remaining (>= ${minDays}d required)`
+      : `contract TTL has only ${remainingDays} days remaining (< ${minDays}d required)`,
+  };
+}
+
+/**
+ * Verify that active attesters satisfy the configured registry quorum (#1038).
+ */
+export function checkQuorumHealth(
+  activeAttesters: number,
+  requiredQuorum: number,
+): PreflightHealthCheckItem {
+  const passed =
+    Number.isInteger(requiredQuorum) &&
+    requiredQuorum >= 1 &&
+    Number.isInteger(activeAttesters) &&
+    activeAttesters >= requiredQuorum;
+  return {
+    name: "registry.quorum",
+    passed,
+    detail: passed
+      ? `quorum satisfied: ${activeAttesters} active attesters >= ${requiredQuorum} required`
+      : `quorum unsatisfied: ${activeAttesters} active attesters < ${requiredQuorum} required`,
+  };
+}
+
+/**
+ * Format preflight health check items in either human-readable text or JSON (`--json`).
+ */
+export function formatPreflightHealthChecks(
+  checks: readonly PreflightHealthCheckItem[],
+  asJson = false,
+): string {
+  const ok = checks.every((c) => c.passed);
+  if (asJson) {
+    return JSON.stringify({ ok, checks }, null, 2);
+  }
+  return checks.map((c) => `${c.passed ? "✓" : "✗"} ${c.name}: ${c.detail}`).join("\n");
+}
