@@ -514,3 +514,55 @@ describe("createMockSourceAdapter", () => {
     expect(legacy.name).toBeUndefined();
   });
 });
+
+describe("SEP-12 NEEDS_INFO & REJECTED field-level error parsing (#995)", () => {
+  it("parses ACCEPTED, PROCESSING, NEEDS_INFO, and REJECTED without leaking customer PII", async () => {
+    const { parseSep12CustomerStatus } = await import("../packages/adapter-kit/src/sep12");
+
+    const accepted = parseSep12CustomerStatus({ status: "ACCEPTED" });
+    expect(accepted.ok).toBe(true);
+    if (accepted.ok) expect(accepted.value.status).toBe("ACCEPTED");
+
+    const processing = parseSep12CustomerStatus({ status: "PROCESSING" });
+    expect(processing.ok).toBe(true);
+    if (processing.ok) expect(processing.value.status).toBe("PROCESSING");
+
+    const needsInfo = parseSep12CustomerStatus({
+      status: "NEEDS_INFO",
+      fields: {
+        first_name: { type: "string", description: "Given name" },
+        id_number: { type: "string", optional: false },
+      },
+      provided_fields: {
+        email_address: { status: "ACCEPTED", value: "alice.secret@example.com" },
+      },
+    });
+    expect(needsInfo.ok).toBe(true);
+    if (needsInfo.ok) {
+      expect(needsInfo.value.missingFields.map((f) => f.name)).toEqual([
+        "first_name",
+        "id_number",
+      ]);
+      expect(needsInfo.value.providedFields).toEqual([
+        { name: "email_address", status: "ACCEPTED" },
+      ]);
+      expect(JSON.stringify(needsInfo.value)).not.toContain("alice.secret@example.com");
+    }
+
+    const rejected = parseSep12CustomerStatus({
+      status: "REJECTED",
+      provided_fields: {
+        photo_id_front: {
+          status: "REJECTED",
+          error: "document expired",
+          value: "SENSITIVE_PASSPORT_12345",
+        },
+      },
+    });
+    expect(rejected.ok).toBe(true);
+    if (rejected.ok) {
+      expect(rejected.value.summary).toContain("photo_id_front");
+      expect(JSON.stringify(rejected.value)).not.toContain("SENSITIVE_PASSPORT_12345");
+    }
+  });
+});
