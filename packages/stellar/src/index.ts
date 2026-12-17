@@ -1918,3 +1918,36 @@ export function balanceCheck(
 
 export { destinationCheck, type DestinationCheckOptions } from "./destination-check";
 export { tomlHashCheck, type TomlHashCheckOptions } from "./toml-hash-check";
+
+/**
+ * Return true iff `err` is a confirmed Horizon `TransactionFailedError` whose
+ * transaction result code is `tx_bad_seq` (#1008).
+ */
+export function isTxBadSeqError(err: unknown): boolean {
+  if (!(err instanceof TransactionFailedError)) return false;
+  const data = err.response?.data as
+    { extras?: { result_codes?: { transaction?: string } } } | undefined;
+  return data?.extras?.result_codes?.transaction === "tx_bad_seq";
+}
+
+/**
+ * Retry a Horizon submission attempt ONLY on confirmed `tx_bad_seq` rejections
+ * (capped at `maxRetries`, default 2). Ambiguous network/timeout errors are
+ * never blindly retried so double-spends cannot occur (#1008).
+ */
+export async function submitWithSequenceResync<T>(
+  attempt: (tryIndex: number) => Promise<T>,
+  maxRetries = 2,
+): Promise<T> {
+  const cap = maxRetries < 0 ? 0 : Math.floor(maxRetries);
+  for (let i = 0; ; i++) {
+    try {
+      return await attempt(i);
+    } catch (err) {
+      if (isTxBadSeqError(err) && i < cap) {
+        continue;
+      }
+      throw err;
+    }
+  }
+}
