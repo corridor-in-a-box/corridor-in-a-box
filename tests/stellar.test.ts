@@ -2304,3 +2304,97 @@ describe("StellarPathPaymentStrategy", () => {
     expect(verifySettlementFacts(facts({ source_asset_code: "EURC" }), req).ok).toBe(false);
   });
 });
+
+describe("buildStrictReceivePathPayment (#1011)", () => {
+  const DEST = Keypair.random().publicKey();
+  const USDC = new Asset("USDC", ISSUER);
+  const EURC = new Asset("EURC", Keypair.random().publicKey());
+
+  it("preserves direct payment operation when source and destination assets match", async () => {
+    const { buildStrictReceivePathPayment } = await import("@corridor/stellar");
+    let fetchCalled = false;
+    const res = await buildStrictReceivePathPayment({
+      horizonUrl: "https://horizon-testnet.stellar.org",
+      sourceAsset: USDC,
+      destAsset: USDC,
+      destAmount: "50.0000000",
+      destination: DEST,
+      referenceSendAmount: "50.0000000",
+      maxSlippageBps: 100,
+      fetchImpl: (async () => {
+        fetchCalled = true;
+        throw new Error("should not call Horizon for same-asset payment");
+      }) as unknown as typeof fetch,
+    });
+
+    expect(fetchCalled).toBe(false);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.value.mode).toBe("direct_payment");
+      expect(Operation.fromXDRObject(res.value.operation).type).toBe("payment");
+    }
+  });
+
+  it("builds pathPaymentStrictReceive with exact destAmount when within maxSlippageBps", async () => {
+    const { buildStrictReceivePathPayment } = await import("@corridor/stellar");
+    const res = await buildStrictReceivePathPayment({
+      horizonUrl: "https://horizon-testnet.stellar.org",
+      sourceAsset: USDC,
+      destAsset: EURC,
+      destAmount: "100.0000000",
+      destination: DEST,
+      referenceSendAmount: "100.0000000",
+      maxSlippageBps: 100, // sendMax = 101.0000000
+      fetchImpl: (async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          _embedded: {
+            records: [
+              { source_amount: "100.8000000", path: [{ asset_type: "native" }] },
+              { source_amount: "100.4000000", path: [] },
+            ],
+          },
+        }),
+      })) as unknown as typeof fetch,
+    });
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.value.mode).toBe("path_payment_strict_receive");
+      expect(res.value.estimatedSendAmount).toBe("100.4000000");
+      expect(res.value.sendMax).toBe("101");
+      expect(Operation.fromXDRObject(res.value.operation).type).toBe(
+        "pathPaymentStrictReceive",
+      );
+    }
+  });
+
+  it("rejects paths exceeding configured maxSlippageBps", async () => {
+    const { buildStrictReceivePathPayment } = await import("@corridor/stellar");
+    const res = await buildStrictReceivePathPayment({
+      horizonUrl: "https://horizon-testnet.stellar.org",
+      sourceAsset: USDC,
+      destAsset: EURC,
+      destAmount: "100.0000000",
+      destination: DEST,
+      referenceSendAmount: "100.0000000",
+      maxSlippageBps: 50, // sendMax = 100.5
+      fetchImpl: (async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          _embedded: {
+            records: [{ source_amount: "102.0000000", path: [] }],
+          },
+        }),
+      })) as unknown as typeof fetch,
+    });
+
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error.code).toBe("SETTLEMENT_FAILED");
+      expect(res.error.message).toContain("maxSlippageBps");
+    }
+  });
+});
