@@ -46,6 +46,7 @@ corepack enable && pnpm install
 pnpm lint               # eslint + prettier
 pnpm typecheck          # whole monorepo, one tsc pass
 pnpm test               # vitest: engine, manifest, money, sep31, stellar, …
+pnpm verify:all         # single-command check: lint + typecheck + test + manifest plan
 pnpm example            # run a payment end-to-end (mocked anchor + settle)
 pnpm example:plan-and-pay   # quote three mock anchors, rank them, pay the best one
 pnpm mock:anchor        # scriptable local SEP-1/10/12/31/38 anchor (stall, KYC reject, refund, …): the quickest full corridor
@@ -59,7 +60,7 @@ CORRIDOR_SIGNER_SECRET=S… pnpm cli canary corridors/reference.corridor.yaml \
 just check                # the three lines above as one; `just ci` runs CI's whole gate, `just --list` shows the rest
 ```
 
-See [CONTRIBUTING](./CONTRIBUTING.md), [SECURITY](./SECURITY.md), and the
+See [CONTRIBUTING](./CONTRIBUTING.md), [AGENTS.md](./AGENTS.md), [SECURITY](./SECURITY.md), and the
 [ROADMAP](./ROADMAP.md) for how to get involved and where this is headed.
 
 `pnpm example` walks a payment through every state and proves idempotency:
