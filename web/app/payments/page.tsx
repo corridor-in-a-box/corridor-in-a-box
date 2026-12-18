@@ -1,4 +1,12 @@
 import { PaymentRunner } from "@/components/PaymentRunner";
+import { PaymentRunHistory } from "@/components/PaymentRunHistory";
+import type { PaymentRunSummary } from "@/lib/payment-timeline";
+
+const DEMO_RUNS: readonly PaymentRunSummary[] = [
+  { id: "demo-run-001", corridorId: "reference", state: "completed", network: "mock", amount: "100 USDC" },
+  { id: "demo-run-002", corridorId: "reference", state: "held", network: "mock", amount: "250 USDC" },
+  { id: "demo-run-003", corridorId: "reference", state: "failed", network: "mock", amount: "50 USDC" },
+];
 
 export const metadata = {
   title: "Run a payment — corridor-in-a-box",
@@ -22,6 +30,7 @@ export default async function PaymentsPage({
         </p>
       </div>
       <PaymentRunner initialCorridor={corridor} />
+      <PaymentRunHistory runs={DEMO_RUNS} />
     </div>
   );
 }

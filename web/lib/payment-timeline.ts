@@ -107,3 +107,41 @@ export const STEP_TEXT: Record<TimelineStepStatus, string> = {
   pending: "not reached",
   stopped: "stopped here",
 };
+
+export type PaymentRunFilter = "all" | "completed" | "held" | "failed";
+
+export interface PaymentRunSummary {
+  readonly id: string;
+  readonly corridorId: string;
+  readonly state: string;
+  readonly network: "mock" | "testnet";
+  readonly amount?: string;
+  readonly stellarTxHash?: string;
+  readonly updatedAt?: string;
+}
+
+/**
+ * Filter payment runs by terminal outcome bucket (`all`, `completed`, `held`, `failed`).
+ */
+export function filterPaymentRuns(
+  runs: readonly PaymentRunSummary[],
+  filter: PaymentRunFilter,
+): PaymentRunSummary[] {
+  if (filter === "all") return [...runs];
+  return runs.filter((run) => outcomeOf(run.state) === filter);
+}
+
+/**
+ * Map a payment run's state to a UI badge variant.
+ */
+export function paymentStateBadgeVariant(
+  state: string,
+): "success" | "warning" | "error" | "info" {
+  const outcome = outcomeOf(state);
+  if (outcome === "completed") return "success";
+  if (outcome === "held" || outcome === "recovering" || outcome === "refund_pending") {
+    return "warning";
+  }
+  if (outcome === "failed" || outcome === "refunded") return "error";
+  return "info";
+}

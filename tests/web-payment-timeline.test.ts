@@ -103,3 +103,25 @@ describe("settlement explorer link", () => {
     expect(isTxHash("mocktx0001")).toBe(false);
   });
 });
+
+describe("payment run history filtering & state badges (#1047)", () => {
+  it("filters runs by completed, held, failed, and all", async () => {
+    const { filterPaymentRuns, paymentStateBadgeVariant } =
+      await import("../web/lib/payment-timeline");
+    const runs = [
+      { id: "r1", corridorId: "ref", state: "completed", network: "testnet" as const },
+      { id: "r2", corridorId: "ref", state: "held", network: "mock" as const },
+      { id: "r3", corridorId: "ref", state: "failed", network: "mock" as const },
+    ];
+
+    expect(filterPaymentRuns(runs, "all").map((r) => r.id)).toEqual(["r1", "r2", "r3"]);
+    expect(filterPaymentRuns(runs, "completed").map((r) => r.id)).toEqual(["r1"]);
+    expect(filterPaymentRuns(runs, "held").map((r) => r.id)).toEqual(["r2"]);
+    expect(filterPaymentRuns(runs, "failed").map((r) => r.id)).toEqual(["r3"]);
+
+    expect(paymentStateBadgeVariant("completed")).toBe("success");
+    expect(paymentStateBadgeVariant("held")).toBe("warning");
+    expect(paymentStateBadgeVariant("failed")).toBe("error");
+    expect(paymentStateBadgeVariant("settling")).toBe("info");
+  });
+});
