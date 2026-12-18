@@ -514,3 +514,44 @@ describe("createMockSourceAdapter", () => {
     expect(legacy.name).toBeUndefined();
   });
 });
+
+describe("SEP-12 binary KYC document upload & MIME/size guards (#1001)", () => {
+  it("builds multipart/form-data for allowed MIME types and rejects disallowed MIME or >5MB payloads", async () => {
+    const { SEP12_MAX_ATTACHMENT_BYTES, buildSep12MultipartBody, validateSep12Attachment } =
+      await import("../packages/adapter-kit/src/sep12");
+
+    const okForm = buildSep12MultipartBody({ first_name: "Ada", last_name: "Lovelace" }, [
+      {
+        field: "photo_id_front",
+        filename: "id.png",
+        contentType: "image/png",
+        data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      },
+    ]);
+    expect(okForm.ok).toBe(true);
+    if (okForm.ok) {
+      expect(okForm.value.get("first_name")).toBe("Ada");
+      expect(okForm.value.get("photo_id_front")).toBeInstanceOf(Blob);
+    }
+
+    const badMime = validateSep12Attachment({
+      field: "photo_id_front",
+      filename: "script.exe",
+      contentType: "application/x-msdownload",
+      data: new Uint8Array([1, 2, 3]),
+    });
+    expect(badMime.ok).toBe(false);
+    if (!badMime.ok) expect(badMime.error.message).toContain("unsupported MIME type");
+
+    const oversized = buildSep12MultipartBody({}, [
+      {
+        field: "proof_of_liveness",
+        filename: "huge.pdf",
+        contentType: "application/pdf",
+        data: new Uint8Array(SEP12_MAX_ATTACHMENT_BYTES + 1),
+      },
+    ]);
+    expect(oversized.ok).toBe(false);
+    if (!oversized.ok) expect(oversized.error.message).toContain("exceeds maximum size");
+  });
+});
