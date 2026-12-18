@@ -1512,3 +1512,36 @@ describe("corridor routes (#619)", () => {
     });
   });
 });
+
+describe("corridor completion (#1039)", () => {
+  it.each(["bash", "zsh", "fish"] as const)(
+    "generates a completion script for %s listing all top-level commands",
+    (shell) => {
+      const res = run(["completion", shell]);
+      expect(res.status, res.stderr).toBe(0);
+      for (const cmd of [
+        "validate",
+        "plan",
+        "lint",
+        "canary",
+        "new",
+        "runs",
+        "resolve",
+        "breaker",
+        "profile",
+        "routes",
+        "completion",
+      ]) {
+        expect(res.stdout).toContain(cmd);
+      }
+      expect(res.stdout).toContain("corridor");
+    },
+  );
+
+  it("exits with usage code 2 when shell is missing or unsupported", () => {
+    expect(run(["completion"]).status).toBe(2);
+    const bad = run(["completion", "powershell"]);
+    expect(bad.status).toBe(2);
+    expect(bad.stderr).toContain("usage: corridor completion <bash|zsh|fish>");
+  });
+});
