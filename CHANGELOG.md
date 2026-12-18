@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — root `AGENTS.md` and `pnpm verify:all` script (#1061)
+
+- Added root `AGENTS.md` (package map, workspace/web/contract verification commands, and repository rules complementing `web/AGENTS.md`) and `pnpm verify:all` in root `package.json` to run lint, typecheck, unit tests, and an offline manifest check in one command.
+
 ### Added — scoped API keys (#1026)
 
 - An entry in `CORRIDOR_API_KEYS` can end in `:read`, `:pay` or `:admin` (`scope` on an `ApiKey`). A `read` key can only use the GET routes, `pay` adds `POST /payments` and `POST /routes`, and any other write needs `admin`. A request over the key's scope answers 403 with the `requiredScope`. Keys without a scope stay `admin`.

@@ -23,6 +23,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "verify:all": "pnpm lint && pnpm typecheck && pnpm test && pnpm cli plan corridors/reference.corridor.yaml",
     "test:coverage": "vitest run --coverage",
     "build": "pnpm -r build",
     "check:packages": "pnpm --filter \"./packages/**\" exec ../../node_modules/.bin/publint && pnpm --filter \"./packages/**\" exec ../../node_modules/.bin/attw --pack . --profile esm-only && node scripts/dist-smoke.mjs",
