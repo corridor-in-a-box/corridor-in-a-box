@@ -395,3 +395,55 @@ describe("pure report builders (@corridor/probe/report)", () => {
     });
   });
 });
+
+describe("diffProbeReports regression alert engine (#1020)", () => {
+  it("classifies TOML hash drift, SEP-31 outage, asset changes, and recovery", async () => {
+    const { diffProbeReports } = await import("../packages/probe/src/report");
+
+    const prev = [
+      {
+        domain: "a.example",
+        tomlHash: "hash-v1",
+        signingKey: "GKEY1",
+        servesSep31: true,
+        receiveAssets: ["USDC", "NGN"],
+      },
+      {
+        domain: "b.example",
+        tomlHash: "hash-b",
+        servesSep31: false,
+        receiveAssets: ["USDC"],
+      },
+    ];
+
+    const curr = [
+      {
+        domain: "a.example",
+        tomlHash: "hash-v2",
+        signingKey: "GKEY1",
+        servesSep31: false,
+        receiveAssets: ["USDC"],
+      },
+      {
+        domain: "b.example",
+        tomlHash: "hash-b",
+        servesSep31: true,
+        receiveAssets: ["USDC", "EURC"],
+      },
+    ];
+
+    const diff = diffProbeReports(prev, curr);
+    expect(diff.hasRegressions).toBe(true);
+    expect(diff.breaking.map((c) => `${c.domain}:${c.field}`)).toEqual([
+      "a.example:tomlHash",
+      "a.example:servesSep31",
+    ]);
+    expect(diff.degraded.map((c) => `${c.domain}:${c.field}`)).toEqual([
+      "a.example:receiveAssets",
+    ]);
+    expect(diff.improved.map((c) => `${c.domain}:${c.field}`)).toEqual([
+      "b.example:servesSep31",
+      "b.example:receiveAssets",
+    ]);
+  });
+});
