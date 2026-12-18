@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — probe CSV and Markdown summary export formatters (#1015)
+
+- `@corridor/probe` exports `formatProbeReportCsv` (with RFC 4180 quoting and spreadsheet formula-injection neutralization for `=`, `+`, `-`, `@`) and `formatProbeReportMarkdown` (compact GFM summary table with receive assets and safe cell escaping).
+
 ### Added — scoped API keys (#1026)
 
 - An entry in `CORRIDOR_API_KEYS` can end in `:read`, `:pay` or `:admin` (`scope` on an `ApiKey`). A `read` key can only use the GET routes, `pay` adds `POST /payments` and `POST /routes`, and any other write needs `admin`. A request over the key's scope answers 403 with the `requiredScope`. Keys without a scope stay `admin`.
