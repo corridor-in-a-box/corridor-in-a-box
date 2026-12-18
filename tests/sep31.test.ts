@@ -1604,4 +1604,56 @@ describe("amountRangeCheck gate check (sep31.amount.range)", () => {
     expect(caps.quotes).toEqual(["sep38_firm"]);
     expect(caps.kyc).toBe("sep12");
   });
+
+  it("enforces exact 7-decimal and large-notional min/max boundaries without float drift", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+    const min = "0.1000000";
+    const max = "9007199254740993.0000001";
+    const check = amountRangeCheck({
+      getInfo: async () => ok({ receive: { USDC: { minAmount: min, maxAmount: max } } }),
+    });
+
+    await expect(check.run(testGateContext(c, min))).resolves.toMatchObject({ passed: true });
+    await expect(check.run(testGateContext(c, max))).resolves.toMatchObject({ passed: true });
+
+    const belowMin = await check.run(testGateContext(c, "0.0999999"));
+    expect(belowMin.passed).toBe(false);
+    expect(belowMin.code).toBe("PRESETTLE_AMOUNT_OUT_OF_RANGE");
+
+    const aboveMax = await check.run(testGateContext(c, "9007199254740993.0000002"));
+    expect(aboveMax.passed).toBe(false);
+    expect(aboveMax.code).toBe("PRESETTLE_AMOUNT_OUT_OF_RANGE");
+  });
+
+  it("handles open-ended bounds when only min_amount or only max_amount is defined", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+
+    const minOnly = amountRangeCheck({
+      getInfo: async () => ok({ receive: { USDC: { minAmount: "10.0000001" } } }),
+    });
+    await expect(minOnly.run(testGateContext(c, "10.0000000"))).resolves.toMatchObject({
+      passed: false,
+      code: "PRESETTLE_AMOUNT_OUT_OF_RANGE",
+    });
+    await expect(minOnly.run(testGateContext(c, "10.0000001"))).resolves.toMatchObject({
+      passed: true,
+    });
+    await expect(
+      minOnly.run(testGateContext(c, "999999999999999.9999999")),
+    ).resolves.toMatchObject({ passed: true });
+
+    const maxOnly = amountRangeCheck({
+      getInfo: async () => ok({ receive: { USDC: { maxAmount: "100.0000001" } } }),
+    });
+    await expect(maxOnly.run(testGateContext(c, "0.0000001"))).resolves.toMatchObject({
+      passed: true,
+    });
+    await expect(maxOnly.run(testGateContext(c, "100.0000001"))).resolves.toMatchObject({
+      passed: true,
+    });
+    await expect(maxOnly.run(testGateContext(c, "100.0000002"))).resolves.toMatchObject({
+      passed: false,
+      code: "PRESETTLE_AMOUNT_OUT_OF_RANGE",
+    });
+  });
 });
