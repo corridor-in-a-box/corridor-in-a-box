@@ -141,3 +141,65 @@ describe("RedisTokenBucket", () => {
     });
   });
 });
+
+describe("RedisSlidingWindowLimiter (#1029)", () => {
+  it("executes atomic sliding-window Lua and returns RateLimit-* headers", async () => {
+    const { RedisSlidingWindowLimiter, SLIDING_WINDOW_LUA } =
+      await import("../packages/service/src/redis-rate-limiter");
+    let count = 0;
+    const seenScripts: string[] = [];
+    const redis = {
+      async eval(script: string, _keys: string[], args: (string | number)[]) {
+        seenScripts.push(script);
+        const limit = Number(args[0]);
+        const windowMs = Number(args[1]);
+        const allowed = count < limit ? 1 : 0;
+        if (allowed) count += 1;
+        return [allowed, Math.max(0, limit - count), Math.ceil(windowMs / 1000)];
+      },
+    };
+
+    const limiter = new RedisSlidingWindowLimiter(redis, { limit: 2, windowMs: 60_000 });
+    const d1 = await limiter.check("tenant-a");
+    const d2 = await limiter.check("tenant-a");
+    const d3 = await limiter.check("tenant-a");
+
+    expect(seenScripts[0]).toBe(SLIDING_WINDOW_LUA);
+    expect(d1.allowed).toBe(true);
+    expect(d1.headers).toEqual({
+      "RateLimit-Limit": "2",
+      "RateLimit-Remaining": "1",
+      "RateLimit-Reset": "60",
+    });
+    expect(d2.allowed).toBe(true);
+    expect(d2.headers["RateLimit-Remaining"]).toBe("0");
+    expect(d3.allowed).toBe(false);
+    expect(d3.headers["RateLimit-Remaining"]).toBe("0");
+  });
+
+  it("supports fail-closed (default) and fail-open behavior when Redis is unreachable", async () => {
+    const { RedisSlidingWindowLimiter } =
+      await import("../packages/service/src/redis-rate-limiter");
+    const downRedis = {
+      async eval() {
+        throw new Error("ECONNREFUSED");
+      },
+    };
+    const logs: string[] = [];
+
+    const failClosed = new RedisSlidingWindowLimiter(
+      downRedis,
+      { limit: 10, windowMs: 30_000 },
+      { onError: "closed", log: (m) => logs.push(m) },
+    );
+    expect(await failClosed.take("k")).toBe(false);
+
+    const failOpen = new RedisSlidingWindowLimiter(
+      downRedis,
+      { limit: 10, windowMs: 30_000 },
+      { onError: "open", log: (m) => logs.push(m) },
+    );
+    expect(await failOpen.take("k")).toBe(true);
+    expect(logs).toHaveLength(2);
+  });
+});
