@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — manifest YAML typo and line/field error hints (#1014)
+
+- `@corridor/manifest` formats validation errors with dotted field paths, YAML line numbers when parsed from YAML text/files, and did-you-mean suggestions for unknown top-level keys (`settlment`, `recieve`, `quote_url`, etc.) while preserving the structured `ZodError` on `error.cause`.
+
 ### Added — scoped API keys (#1026)
 
 - An entry in `CORRIDOR_API_KEYS` can end in `:read`, `:pay` or `:admin` (`scope` on an `ApiKey`). A `read` key can only use the GET routes, `pay` adds `POST /payments` and `POST /routes`, and any other write needs `admin`. A request over the key's scope answers 403 with the `requiredScope`. Keys without a scope stay `admin`.
