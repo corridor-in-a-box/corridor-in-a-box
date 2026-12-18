@@ -187,6 +187,36 @@ export function storeCheck(store: { ping(): Promise<void> }, name = "store"): Re
   return { name, check: () => store.ping() };
 }
 
+/**
+ * Build a `ReadinessCheck` for a Postgres pool (`SELECT 1`).
+ */
+export function postgresCheck(
+  pool: { query(sql: string): Promise<unknown> },
+  name = "postgres",
+): ReadinessCheck {
+  return {
+    name,
+    async check() {
+      await pool.query("SELECT 1");
+    },
+  };
+}
+
+/**
+ * Build a `ReadinessCheck` for a Redis rate limiter (or any client with `ping()`).
+ */
+export function redisCheck(
+  redis: { ping(): Promise<unknown> },
+  name = "redis",
+): ReadinessCheck {
+  return {
+    name,
+    async check() {
+      await redis.ping();
+    },
+  };
+}
+
 export interface RouteResponse {
   status: number;
   body: unknown;

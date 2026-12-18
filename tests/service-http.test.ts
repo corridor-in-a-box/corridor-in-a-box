@@ -403,3 +403,79 @@ describe("service over HTTP: malformed input and unexpected failures", () => {
     expect(healthy.status).toBe(200);
   });
 });
+
+describe("/healthz vs /readyz Postgres & Redis checks (#1023)", () => {
+  it("keeps /healthz 200 while /readyz reports 503 with component status when Postgres or Redis fails", async () => {
+    const { createService, postgresCheck, redisCheck } = await import("@corridor/service");
+    const { createMockAdapter } = await import("@corridor/adapter-kit");
+    const { StaticRouteResolver } = await import("@corridor/router");
+    const { InMemoryIdempotencyStore, createMockSubmitter } = await import("@corridor/engine");
+
+    let pgUp = true;
+    let redisUp = true;
+
+    const svc = createService({
+      corridors: new Map(),
+      readinessChecks: [
+        postgresCheck({
+          async query() {
+            if (!pgUp) throw new Error("pg connection refused");
+            return { rows: [{ "?column?": 1 }] };
+          },
+        }),
+        redisCheck({
+          async ping() {
+            if (!redisUp) throw new Error("redis timeout");
+            return "PONG";
+          },
+        }),
+      ],
+      deps: {
+        resolver: new StaticRouteResolver(() => createMockAdapter(), {
+          trustManifestWithoutAttestation: true,
+        }),
+        idempotency: new InMemoryIdempotencyStore(),
+        submitter: createMockSubmitter(),
+        trustManifestWithoutAttestation: true,
+        unsafeSkipPreSettleGate: true,
+      },
+    });
+
+    const healthy = await svc.route({ method: "GET", path: "/readyz" });
+    expect(healthy.status).toBe(200);
+    expect(healthy.body).toEqual({
+      status: "ok",
+      checks: [
+        { name: "postgres", ok: true },
+        { name: "redis", ok: true },
+      ],
+    });
+
+    pgUp = false;
+    const live = await svc.route({ method: "GET", path: "/healthz" });
+    expect(live.status).toBe(200);
+    expect(live.body).toEqual({ status: "ok" });
+
+    const degraded = await svc.route({ method: "GET", path: "/readyz" });
+    expect(degraded.status).toBe(503);
+    expect(degraded.body).toEqual({
+      status: "degraded",
+      checks: [
+        { name: "postgres", ok: false },
+        { name: "redis", ok: true },
+      ],
+    });
+
+    pgUp = true;
+    redisUp = false;
+    const redisDown = await svc.route({ method: "GET", path: "/readyz" });
+    expect(redisDown.status).toBe(503);
+    expect(redisDown.body).toEqual({
+      status: "degraded",
+      checks: [
+        { name: "postgres", ok: true },
+        { name: "redis", ok: false },
+      ],
+    });
+  });
+});
