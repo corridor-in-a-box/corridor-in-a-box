@@ -113,7 +113,11 @@ export class LocalKeypairSigner implements ExternalSigner {
   }
 }
 
-export { assertSignerProducesValidSignatures } from "./signers/conformance";
+export {
+  assertSignerProducesValidSignatures,
+  verifyPublicKeyAndSignature,
+  type SignerProbeResult,
+} from "./signers/conformance";
 export { VaultTransitSigner, type VaultTransitSignerOptions } from "./signers/vault-transit";
 export {
   GcpKmsSigner,
