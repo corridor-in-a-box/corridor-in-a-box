@@ -77,3 +77,101 @@ export class Sep12ComplianceCheck {
     }
   }
 }
+
+export type Sep12RawStatus = "ACCEPTED" | "PROCESSING" | "NEEDS_INFO" | "REJECTED";
+
+export interface Sep12MissingField {
+  readonly name: string;
+  readonly type: string;
+  readonly optional: boolean;
+  readonly description?: string;
+}
+
+export interface Sep12ProvidedField {
+  readonly name: string;
+  readonly status?: string;
+  readonly error?: string;
+}
+
+export interface Sep12ParsedCustomerStatus {
+  readonly status: Sep12RawStatus;
+  readonly missingFields: readonly Sep12MissingField[];
+  readonly providedFields: readonly Sep12ProvidedField[];
+  /** PII-free operator summary (only field names and status, never customer values). */
+  readonly summary: string;
+}
+
+const VALID_SEP12_STATUSES = new Set<string>([
+  "ACCEPTED",
+  "PROCESSING",
+  "NEEDS_INFO",
+  "REJECTED",
+]);
+
+/**
+ * Parse a SEP-12 `GET /customer` payload into structured `missingFields` and
+ * `providedFields` details without ever copying customer PII values (#995).
+ */
+export function parseSep12CustomerStatus(raw: unknown): Outcome<Sep12ParsedCustomerStatus> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return fail("ANCHOR_UNAVAILABLE", "SEP-12 customer response is not an object");
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawStatus = typeof obj.status === "string" ? obj.status.trim().toUpperCase() : "";
+  if (!VALID_SEP12_STATUSES.has(rawStatus)) {
+    return fail(
+      "ANCHOR_UNAVAILABLE",
+      `SEP-12 customer response has unknown status "${rawStatus}"`,
+    );
+  }
+  const status = rawStatus as Sep12RawStatus;
+
+  const missingFields: Sep12MissingField[] = [];
+  if (obj.fields && typeof obj.fields === "object" && !Array.isArray(obj.fields)) {
+    for (const [name, meta] of Object.entries(obj.fields as Record<string, unknown>)) {
+      const m =
+        meta && typeof meta === "object" && !Array.isArray(meta)
+          ? (meta as Record<string, unknown>)
+          : {};
+      missingFields.push({
+        name,
+        type: typeof m.type === "string" ? m.type : "string",
+        optional: m.optional === true,
+        ...(typeof m.description === "string" ? { description: m.description } : {}),
+      });
+    }
+  }
+
+  const providedFields: Sep12ProvidedField[] = [];
+  if (
+    obj.provided_fields &&
+    typeof obj.provided_fields === "object" &&
+    !Array.isArray(obj.provided_fields)
+  ) {
+    for (const [name, meta] of Object.entries(
+      obj.provided_fields as Record<string, unknown>,
+    )) {
+      const m =
+        meta && typeof meta === "object" && !Array.isArray(meta)
+          ? (meta as Record<string, unknown>)
+          : {};
+      providedFields.push({
+        name,
+        ...(typeof m.status === "string" ? { status: m.status } : {}),
+        ...(typeof m.error === "string" ? { error: m.error } : {}),
+      });
+    }
+  }
+
+  const summary =
+    status === "NEEDS_INFO"
+      ? `SEP-12 NEEDS_INFO: missing fields [${missingFields.map((f) => f.name).join(", ")}]`
+      : status === "REJECTED"
+        ? `SEP-12 REJECTED: failed fields [${providedFields
+            .filter((f) => f.status === "REJECTED" || f.error)
+            .map((f) => f.name)
+            .join(", ")}]`
+        : `SEP-12 ${status}`;
+
+  return ok({ status, missingFields, providedFields, summary });
+}
