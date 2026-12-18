@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — root `AGENTS.md` and `pnpm verify:all` script (#1061)
+
+- Added root `AGENTS.md` (package map, workspace/web/contract verification commands, and repository rules complementing `web/AGENTS.md`) and `pnpm verify:all` in root `package.json` to run lint, typecheck, unit tests, and an offline manifest check in one command.
+
 ### Added — signed receipt types and schema (#842)
 
 - `@corridor/receipts` defines the shared `Receipt` type and Zod schema, including provenance, SEP status values and decimal-string `Money` amounts.
