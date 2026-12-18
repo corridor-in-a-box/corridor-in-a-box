@@ -13,6 +13,7 @@ import {
   Asset,
   BASE_FEE,
   Claimant,
+  FeeBumpTransaction,
   getClaimableBalanceIdFromResult,
   Horizon,
   Keypair,
@@ -182,6 +183,10 @@ export const DEFAULT_MAX_SLIPPAGE_BPS = 50;
 export interface StellarSubmitterOptions {
   /** Production: a KMS/HSM-backed signer that never exposes the seed. */
   signer?: ExternalSigner;
+  /** Optional outer fee-sponsor signer for wrapping settlements in a Stellar FeeBumpTransaction (#1010). */
+  feeSponsorSigner?: ExternalSigner;
+  /** Optional max fee in stroops for fee-bump transactions (defaults to 2x BASE_FEE). */
+  feeBumpMaxFeeStroops?: string;
   /** Dev/testnet convenience: a raw seed, wrapped in a LocalKeypairSigner. */
   signerSecret?: string;
   /** Horizon endpoint, e.g. https://horizon-testnet.stellar.org */
@@ -1918,3 +1923,52 @@ export function balanceCheck(
 
 export { destinationCheck, type DestinationCheckOptions } from "./destination-check";
 export { tomlHashCheck, type TomlHashCheckOptions } from "./toml-hash-check";
+
+export interface FeeBumpWrapperResult {
+  readonly transaction: FeeBumpTransaction;
+  readonly xdr: string;
+  readonly innerHash: string;
+  readonly outerHash: string;
+}
+
+/**
+ * Wrap a signed inner `Transaction` in a Stellar `FeeBumpTransaction` signed by
+ * any `ExternalSigner` (Ed25519, AWS KMS, GCP KMS, Vault Transit) so the
+ * distribution wallet can stay gasless while a separate fee sponsor pays XLM (#1010).
+ */
+export async function wrapInFeeBumpTransaction(
+  innerTx: Transaction,
+  feeSponsorSigner: ExternalSigner,
+  networkPassphrase: string,
+  maxFeeStroops: string = (BigInt(BASE_FEE) * 2n).toString(),
+): Promise<FeeBumpWrapperResult> {
+  const feeBump = TransactionBuilder.buildFeeBumpTransaction(
+    feeSponsorSigner.publicKey,
+    maxFeeStroops,
+    innerTx,
+    networkPassphrase,
+  );
+  const sig = await feeSponsorSigner.sign(feeBump.hash());
+  feeBump.addSignature(feeSponsorSigner.publicKey, Buffer.from(sig).toString("base64"));
+  return {
+    transaction: feeBump,
+    xdr: feeBump.toXDR(),
+    innerHash: Buffer.from(innerTx.hash()).toString("hex"),
+    outerHash: Buffer.from(feeBump.hash()).toString("hex"),
+  };
+}
+
+/**
+ * Check whether an observed Horizon transaction hash matches either the inner
+ * or outer hash of a fee-bumped settlement transaction.
+ */
+export function matchesFeeBumpHashes(
+  observedHash: string,
+  hashes: { readonly innerHash: string; readonly outerHash: string },
+): boolean {
+  const normalized = observedHash.trim().toLowerCase();
+  return (
+    normalized === hashes.innerHash.toLowerCase() ||
+    normalized === hashes.outerHash.toLowerCase()
+  );
+}

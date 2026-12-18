@@ -2304,3 +2304,55 @@ describe("StellarPathPaymentStrategy", () => {
     expect(verifySettlementFacts(facts({ source_asset_code: "EURC" }), req).ok).toBe(false);
   });
 });
+
+describe("wrapInFeeBumpTransaction (#1010)", () => {
+  it("wraps an inner transaction in a signed FeeBumpTransaction using any ExternalSigner and tracks both hashes", async () => {
+    const { matchesFeeBumpHashes, wrapInFeeBumpTransaction } =
+      await import("@corridor/stellar");
+    const innerKp = Keypair.random();
+    const sponsorKp = Keypair.random();
+    const destKp = Keypair.random();
+
+    const innerTx = new TransactionBuilder(new Account(innerKp.publicKey(), "10"), {
+      fee: BASE_FEE,
+      networkPassphrase: Networks.TESTNET,
+    })
+      .addOperation(
+        Operation.payment({
+          destination: destKp.publicKey(),
+          asset: Asset.native(),
+          amount: "5.0000000",
+        }),
+      )
+      .setTimeout(300)
+      .build();
+    innerTx.sign(innerKp);
+
+    // KMS-style ExternalSigner (no Keypair exposed)
+    const sponsorSigner: ExternalSigner = {
+      publicKey: sponsorKp.publicKey(),
+      sign: async (data) => sponsorKp.sign(Buffer.from(data)),
+    };
+
+    const wrapped = await wrapInFeeBumpTransaction(
+      innerTx,
+      sponsorSigner,
+      Networks.TESTNET,
+      "2000",
+    );
+
+    expect(wrapped.transaction).toBeInstanceOf(FeeBumpTransaction);
+    expect(wrapped.transaction.signatures).toHaveLength(1);
+    expect(wrapped.transaction.innerTransaction.signatures).toHaveLength(1);
+    expect(wrapped.innerHash).toBe(Buffer.from(innerTx.hash()).toString("hex"));
+    expect(wrapped.outerHash).not.toBe(wrapped.innerHash);
+
+    const parsed = TransactionBuilder.fromXDR(wrapped.xdr, Networks.TESTNET);
+    expect(parsed).toBeInstanceOf(FeeBumpTransaction);
+    expect(parsed.signatures).toHaveLength(1);
+
+    expect(matchesFeeBumpHashes(wrapped.innerHash, wrapped)).toBe(true);
+    expect(matchesFeeBumpHashes(wrapped.outerHash, wrapped)).toBe(true);
+    expect(matchesFeeBumpHashes("deadbeef", wrapped)).toBe(false);
+  });
+});
