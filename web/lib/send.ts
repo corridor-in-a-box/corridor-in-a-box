@@ -498,3 +498,42 @@ export function sendBlockedBy(input: {
   if (!validateReceiverFields(input.fields, input.values).valid) return "fields_invalid";
   return null;
 }
+
+export interface UnavailableLane {
+  readonly corridorId: string;
+  readonly receivingDomain?: string;
+  readonly reason: string;
+}
+
+/**
+ * Returns the `routeKey` of the route delivering the largest recipient payout
+ * amount, or `undefined` when `options` is empty.
+ */
+export function bestRateRouteKey(options: readonly RouteOption[]): string | undefined {
+  let best: { key: string; amount: number } | undefined;
+  for (const opt of options) {
+    const amount = Number(opt.recipientGets.amount);
+    if (!Number.isFinite(amount)) continue;
+    if (!best || amount > best.amount) {
+      best = { key: routeKey(opt), amount };
+    }
+  }
+  return best?.key;
+}
+
+/**
+ * Returns the `routeKey` of the route with the lowest fee when comparing
+ * multiple routes, or `undefined` when fewer than 2 routes are present.
+ */
+export function lowestFeeRouteKey(options: readonly RouteOption[]): string | undefined {
+  if (options.length < 2) return undefined;
+  let lowest: { key: string; fee: number } | undefined;
+  for (const opt of options) {
+    const fee = Number(opt.fees.amount);
+    if (!Number.isFinite(fee)) continue;
+    if (!lowest || fee < lowest.fee) {
+      lowest = { key: routeKey(opt), fee };
+    }
+  }
+  return lowest?.key;
+}
