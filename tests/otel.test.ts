@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { context, createContextKey, type Context } from "@opentelemetry/api";
+import {
+  SpanStatusCode,
+  context,
+  createContextKey,
+  type Attributes,
+  type Context,
+  type Span,
+  type SpanStatus,
+  type Tracer,
+} from "@opentelemetry/api";
 import {
   SeverityNumber,
   type LogRecord,
@@ -24,7 +33,7 @@ import {
   type EngineDeps,
   type LogFields,
 } from "@corridor/engine";
-import { otelLogger, otelMetrics } from "@corridor/otel";
+import { CORRIDOR_ATTRS, otelLogger, otelMetrics, withCorridorSpan } from "@corridor/otel";
 import type { PaymentIntent } from "@corridor/types";
 
 function corridor(): Corridor {
@@ -235,5 +244,98 @@ describe("otelLogger", () => {
     scoped.child!({ deeper: true }).log("info", "b");
     expect(records[0]!.attributes).toEqual({ requestId: "r1", shared: "line", extra: 1 });
     expect(records[1]!.attributes).toEqual({ requestId: "r1", shared: "child", deeper: true });
+  });
+});
+
+describe("withCorridorSpan (#1025)", () => {
+  function fakeTracer() {
+    const recorded: {
+      name: string;
+      attributes: Attributes;
+      status?: SpanStatus;
+      exceptions: unknown[];
+      ended: boolean;
+    }[] = [];
+
+    const tracer = {
+      startActiveSpan: <F extends (span: Span) => unknown>(
+        name: string,
+        options: { attributes?: Attributes },
+        fn: F,
+      ) => {
+        const entry = {
+          name,
+          attributes: { ...(options.attributes ?? {}) },
+          status: undefined as SpanStatus | undefined,
+          exceptions: [] as unknown[],
+          ended: false,
+        };
+        recorded.push(entry);
+        const span = {
+          setStatus(status: SpanStatus) {
+            entry.status = status;
+          },
+          recordException(err: unknown) {
+            entry.exceptions.push(err);
+          },
+          end() {
+            entry.ended = true;
+          },
+        } as unknown as Span;
+        return fn(span);
+      },
+    } as unknown as Tracer;
+
+    return { tracer, recorded };
+  }
+
+  it("attaches standardized corridor attributes and marks span OK on success", async () => {
+    const { tracer, recorded } = fakeTracer();
+    const result = await withCorridorSpan(
+      "corridor.execute",
+      {
+        corridorId: "ng-cowrie",
+        corridorState: "settling",
+        anchorDomain: "cowrie.exchange",
+      },
+      async () => "settled-ok",
+      tracer,
+    );
+
+    expect(result).toBe("settled-ok");
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0].name).toBe("corridor.execute");
+    expect(recorded[0].attributes).toEqual({
+      [CORRIDOR_ATTRS.CORRIDOR_ID]: "ng-cowrie",
+      [CORRIDOR_ATTRS.CORRIDOR_STATE]: "settling",
+      [CORRIDOR_ATTRS.ANCHOR_DOMAIN]: "cowrie.exchange",
+    });
+    expect(recorded[0].status).toEqual({ code: SpanStatusCode.OK });
+    expect(recorded[0].exceptions).toEqual([]);
+    expect(recorded[0].ended).toBe(true);
+  });
+
+  it("records exception and ERROR status without swallowing thrown errors", async () => {
+    const { tracer, recorded } = fakeTracer();
+    const boom = new Error("anchor timeout");
+
+    await expect(
+      withCorridorSpan(
+        "corridor.quote",
+        { [CORRIDOR_ATTRS.CORRIDOR_ID]: "mx-example" },
+        async () => {
+          throw boom;
+        },
+        tracer,
+      ),
+    ).rejects.toThrow("anchor timeout");
+
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0].status).toEqual({
+      code: SpanStatusCode.ERROR,
+      message: "anchor timeout",
+    });
+    expect(recorded[0].exceptions).toEqual([boom]);
+    expect(recorded[0].ended).toBe(true);
   });
 });
