@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — end-to-end third-party adapter integration tutorial (#1059)
+
+- Expanded `docs/adapters.md` with a step-by-step walkthrough from `scripts/create-adapter.ts` through manifest declaration, `AnchorAdapter` implementation (`examples/adapters/http-stub/adapter.ts`), `@corridor/adapter-kit` conformance (`packages/adapter-kit/src/conformance.ts`), and engine wiring, linked from `README.md`, `docs/README.md`, and `examples/adapters/http-stub/README.md`.
+
 ### Added — scoped API keys (#1026)
 
 - An entry in `CORRIDOR_API_KEYS` can end in `:read`, `:pay` or `:admin` (`scope` on an `ApiKey`). A `read` key can only use the GET routes, `pay` adds `POST /payments` and `POST /routes`, and any other write needs `admin`. A request over the key's scope answers 403 with the `requiredScope`. Keys without a scope stay `admin`.

@@ -9,7 +9,7 @@ operational runbooks for `corridor-in-a-box`.
 | :------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------ |
 | **[Route planner guide](route-planner.md)**                                     | How a route is chosen: the planner steps, the three price labels, ranking and fallback rules, route types, and custom planners. |
 | **[RouteResolver modules](route-resolver.md)**                                  | The routing seam in code: interface contract, deploy-time module loading, and test conformance.                                 |
-| **[Adapters](adapters.md)**                                                     | Building and verifying anchor adapters (`AnchorAdapter`) for SEP-31, SEP-6, and bespoke APIs.                                   |
+| **[Adapters](adapters.md)**                                                     | End-to-end third-party adapter integration tutorial and `AnchorAdapter` contract for SEP-31, SEP-6, and bespoke APIs.           |
 | **[Operations runbook](operations.md)**                                         | Deploying, monitoring, Prometheus metrics, circuit breakers, and key rotation.                                                  |
 | **[Threat model](threat-model.md)**                                             | Security architecture, boundaries, assets, threat actors, and mitigations.                                                      |
 | **[Testanchor callbacks](testanchor-callbacks.md)**                             | Dated finding: SDF's test anchor sends no callbacks to a client it has not registered.                                          |
