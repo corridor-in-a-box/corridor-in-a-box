@@ -3,6 +3,30 @@
 
 import type { IdempotencyStore, ResolutionOutcome, StoredRun } from "@corridor/engine";
 
+export type RunState = StoredRun["state"];
+
+export const VALID_RUN_STATES: readonly RunState[] = [
+  "created",
+  "quoted",
+  "compliant",
+  "opened",
+  "funding",
+  "funded",
+  "verifying",
+  "settling",
+  "retrying",
+  "settled",
+  "reconciled",
+  "completed",
+  "recovering",
+  "refund_pending",
+  "refunded",
+  "held",
+  "failed",
+] as const;
+
+const VALID_RUN_STATE_SET = new Set<string>(VALID_RUN_STATES);
+
 export const RESOLUTION_OUTCOMES = new Set<ResolutionOutcome>([
   "refunded-offchain",
   "paid-out-manually",
@@ -27,14 +51,26 @@ export function formatRun(run: StoredRun): string {
 }
 
 export interface ListArgs {
+  state?: RunState;
   limit: number;
   corridorId?: string;
 }
 
 // Prints the error and returns undefined on bad input (caller exits 2).
 export function parseListArgs(args: string[]): ListArgs | undefined {
-  if (args[0] !== "list" || option(args, "--state") !== "held") {
-    console.error("usage: corridor runs list --state held [--limit N] [--corridor ID]");
+  if (args[0] !== "list") {
+    console.error("usage: corridor runs list --state <state> [--limit N] [--corridor ID]");
+    return undefined;
+  }
+  const state = option(args, "--state");
+  if (!state) {
+    console.error("usage: corridor runs list --state <state> [--limit N] [--corridor ID]");
+    return undefined;
+  }
+  if (!VALID_RUN_STATE_SET.has(state)) {
+    console.error(
+      `✗ invalid --state "${state}". Allowed values: ${VALID_RUN_STATES.join(", ")}`,
+    );
     return undefined;
   }
   const limitText = option(args, "--limit");
@@ -43,11 +79,11 @@ export function parseListArgs(args: string[]): ListArgs | undefined {
     console.error("✗ --limit must be an integer between 1 and 1000");
     return undefined;
   }
-  return { limit, corridorId: option(args, "--corridor") };
+  return { state: state as RunState, limit, corridorId: option(args, "--corridor") };
 }
 
 export async function listHeldRuns(store: IdempotencyStore, opts: ListArgs): Promise<number> {
-  const runs = await store.listByState("held", opts);
+  const runs = await store.listByState(opts.state ?? "held", opts);
   console.log("idempotency_key\tcorridor_id\tstate\tversion\tstellar_tx_hash\tlast_error");
   for (const run of runs) console.log(formatRun(run));
   return 0;
