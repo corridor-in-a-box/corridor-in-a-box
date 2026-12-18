@@ -1781,3 +1781,45 @@ describe("service: GET /payments (#267)", () => {
     server.close();
   });
 });
+
+describe("graceful HTTP shutdown & drain headers (#1028)", () => {
+  it("returns 503 with Connection: close during drain and runs onClosed after HTTP server closes", async () => {
+    const { closeServiceServer, createService } = await import("@corridor/service");
+    const { createMockAdapter } = await import("@corridor/adapter-kit");
+    const { StaticRouteResolver } = await import("@corridor/router");
+    const { InMemoryIdempotencyStore, createMockSubmitter } = await import("@corridor/engine");
+    const { createServer } = await import("node:http");
+
+    const svc = createService({
+      corridors: new Map(),
+      deps: {
+        resolver: new StaticRouteResolver(() => createMockAdapter(), {
+          trustManifestWithoutAttestation: true,
+        }),
+        idempotency: new InMemoryIdempotencyStore(),
+        submitter: createMockSubmitter(),
+        trustManifestWithoutAttestation: true,
+        unsafeSkipPreSettleGate: true,
+      },
+    });
+
+    const srv = createServer((_req, res) => {
+      res.writeHead(200);
+      res.end("ok");
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+
+    let closedHookCalled = false;
+    await closeServiceServer(srv, svc, {
+      drainTimeoutMs: 500,
+      onClosed: async () => {
+        closedHookCalled = true;
+      },
+    });
+
+    expect(closedHookCalled).toBe(true);
+    const readyz = await svc.route({ method: "GET", path: "/readyz" });
+    expect(readyz.status).toBe(503);
+    expect(readyz.headers?.connection).toBe("close");
+  });
+});

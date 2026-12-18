@@ -808,7 +808,11 @@ export function createService(options: ServiceOptions): Service {
     // never surfaces internal error messages — no anchor URLs, no stack traces.
     if (req.method === "GET" && path === "/readyz") {
       if (draining) {
-        return { status: 503, body: { status: "draining", checks: [] } };
+        return {
+          status: 503,
+          body: { status: "draining", checks: [] },
+          headers: { connection: "close" },
+        };
       }
       const checks = options.readinessChecks ?? [];
       const results = await Promise.all(
@@ -1493,3 +1497,25 @@ export {
   type RedisLike,
   type RedisTokenBucketOptions,
 } from "./redis-rate-limiter";
+
+export interface CloseServerOptions {
+  /** Maximum time (ms) to wait for in-flight requests to drain before force-closing. Default 10000. */
+  readonly drainTimeoutMs?: number;
+  /** Optional teardown hook (e.g. close Postgres pool / Redis client) invoked after HTTP drain finishes. */
+  readonly onClosed?: () => Promise<void> | void;
+}
+
+/**
+ * Gracefully close an HTTP server backed by `Service`, draining in-flight
+ * requests up to `drainTimeoutMs` before invoking `onClosed` (#1028).
+ */
+export async function closeServiceServer(
+  srv: ReturnType<typeof httpCreateServer>,
+  svc: Service,
+  opts: CloseServerOptions = {},
+): Promise<void> {
+  await gracefulShutdown(srv, svc, { graceMs: opts.drainTimeoutMs });
+  if (opts.onClosed) {
+    await opts.onClosed();
+  }
+}
