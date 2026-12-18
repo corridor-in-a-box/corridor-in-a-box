@@ -246,3 +246,35 @@ describe("parseNewArgs (#250)", () => {
     if (!parsed.ok) expect(parsed.error).toContain('must be "public" or "testnet"');
   });
 });
+
+describe("scaffoldCorridorManifest SEP-31 & SEP-6 round-trip (#1019)", () => {
+  it("generates commented YAML for both sep31 and sep6 that round-trips through loadCorridor", async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { loadCorridor } = await import("@corridor/manifest");
+    const { scaffoldCorridorManifest } = await import("../packages/manifest/src/scaffold");
+
+    const dir = mkdtempSync(join(tmpdir(), "scaffold-1019-"));
+    try {
+      for (const protocol of ["sep31", "sep6"] as const) {
+        const yaml = scaffoldCorridorManifest({
+          id: `scaffold-${protocol}-lane`,
+          protocol,
+          domain: "anchor.example",
+        });
+        expect(yaml).toContain(`# Corridor manifest scaffold (${protocol.toUpperCase()})`);
+        const file = join(dir, `${protocol}.corridor.yaml`);
+        writeFileSync(file, yaml);
+        const parsed = loadCorridor(file);
+        expect(parsed.ok, parsed.ok ? "" : parsed.error.message).toBe(true);
+        if (parsed.ok) {
+          expect(parsed.value.id).toBe(`scaffold-${protocol}-lane`);
+          expect(parsed.value.dest.protocol).toBe(protocol);
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
