@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Changed — fail-fast CI web-data drift and OpenAPI route check (#1058)
+
+- `.github/workflows/ci.yml` runs the `web/lib/generated` drift check (including untracked files via `git status --porcelain`) and `vitest run tests/openapi.test.ts` immediately after `pnpm typecheck`, keeping all GitHub Actions SHA-pinned (`tests/workflow-pins.test.ts`).
+
 ### Added — signed receipt types and schema (#842)
 
 - `@corridor/receipts` defines the shared `Receipt` type and Zod schema, including provenance, SEP status values and decimal-string `Money` amounts.
