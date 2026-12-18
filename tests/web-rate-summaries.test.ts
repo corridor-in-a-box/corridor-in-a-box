@@ -96,3 +96,49 @@ describe("web rate summaries", () => {
     expect(invalid.summaries).toEqual([]);
   });
 });
+
+describe("rate history window slicing & summary stats (#1046)", () => {
+  it("slices dates cleanly for 7d, 30d, 90d, and sparse series", async () => {
+    const { sliceDatesByWindow } = await import("../web/lib/rate-summaries");
+    const dates = Array.from({ length: 45 }, (_, i) => {
+      const d = new Date(Date.UTC(2026, 0, 1 + i));
+      return d.toISOString().slice(0, 10);
+    });
+
+    const w7 = sliceDatesByWindow(dates, 7);
+    expect(w7.startIndex).toBe(38);
+    expect(w7.dates).toHaveLength(7);
+
+    const w30 = sliceDatesByWindow(dates, 30);
+    expect(w30.startIndex).toBe(15);
+    expect(w30.dates).toHaveLength(30);
+
+    const w90 = sliceDatesByWindow(dates, 90);
+    expect(w90.startIndex).toBe(0);
+    expect(w90.dates).toHaveLength(45);
+
+    const empty = sliceDatesByWindow([], 7);
+    expect(empty).toEqual({ startIndex: 0, dates: [] });
+  });
+
+  it("computes Min, Median, and Max ignoring nulls/NaNs without producing NaN", async () => {
+    const { computeRateWindowStats } = await import("../web/lib/rate-summaries");
+
+    expect(computeRateWindowStats([null, undefined, Number.NaN])).toBeUndefined();
+    expect(computeRateWindowStats([])).toBeUndefined();
+
+    expect(computeRateWindowStats([100, null, 120, 110])).toEqual({
+      min: 100,
+      median: 110,
+      max: 120,
+      count: 3,
+    });
+
+    expect(computeRateWindowStats([10, 20, 30, 40])).toEqual({
+      min: 10,
+      median: 25,
+      max: 40,
+      count: 4,
+    });
+  });
+});
