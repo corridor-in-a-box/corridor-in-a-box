@@ -43,6 +43,7 @@ import {
   formatBreakerRecord,
   formatBreakerReset,
   formatBreakerTable,
+  formatBreakerWatch,
   openBreakerSession,
   parseBreakerArgs,
   type BreakerCommand,
@@ -302,6 +303,13 @@ async function breakerCommand(argv: string[]): Promise<number> {
     const command = parsed.command;
     if (command.kind === "status") {
       return await breakerStatus(store, command);
+    }
+    if (command.kind === "watch") {
+      const records = await store.list();
+      console.log(
+        formatBreakerWatch(records, { onlyHalted: command.onlyHalted, json: command.json }),
+      );
+      return EXIT_OK;
     }
     return await breakerReset(store, command);
   } finally {
