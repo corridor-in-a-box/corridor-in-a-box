@@ -403,3 +403,31 @@ describe("service over HTTP: malformed input and unexpected failures", () => {
     expect(healthy.status).toBe(200);
   });
 });
+
+describe("RFC 9457 Problem Details formatting (#1027)", () => {
+  it("formats application/problem+json responses while preserving error and code compatibility fields", async () => {
+    const { PROBLEM_JSON_CONTENT_TYPE, formatProblemDetails } =
+      await import("@corridor/service");
+
+    const res = formatProblemDetails({
+      status: 422,
+      code: "AMOUNT_INVALID",
+      title: "Invalid payment amount",
+      detail: "Amount must be a positive decimal string",
+      requestId: "req-9457-1",
+    });
+
+    expect(res.status).toBe(422);
+    expect(res.contentType).toBe(PROBLEM_JSON_CONTENT_TYPE);
+    expect(res.headers?.["x-request-id"]).toBe("req-9457-1");
+    expect(res.body).toEqual({
+      type: "https://corridor-in-a-box.org/errors/amount_invalid",
+      title: "Invalid payment amount",
+      status: 422,
+      detail: "Amount must be a positive decimal string",
+      code: "AMOUNT_INVALID",
+      error: "AMOUNT_INVALID",
+      requestId: "req-9457-1",
+    });
+  });
+});

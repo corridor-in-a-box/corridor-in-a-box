@@ -1493,3 +1493,44 @@ export {
   type RedisLike,
   type RedisTokenBucketOptions,
 } from "./redis-rate-limiter";
+
+export const PROBLEM_JSON_CONTENT_TYPE = "application/problem+json";
+
+/**
+ * RFC 9457 Problem Details object with backward-compatible `error` and `code` fields (#1027).
+ */
+export interface ProblemDetails {
+  readonly type: string;
+  readonly title: string;
+  readonly status: number;
+  readonly detail?: string;
+  readonly code: string;
+  readonly error: string;
+  readonly requestId?: string;
+}
+
+export function formatProblemDetails(params: {
+  readonly status: number;
+  readonly code: string;
+  readonly title: string;
+  readonly detail?: string;
+  readonly requestId?: string;
+  readonly type?: string;
+}): RouteResponse {
+  const slug = params.code.toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+  const body: ProblemDetails = {
+    type: params.type ?? `https://corridor-in-a-box.org/errors/${slug}`,
+    title: params.title,
+    status: params.status,
+    ...(params.detail ? { detail: params.detail } : {}),
+    code: params.code,
+    error: params.code,
+    ...(params.requestId ? { requestId: params.requestId } : {}),
+  };
+  return {
+    status: params.status,
+    contentType: PROBLEM_JSON_CONTENT_TYPE,
+    body,
+    ...(params.requestId ? { headers: { "x-request-id": params.requestId } } : {}),
+  };
+}
