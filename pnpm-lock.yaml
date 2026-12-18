@@ -150,6 +150,9 @@ importers:
       '@corridor/probe':
         specifier: workspace:*
         version: link:../probe
+      '@corridor/receipts':
+        specifier: workspace:*
+        version: link:../receipts
       '@corridor/registry':
         specifier: workspace:*
         version: link:../registry

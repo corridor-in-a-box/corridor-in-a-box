@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — `corridor keys check` CLI command (#937)
+
+- `@corridor/cli` adds `corridor keys check <domain>` to compare an anchor's `stellar.toml` `SIGNING_KEY` against the ed25519 key bound for that domain on the Soroban receipts contract (`key_for`), reporting `match`, `mismatch`, `not-bound`, `toml-error`, or `chain-error`.
+
 ### Added — signed receipt types and schema (#842)
 
 - `@corridor/receipts` defines the shared `Receipt` type and Zod schema, including provenance, SEP status values and decimal-string `Money` amounts.
