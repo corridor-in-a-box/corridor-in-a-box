@@ -70,6 +70,7 @@ const USAGE = [
   '       corridor breaker <status [corridorId] | reset <corridorId> --reason "…">',
   "       corridor new <domain> [--from-registry] [--source-asset <asset>] [--network <public|testnet>] [--out <file>] [--allow-not-runnable]",
   "       corridor new --from-registry <domain> [options]",
+  "       corridor simulate <file.corridor.yaml> --amount <amount> [--json]",
   "",
   "corridor breaker — inspect and reopen halted lanes (reads DATABASE_URL):",
   BREAKER_USAGE,
@@ -91,6 +92,7 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === "new") return newCommand(argv.slice(1));
   if (cmd === "profile") return profileCommand(argv.slice(1));
   if (cmd === "routes") return routesCommand(argv.slice(1));
+  if (cmd === "simulate") return simulateCommand(argv.slice(1));
   if (!cmd || (cmd !== "validate" && cmd !== "plan" && cmd !== "lint" && cmd !== "canary")) {
     console.error(USAGE);
     return EXIT_USAGE;
@@ -391,6 +393,103 @@ async function withStore(
   } finally {
     await opened.close();
   }
+}
+
+function simulateCommand(args: string[]): number {
+  let file: string | undefined;
+  let amount: string | undefined;
+  let asJson = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--amount") {
+      if (i + 1 >= args.length || args[i + 1]!.startsWith("--")) {
+        console.error("error: --amount requires a value");
+        return EXIT_USAGE;
+      }
+      amount = args[++i];
+    } else if (arg.startsWith("--amount=")) {
+      amount = arg.slice("--amount=".length);
+    } else if (arg === "--json") {
+      asJson = true;
+    } else if (arg.startsWith("--")) {
+      console.error(`error: unknown option "${arg}"`);
+      return EXIT_USAGE;
+    } else if (!file) {
+      file = arg;
+    } else {
+      console.error(`error: unexpected argument "${arg}"`);
+      return EXIT_USAGE;
+    }
+  }
+
+  if (!file || !amount) {
+    console.error("usage: corridor simulate <file.corridor.yaml> --amount <amount> [--json]");
+    return EXIT_USAGE;
+  }
+  if (!isSettleableAmount(amount)) {
+    console.error(`error: invalid --amount "${amount}" (expected a positive decimal string)`);
+    return EXIT_USAGE;
+  }
+
+  const loaded = loadCorridor(file);
+  if (!loaded.ok) {
+    console.error(`✗ ${loaded.error.message}`);
+    return EXIT_FAILED;
+  }
+  const corridor = loaded.value;
+  const plan = buildPlan(corridor);
+
+  // Strict no-op dry-run trace: zero on-chain submission.
+  const steps = [
+    {
+      step: "quote",
+      status: "simulated",
+      detail: `${amount} ${corridor.source.asset} -> ${corridor.dest.asset} via ${corridor.dest.name}`,
+    },
+    {
+      step: "comply",
+      status: "simulated",
+      detail: `${corridor.compliance.source_jurisdiction} -> ${corridor.compliance.dest_jurisdiction}`,
+    },
+    {
+      step: "pre_settle_gate",
+      status: plan.liveness.runnable ? "passed" : "warning",
+      detail: plan.liveness.runnable
+        ? "corridor manifest is runnable (dry-run only; no Stellar transaction submitted)"
+        : `manifest warnings: ${plan.liveness.warnings.join("; ") || "not runnable"}`,
+    },
+    {
+      step: "settle",
+      status: "skipped_dry_run",
+      detail: "no-op dry-run submitter: zero on-chain transactions submitted",
+    },
+  ];
+
+  if (asJson) {
+    console.log(
+      JSON.stringify(
+        {
+          corridorId: corridor.id,
+          amount,
+          asset: corridor.source.asset,
+          dryRun: true,
+          submittedOnChain: false,
+          steps,
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    console.log(
+      `corridor simulate (dry-run) — ${corridor.id} (${amount} ${corridor.source.asset})`,
+    );
+    for (const s of steps) {
+      console.log(`  [${s.status}] ${s.step}: ${s.detail}`);
+    }
+  }
+  return EXIT_OK;
 }
 
 void main(process.argv.slice(2))
