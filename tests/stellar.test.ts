@@ -2304,3 +2304,86 @@ describe("StellarPathPaymentStrategy", () => {
     expect(verifySettlementFacts(facts({ source_asset_code: "EURC" }), req).ok).toBe(false);
   });
 });
+
+describe("checkSettlementReadiness pre-flight check (#1007)", () => {
+  const baseSource = {
+    subentry_count: 1,
+    num_sponsoring: 0,
+    num_sponsored: 0,
+    balances: [
+      { asset_type: "native", balance: "10.0000000" },
+      {
+        asset_type: "credit_alphanum4",
+        asset_code: "USDC",
+        asset_issuer: ISSUER,
+        balance: "100.0000000",
+      },
+    ],
+  };
+
+  const baseDest = {
+    subentry_count: 1,
+    num_sponsoring: 0,
+    num_sponsored: 0,
+    balances: [
+      { asset_type: "native", balance: "5.0000000" },
+      {
+        asset_type: "credit_alphanum4",
+        asset_code: "USDC",
+        asset_issuer: ISSUER,
+        balance: "50.0000000",
+        limit: "100.0000000",
+        is_authorized: true,
+      },
+    ],
+  };
+
+  it("returns ok when sender balance, XLM reserve, and destination trustline/limit are sufficient", async () => {
+    const { checkSettlementReadiness } = await import("@corridor/stellar");
+    const res = checkSettlementReadiness({
+      source: baseSource,
+      destination: baseDest,
+      asset: { code: "USDC", issuer: ISSUER },
+      amount: "25.0000000",
+    });
+    expect(res).toEqual({
+      ok: true,
+      availableBalance: "100",
+      requiredReserve: "1.5",
+    });
+  });
+
+  it("detects op_underfunded, op_no_trust, and op_line_full before submission", async () => {
+    const { checkSettlementReadiness } = await import("@corridor/stellar");
+
+    // op_underfunded (insufficient USDC)
+    const underfunded = checkSettlementReadiness({
+      source: baseSource,
+      destination: baseDest,
+      asset: { code: "USDC", issuer: ISSUER },
+      amount: "150.0000000",
+    });
+    expect(underfunded.ok).toBe(false);
+    expect(underfunded.reason).toBe("op_underfunded");
+
+    // op_no_trust (missing USDC trustline on destination)
+    const noTrust = checkSettlementReadiness({
+      source: baseSource,
+      destination: { ...baseDest, balances: [{ asset_type: "native", balance: "5.0000000" }] },
+      asset: { code: "USDC", issuer: ISSUER },
+      amount: "10.0000000",
+    });
+    expect(noTrust.ok).toBe(false);
+    expect(noTrust.reason).toBe("op_no_trust");
+
+    // op_line_full (50 + 60 > 100 limit)
+    const lineFull = checkSettlementReadiness({
+      source: baseSource,
+      destination: baseDest,
+      asset: { code: "USDC", issuer: ISSUER },
+      amount: "60.0000000",
+    });
+    expect(lineFull.ok).toBe(false);
+    expect(lineFull.reason).toBe("op_line_full");
+  });
+});
