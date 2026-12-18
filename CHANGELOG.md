@@ -11,6 +11,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 - `docs/threat-model.md` section 3.6 covers forgery, key compromise, replay, griefing and oracle manipulation for receipts, each marked mitigated, open or accepted.
 
+### Added — Playwright E2E dashboard regression suite (#1051)
+
+- `web/e2e/dashboard.spec.ts` exercises `/`, `/corridors/[id]`, `/rates`, `/payments`, and `ThemeToggle` dark/light persistence at desktop (`1280×800`) and mobile (`390×844`) viewports offline with zero console/page errors and zero horizontal overflow, and `web/playwright.config.ts` clears `RATE_SUMMARIES_URL` for deterministic offline webServer runs.
+
 ### Added — scoped API keys (#1026)
 
 - An entry in `CORRIDOR_API_KEYS` can end in `:read`, `:pay` or `:admin` (`scope` on an `ApiKey`). A `read` key can only use the GET routes, `pay` adds `POST /payments` and `POST /routes`, and any other write needs `admin`. A request over the key's scope answers 403 with the `requiredScope`. Keys without a scope stay `admin`.
