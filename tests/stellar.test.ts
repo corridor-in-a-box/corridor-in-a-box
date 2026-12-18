@@ -2304,3 +2304,47 @@ describe("StellarPathPaymentStrategy", () => {
     expect(verifySettlementFacts(facts({ source_asset_code: "EURC" }), req).ok).toBe(false);
   });
 });
+
+describe("submitWithSequenceResync on tx_bad_seq (#1008)", () => {
+  const badSeqError = () =>
+    new TransactionFailedError("tx_bad_seq", {
+      data: { extras: { result_codes: { transaction: "tx_bad_seq", operations: [] } } },
+    });
+
+  it("reloads sequence and retries up to 2 times on confirmed tx_bad_seq", async () => {
+    const { isTxBadSeqError, submitWithSequenceResync } = await import("@corridor/stellar");
+    expect(isTxBadSeqError(badSeqError())).toBe(true);
+    expect(isTxBadSeqError(new Error("timeout"))).toBe(false);
+
+    let attempts = 0;
+    const result = await submitWithSequenceResync(async () => {
+      attempts += 1;
+      if (attempts <= 2) throw badSeqError();
+      return "hash-ok";
+    }, 2);
+    expect(result).toBe("hash-ok");
+    expect(attempts).toBe(3);
+
+    // Exhausting the 2-retry cap rethrows tx_bad_seq.
+    let exhausted = 0;
+    await expect(
+      submitWithSequenceResync(async () => {
+        exhausted += 1;
+        throw badSeqError();
+      }, 2),
+    ).rejects.toThrow("tx_bad_seq");
+    expect(exhausted).toBe(3);
+  });
+
+  it("never blindly retries ambiguous timeout errors", async () => {
+    const { submitWithSequenceResync } = await import("@corridor/stellar");
+    let attempts = 0;
+    await expect(
+      submitWithSequenceResync(async () => {
+        attempts += 1;
+        throw new Error("ETIMEDOUT");
+      }, 2),
+    ).rejects.toThrow("ETIMEDOUT");
+    expect(attempts).toBe(1);
+  });
+});
