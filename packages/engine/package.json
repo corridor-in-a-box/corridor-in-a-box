@@ -44,6 +44,7 @@
     "@corridor/manifest": "workspace:*",
     "@corridor/adapter-kit": "workspace:*",
     "@corridor/router": "workspace:*",
-    "@corridor/probe": "workspace:*"
+    "@corridor/probe": "workspace:*",
+    "@corridor/receipts": "workspace:*"
   }
 }
