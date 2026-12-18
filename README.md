@@ -116,7 +116,7 @@ Three boundaries do the work:
    YAML file, not a code change.
 2. **engine ↔ adapters** — the engine knows only the `AnchorAdapter` interface.
    Standards-compliant anchors share one adapter; bespoke exchange/OTC desks
-   implement the same interface (see [docs/adapters.md](./docs/adapters.md)).
+   implement the same interface (see the [end-to-end third-party adapter tutorial](./docs/adapters.md#end-to-end-third-party-adapter-tutorial)).
    Proprietary implementations could be maintained separately; none is included
    in this repo.
 3. **router seam** — the open repo ships the `RouteResolver` interface plus two
