@@ -304,6 +304,28 @@ describe("openapi.yaml: route() responses match the spec", () => {
     check(res, "/payments", "post");
   });
 
+  it("POST /payments and /routes: 403 for a key that may only read", async () => {
+    const s = svc(
+      {},
+      {
+        routePlanning: planning,
+        apiKeys: new Map([
+          ["ro", { secret: "k-secret", tenant: "t", scope: "read" as const }],
+        ]),
+      },
+    );
+    for (const path of ["/payments", "/routes"]) {
+      const res = await s.route({
+        method: "POST",
+        path,
+        body: {},
+        headers: { authorization: "Bearer k-secret" },
+      });
+      expect(res.status).toBe(403);
+      check(res, path, "post");
+    }
+  });
+
   it("POST /payments: 503 while draining", async () => {
     const s = svc();
     await s.drain();

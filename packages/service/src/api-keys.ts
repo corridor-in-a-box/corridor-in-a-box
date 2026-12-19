@@ -8,6 +8,10 @@
 import { scryptSync } from "node:crypto";
 import { constantTimeEqual } from "@corridor/types";
 
+/** What a key may do, weakest first. Each scope includes the ones before it. */
+export const API_KEY_SCOPES = ["read", "pay", "admin"] as const;
+export type ApiKeyScope = (typeof API_KEY_SCOPES)[number];
+
 export interface ApiKey {
   /** The bearer token the client presents. */
   readonly secret: string;
@@ -15,11 +19,13 @@ export interface ApiKey {
   readonly tenant: string;
   /** Last instant the key is accepted, in epoch milliseconds. Unset never expires. */
   readonly notAfter?: number;
+  /** What the key may do. Unset is `admin`, which is what every key could do before scopes. */
+  readonly scope?: ApiKeyScope;
 }
 
 /**
  * Named keys, by key id. The id is what appears in logs. A bare `Set` of secrets
- * is the deprecated form: no id, no expiry, and each key is its own tenant, so
+ * is the deprecated form: no id, no expiry, no scope, and each key is its own tenant, so
  * it cannot be rotated without losing sight of earlier runs.
  */
 export type ApiKeys = ReadonlySet<string> | ReadonlyMap<string, ApiKey>;
@@ -30,6 +36,7 @@ export type ApiKeyMatch =
       readonly ok: true;
       readonly keyId?: string;
       readonly tenant?: string;
+      readonly scope: ApiKeyScope;
       /** The owner to record on new runs. */
       readonly owner: string;
       /** Other stored owner values that mean the same tenant. */
@@ -100,7 +107,7 @@ export function matchApiKey(
       if (constantTimeEqual(key, presented)) matched = true;
     }
     return matched
-      ? { ok: true, owner: keyDigest(presented), ownerAliases: [presented] }
+      ? { ok: true, scope: "admin", owner: keyDigest(presented), ownerAliases: [presented] }
       : { ok: false, reason: "unknown" };
   }
 
@@ -118,9 +125,19 @@ export function matchApiKey(
     ok: true,
     keyId,
     tenant: key.tenant,
+    scope: key.scope ?? "admin",
     owner: tenantOwner(key.tenant),
     ownerAliases: aliasesFor(named, key.tenant),
   };
+}
+
+function isApiKeyScope(value: string): value is ApiKeyScope {
+  return (API_KEY_SCOPES as readonly string[]).includes(value);
+}
+
+/** Whether a key with `scope` may do something that needs `required`. */
+export function scopeAllows(scope: ApiKeyScope, required: ApiKeyScope): boolean {
+  return API_KEY_SCOPES.indexOf(scope) >= API_KEY_SCOPES.indexOf(required);
 }
 
 /** Whether a run's stored owner is the caller. A run with no owner is nobody's. */
@@ -145,6 +162,9 @@ export function assertApiKeys(keys: ApiKeys): void {
     if (!key.tenant) throw new Error(`api key "${keyId}" has an empty tenant`);
     if (key.notAfter !== undefined && !Number.isFinite(key.notAfter)) {
       throw new Error(`api key "${keyId}" has a notAfter that is not a number`);
+    }
+    if (key.scope !== undefined && !isApiKeyScope(key.scope)) {
+      throw new Error(`api key "${keyId}" has a scope that is not read, pay or admin`);
     }
     const other = seen.get(key.secret);
     if (other !== undefined) {
@@ -177,8 +197,8 @@ export function ownerRewrites(keys: ApiKeys): OwnerRewrite[] {
 
 /**
  * Parse `CORRIDOR_API_KEYS`. Either every entry is `tenant:keyId:secret`, with an
- * optional `:notAfter` in Unix seconds, or every entry is a bare key (the
- * deprecated form). Returns `undefined` for an empty value. Errors name the entry
+ * optional `:notAfter` in Unix seconds and then an optional `:scope` (`read`, `pay`
+ * or `admin`), or every entry is a bare key (the deprecated form). Returns `undefined` for an empty value. Errors name the entry
  * by position, never by content.
  */
 export function parseApiKeys(raw: string): ApiKeys | undefined {
@@ -199,8 +219,12 @@ export function parseApiKeys(raw: string): ApiKeys | undefined {
   entries.forEach((entry, i) => {
     const where = `CORRIDOR_API_KEYS entry ${i + 1}`;
     const parts = entry.split(":");
+    // A notAfter is all digits and a scope never is, so either can be left out.
+    const last = parts[parts.length - 1]!;
+    const scope = parts.length > 3 && isApiKeyScope(last) ? last : undefined;
+    if (scope !== undefined) parts.pop();
     if (parts.length !== 3 && parts.length !== 4) {
-      throw new Error(`${where} must be tenant:keyId:secret or tenant:keyId:secret:notAfter`);
+      throw new Error(`${where} must be tenant:keyId:secret[:notAfter][:read|pay|admin]`);
     }
     const [tenant, keyId, secret, notAfter] = parts as [string, string, string, string?];
     if (!NAME_RE.test(tenant) || !NAME_RE.test(keyId)) {
@@ -208,7 +232,9 @@ export function parseApiKeys(raw: string): ApiKeys | undefined {
     }
     if (!secret) throw new Error(`${where} has an empty secret`);
     if (notAfter !== undefined && !/^\d{1,12}$/.test(notAfter)) {
-      throw new Error(`${where}: notAfter must be a Unix time in seconds`);
+      throw new Error(
+        `${where}: expected a notAfter in Unix seconds or a scope (read, pay, admin)`,
+      );
     }
     // Key ids are shared by every tenant: a log line carries the id alone.
     if (keys.has(keyId)) throw new Error(`${where} repeats the key id "${keyId}"`);
@@ -216,6 +242,7 @@ export function parseApiKeys(raw: string): ApiKeys | undefined {
       secret,
       tenant,
       ...(notAfter !== undefined ? { notAfter: Number(notAfter) * 1000 } : {}),
+      ...(scope !== undefined ? { scope } : {}),
     });
   });
   assertApiKeys(keys);

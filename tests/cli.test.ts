@@ -1,12 +1,18 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { InMemoryIdempotencyStore } from "@corridor/engine";
 import type { BreakerRecord, RunResult, SettlementRequest } from "@corridor/engine";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { liveness, loadCorridor, parseCorridor, type Corridor } from "@corridor/manifest";
+import {
+  liveness,
+  loadCorridor,
+  parseCorridor,
+  parseCorridorYaml,
+  type Corridor,
+} from "@corridor/manifest";
 import { ok } from "@corridor/types";
 import type { SettlementFacts } from "@corridor/stellar";
 import { finalizeCanary, type PaymentVerifier } from "../packages/cli/src/proof";
@@ -23,6 +29,7 @@ import {
   formatBreakerTable,
   parseBreakerArgs,
 } from "../packages/cli/src/breaker";
+import { categorize, diffCorridors, formatCorridorDiff } from "../packages/cli/src/diff";
 import {
   compareManifestToToml,
   formatLintResult,
@@ -1125,6 +1132,130 @@ describe("corridor lint", () => {
     const r = run(["lint"]);
     expect(r.status).toBe(2);
     expect(r.stderr).toContain("usage: corridor lint <file.corridor.yaml>");
+  });
+});
+
+describe("corridor diff (#1040)", () => {
+  const PROVEN = join(REPO_ROOT, "tests/fixtures/proven.corridor.yaml");
+  const yaml = readFileSync(PROVEN, "utf8");
+
+  /** The proven fixture with each `[from, to]` replaced; every `from` must be there. */
+  function edited(...edits: readonly (readonly [string, string])[]): string {
+    return edits.reduce((text, [from, to]) => {
+      if (!text.includes(from)) throw new Error(`fixture has no "${from}"`);
+      return text.replace(from, to);
+    }, yaml);
+  }
+  function parsed(text: string): Corridor {
+    const r = parseCorridorYaml(text);
+    if (!r.ok) throw new Error(r.error.message);
+    return r.value;
+  }
+  const changesFor = (...edits: readonly (readonly [string, string])[]) =>
+    diffCorridors(parsed(yaml), parsed(edited(...edits))).map((c) => [c.path, c.category]);
+
+  it("puts endpoints, protocol-level trust and settlement under security-critical", () => {
+    expect(
+      changesFor(
+        [
+          "transfer_server_sep31: http://localhost:8080",
+          "transfer_server_sep31: http://evil.example",
+        ],
+        ["network: testnet", "network: testnet\n  max_slippage_bps: 900"],
+        ["GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5", "GOTHERISSUER"],
+      ),
+    ).toEqual([
+      ["dest.endpoints.transfer_server_sep31", "security-critical"],
+      ["settlement.asset_issuer", "security-critical"],
+      ["settlement.max_slippage_bps", "security-critical"],
+    ]);
+  });
+
+  it("puts rates, amounts and the proof behind the canary cap under pricing/limits", () => {
+    expect(
+      changesFor(
+        ["quote_ttl_seconds: 60", "quote_ttl_seconds: 90"],
+        ["recovery:", 'limits:\n  max_amount: "500"\n\nrecovery:'],
+        ['amount: "50.00"', 'amount: "75.00"'],
+      ),
+    ).toEqual([
+      ["fx.quote_ttl_seconds", "pricing/limits"],
+      ["limits.max_amount", "pricing/limits"],
+      ["proof.amount", "pricing/limits"],
+    ]);
+  });
+
+  it("puts names and notes under metadata, after anything more serious", () => {
+    expect(
+      changesFor(
+        ["id: proven-fixture", "id: proven-fixture\nstatus_note: renamed"],
+        ["name: Fixture Receiving Anchor", "name: New Name"],
+        ["bridge_asset: USDC", "bridge_asset: EURC"],
+      ),
+    ).toEqual([
+      ["settlement.bridge_asset", "security-critical"],
+      ["dest.name", "metadata"],
+      ["status_note", "metadata"],
+    ]);
+  });
+
+  it("treats a field it does not know as security-critical", () => {
+    expect(categorize("dest.added_later")).toBe("security-critical");
+    expect(categorize("new_section.field")).toBe("security-critical");
+  });
+
+  it("sees no change in a legacy-to-explicit migration, a spelled-out default or a comment", () => {
+    const legacy = parsed(edited(["  protocol: sep31\n", ""]));
+    const explicit = parsed(
+      edited(["max_retries: 3", "max_retries: 3 # unchanged\n  refund_wait_seconds: 86400"]),
+    );
+    expect(diffCorridors(legacy, explicit)).toEqual([]);
+    expect(formatCorridorDiff([])).toBe("no semantic changes");
+  });
+
+  describe("exit codes (spawned CLI)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "corridor-diff-"));
+    const write = (name: string, text: string): string => {
+      const file = join(dir, name);
+      writeFileSync(file, text);
+      return file;
+    };
+
+    it("exits 3 on a security-critical change and prints both values", () => {
+      const evil = write(
+        "evil.corridor.yaml",
+        edited(["web_auth: http://localhost:8080/auth", "web_auth: http://evil.example/auth"]),
+      );
+      const r = run(["diff", PROVEN, evil]);
+      expect(r.status).toBe(3);
+      expect(r.stdout).toBe(
+        "security-critical (1)\n" +
+          '  dest.endpoints.web_auth: "http://localhost:8080/auth" -> "http://evil.example/auth"\n',
+      );
+    });
+
+    it("exits 0 when nothing critical changed", () => {
+      const renamed = write(
+        "renamed.corridor.yaml",
+        edited(["name: Fixture Receiving Anchor", "name: New Name"]),
+      );
+      const r = run(["diff", PROVEN, renamed]);
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain("metadata (1)");
+    });
+
+    it("exits 1 and names the file when one cannot be read", () => {
+      const missing = join(dir, "missing.corridor.yaml");
+      const r = run(["diff", PROVEN, missing]);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`✗ ${missing}: MANIFEST_INVALID`);
+    });
+
+    it("exits 2 without two files", () => {
+      const r = run(["diff", PROVEN]);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain("usage: corridor diff");
+    });
   });
 });
 

@@ -42,9 +42,10 @@ The system protects four primary asset classes:
   - **Constant-Time Comparison:** Configured API keys are checked using constant-time string comparisons ([`packages/service/src/api-keys.ts`](../packages/service/src/api-keys.ts)), mitigating timing side-channel attacks during token validation.
   - **Tenant Isolation & Ownership Pinning:** A run is bound at creation to the authenticated key's tenant, stored as `tenant:<name>` or, for a bare key, its scrypt digest, never the token ([`packages/service/src/api-keys.ts`](../packages/service/src/api-keys.ts)). Lookups, and `POST /payments` on an existing key, refuse any other tenant ([`packages/engine/src/run.ts`](../packages/engine/src/run.ts)).
   - **Rotation & Revocation:** Named keys carry an id, a tenant and an optional expiry, so a key can be replaced with an overlap window and then revoked (`docs/operations.md` §3).
+  - **Scopes:** A named key can be limited to `read` or `pay`, so a leaked dashboard key cannot start a payment. Writes that are not listed need `admin`. A key without a scope is `admin` (`docs/operations.md` §3).
   - **Error Sanitization:** Internal error messages carrying sensitive upstream anchor URLs, credentials, or internal paths are scrubbed down to coarse error codes before reaching clients ([`packages/service/src/index.ts:803`](../packages/service/src/index.ts#L803)).
 - **Known Gaps (Open Questions):**
-  - _How should granular, capability-based API keys (e.g., corridor-scoped, read-only vs execute) be structured as tenant scale increases?_
+  - _Should a key also be limited to particular corridors as tenant scale increases?_
   - _Should keys be issued and revoked at runtime rather than through process configuration and a restart?_
 
 ### 1.4 Registry Integrity
