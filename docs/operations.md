@@ -928,6 +928,26 @@ read a run once it is moved, so upgrade them together.
 If you embed `createService` yourself, call `store.reassignOwner(from, to)` for each
 entry of `ownerRewrites(apiKeys)` at start-up.
 
+### Limiting what an API key can do
+
+Add a scope to the end of an entry, after the `:notAfter` if there is one:
+`acme:dashboard:SECRET:read`, `acme:checkout:SECRET:1830297600:pay`.
+
+| Scope   | Allows                                                              |
+| ------- | ------------------------------------------------------------------- |
+| `read`  | `GET /payments` and `GET /payments/:key`                            |
+| `pay`   | the same, plus `POST /payments` and `POST /routes`                  |
+| `admin` | everything, including any operator route added to the service later |
+
+A key with no scope is `admin`, as every key was before scopes, and so is a bare
+key. Give dashboards and monitoring bots a `read` key with the tenant whose runs
+they should see. A request the scope does not allow answers `403` with the
+`requiredScope`, and logs `corridor.service.forbidden` with the key id. A
+misspelt scope stops the service at start-up.
+
+Scopes cover the HTTP API only. `corridor breaker reset` runs against the database,
+so whoever holds `DATABASE_URL` can still reset a breaker.
+
 ### The route-option secret and `ROUTE_OPTION_INVALID`
 
 A client can send the route the sender chose as a signed `routeOption` on
