@@ -14,6 +14,7 @@ operational runbooks for `corridor-in-a-box`.
 | **[Threat model](threat-model.md)**                                             | Security architecture, boundaries, assets, threat actors, and mitigations.                                                      |
 | **[Receipts: privacy](receipts-privacy.md)**                                    | What a signed receipt reveals, field by field, and the proposal for what may go on chain.                                       |
 | **[Key management](key-management.md)**                                         | Keeping distribution account signing seeds out of memory via KMS / HSM vaults.                                                  |
+| **[Receipts: a guide for anchors](receipts-for-anchors.md)**                    | Making your signed status callbacks verifiable: enable signing, publish the key, rotate it safely.                              |
 | **[SEP coverage](sep-coverage.md)**                                             | Protocol scope: why the engine targets SEP-31, where SEP-6 fits, and why SEP-24 is excluded from unattended runs.               |
 | **[Mainnet registry](mainnet-registry.md)**                                     | Soroban attestation registry and attester contract deployment on Stellar Mainnet.                                               |
 | **[Deployment rehearsal](deploy-rehearsal.md)**                                 | Testnet run of `pnpm deploy:registry` with a 2-of-3 admin, with transaction links.                                              |

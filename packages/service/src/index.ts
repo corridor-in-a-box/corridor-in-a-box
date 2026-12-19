@@ -38,6 +38,7 @@ import {
   err,
   isSettleableAmount,
   ok,
+  redactSecrets,
   type CorridorErrorCode,
   type Outcome,
   type PartyRef,
@@ -986,7 +987,7 @@ export function createService(options: ServiceOptions): Service {
       }
       return {
         status: STATUS_BY_CODE[result.error.code] ?? 500,
-        body: { error: result.error.code, message: result.error.message },
+        body: { error: result.error.code, message: redactSecrets(result.error.message) },
       };
     }
 
