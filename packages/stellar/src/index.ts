@@ -179,6 +179,85 @@ interface StrictSendPathRecord {
 /** Slippage tolerated on a path payment when the manifest names none: 0.5%. */
 export const DEFAULT_MAX_SLIPPAGE_BPS = 50;
 
+/** Minimum base fee in stroops allowed by Stellar protocol and dynamic fee estimation. */
+export const MIN_BASE_FEE_STROOPS = 100;
+
+/** Default upper safety cap for dynamic Horizon `/fee_stats` p75 base fee estimation (0.01 XLM). */
+export const DEFAULT_MAX_FEE_STROOPS = 100_000;
+
+/** Default timeout for querying Horizon `/fee_stats` before falling back to static fee. */
+export const DEFAULT_FEE_STATS_TIMEOUT_MS = 5_000;
+
+/** The subset of Horizon's `/fee_stats` response used for dynamic fee estimation. */
+export interface HorizonFeeStats {
+  readonly fee_charged?: {
+    readonly p75?: string | number;
+  };
+  readonly max_fee?: {
+    readonly p75?: string | number;
+  };
+}
+
+/** Read Horizon's `/fee_stats` resource over HTTP with an abort timeout. */
+async function defaultFetchFeeStats(url: string, timeoutMs: number): Promise<HorizonFeeStats> {
+  let baseUrl = url;
+  while (baseUrl.endsWith("/")) {
+    baseUrl = baseUrl.slice(0, -1);
+  }
+  const endpoint = `${baseUrl}/fee_stats`;
+  const res = await fetch(endpoint, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as HorizonFeeStats;
+}
+
+function parseNonNegativeStroops(value: string | number | undefined): bigint | undefined {
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value) || value < 0) return undefined;
+    return BigInt(value);
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    return BigInt(value.trim());
+  }
+  return undefined;
+}
+
+/**
+ * Resolves the base fee in stroops from Horizon `/fee_stats` (`fee_charged.p75`,
+ * falling back to `max_fee.p75`), clamped between `MIN_BASE_FEE_STROOPS` (100)
+ * and `maxFeeStroops` (default 100_000).
+ *
+ * Falls back gracefully to `staticFeeStroops` whenever `/fee_stats` is unavailable,
+ * times out, throws, or returns an unreadable value.
+ */
+export async function resolveDynamicBaseFeeStroops(opts: {
+  readonly staticFeeStroops: string;
+  readonly maxFeeStroops?: number;
+  readonly fetchFeeStats?: () => Promise<HorizonFeeStats>;
+}): Promise<string> {
+  const cap = opts.maxFeeStroops ?? DEFAULT_MAX_FEE_STROOPS;
+  if (!Number.isSafeInteger(cap) || cap < MIN_BASE_FEE_STROOPS) {
+    throw new Error(
+      `maxFeeStroops must be an integer >= ${MIN_BASE_FEE_STROOPS}, got ${String(cap)}`,
+    );
+  }
+  if (!opts.fetchFeeStats) return opts.staticFeeStroops;
+
+  try {
+    const stats = await opts.fetchFeeStats();
+    const p75 =
+      parseNonNegativeStroops(stats?.fee_charged?.p75) ??
+      parseNonNegativeStroops(stats?.max_fee?.p75);
+    if (p75 === undefined) return opts.staticFeeStroops;
+
+    const min = BigInt(MIN_BASE_FEE_STROOPS);
+    const max = BigInt(cap);
+    const clamped = p75 < min ? min : p75 > max ? max : p75;
+    return clamped.toString();
+  } catch {
+    return opts.staticFeeStroops;
+  }
+}
+
 export interface StellarSubmitterOptions {
   /** Production: a KMS/HSM-backed signer that never exposes the seed. */
   signer?: ExternalSigner;
@@ -225,6 +304,19 @@ export interface StellarSubmitterOptions {
    * is not the transport actually talking to.
    */
   fetchHorizonRoot?: (url: string) => Promise<HorizonRoot>;
+  /**
+   * Upper safety cap in stroops for dynamic Horizon `/fee_stats` p75 fee estimation.
+   * Defaults to `DEFAULT_MAX_FEE_STROOPS` (`100_000`).
+   */
+  maxFeeStroops?: number;
+  /** Timeout in milliseconds for Horizon `/fee_stats` queries. Default 5000ms. */
+  feeStatsTimeoutMs?: number;
+  /**
+   * Test seam for querying Horizon `/fee_stats`. Defaults to fetching
+   * `${horizonUrl}/fee_stats` when talking to a real Horizon endpoint, and is
+   * skipped when `horizonServer` is injected without an explicit fetcher.
+   */
+  fetchFeeStats?: (url: string) => Promise<HorizonFeeStats>;
 }
 
 /** The networks a corridor manifest can name, and a submitter can be allowed on. */
@@ -360,6 +452,8 @@ export class StellarSettlementSubmitter implements SettlementSubmitter {
   private readonly rootFetcher?: (url: string) => Promise<HorizonRoot>;
   /** Memoised `network_passphrase` of the endpoint — the root is read once. */
   private rootPassphrase?: string;
+  private readonly maxFeeStroops: number;
+  private readonly feeStatsFetcher?: (url: string) => Promise<HorizonFeeStats>;
 
   constructor(opts: StellarSubmitterOptions) {
     if (!opts.signer && !opts.signerSecret) {
@@ -388,6 +482,17 @@ export class StellarSettlementSubmitter implements SettlementSubmitter {
     this.horizonUrl = opts.horizonUrl;
     this.rootFetcher =
       opts.fetchHorizonRoot ?? (opts.horizonServer ? undefined : defaultFetchHorizonRoot);
+    const maxFeeStroops = opts.maxFeeStroops ?? DEFAULT_MAX_FEE_STROOPS;
+    if (!Number.isSafeInteger(maxFeeStroops) || maxFeeStroops < MIN_BASE_FEE_STROOPS) {
+      throw new Error(
+        `StellarSettlementSubmitter: invalid \`maxFeeStroops\` "${String(maxFeeStroops)}" (expected integer >= ${MIN_BASE_FEE_STROOPS})`,
+      );
+    }
+    this.maxFeeStroops = maxFeeStroops;
+    const feeStatsTimeoutMs = opts.feeStatsTimeoutMs ?? DEFAULT_FEE_STATS_TIMEOUT_MS;
+    this.feeStatsFetcher =
+      opts.fetchFeeStats ??
+      (opts.horizonServer ? undefined : (url) => defaultFetchFeeStats(url, feeStatsTimeoutMs));
   }
 
   private async withLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -643,7 +748,14 @@ export class StellarSettlementSubmitter implements SettlementSubmitter {
         const source = await this.server.loadAccount(this.signer.publicKey);
         const feeScaled = toScaled(this.fee, STROOP_SCALE);
         // this.fee was validated in the constructor.
-        const feeStroops = feeScaled.ok ? feeScaled.value.toString() : BASE_FEE;
+        const staticFeeStroops = feeScaled.ok ? feeScaled.value.toString() : BASE_FEE;
+        const feeStroops = await resolveDynamicBaseFeeStroops({
+          staticFeeStroops,
+          maxFeeStroops: this.maxFeeStroops,
+          fetchFeeStats: this.feeStatsFetcher
+            ? () => this.feeStatsFetcher!(this.horizonUrl)
+            : undefined,
+        });
         const nowSec = Math.floor(this.now() / 1000);
         const ttlMaxTime = nowSec + req.corridor.fx.quote_ttl_seconds;
         const maxTime =
@@ -876,6 +988,9 @@ export class StellarClaimableBalanceStrategy implements SettlementStrategy {
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly defaultPredicateSeconds?: number;
+  private readonly horizonUrl: string;
+  private readonly maxFeeStroops: number;
+  private readonly feeStatsFetcher?: (url: string) => Promise<HorizonFeeStats>;
   private readonly lock = new AsyncLock();
 
   constructor(opts: StellarClaimableBalanceStrategyOptions) {
@@ -897,6 +1012,18 @@ export class StellarClaimableBalanceStrategy implements SettlementStrategy {
     }
     this.fee = fee;
     this.defaultPredicateSeconds = opts.predicateSeconds;
+    this.horizonUrl = opts.horizonUrl;
+    const maxFeeStroops = opts.maxFeeStroops ?? DEFAULT_MAX_FEE_STROOPS;
+    if (!Number.isSafeInteger(maxFeeStroops) || maxFeeStroops < MIN_BASE_FEE_STROOPS) {
+      throw new Error(
+        `StellarClaimableBalanceStrategy: invalid \`maxFeeStroops\` "${String(maxFeeStroops)}" (expected integer >= ${MIN_BASE_FEE_STROOPS})`,
+      );
+    }
+    this.maxFeeStroops = maxFeeStroops;
+    const feeStatsTimeoutMs = opts.feeStatsTimeoutMs ?? DEFAULT_FEE_STATS_TIMEOUT_MS;
+    this.feeStatsFetcher =
+      opts.fetchFeeStats ??
+      (opts.horizonServer ? undefined : (url) => defaultFetchFeeStats(url, feeStatsTimeoutMs));
   }
 
   private async withLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -966,7 +1093,14 @@ export class StellarClaimableBalanceStrategy implements SettlementStrategy {
       await this.withLock(async () => {
         const source = await this.server.loadAccount(this.signer.publicKey);
         const feeScaled = toScaled(this.fee, STROOP_SCALE);
-        const feeStroops = feeScaled.ok ? feeScaled.value.toString() : BASE_FEE;
+        const staticFeeStroops = feeScaled.ok ? feeScaled.value.toString() : BASE_FEE;
+        const feeStroops = await resolveDynamicBaseFeeStroops({
+          staticFeeStroops,
+          maxFeeStroops: this.maxFeeStroops,
+          fetchFeeStats: this.feeStatsFetcher
+            ? () => this.feeStatsFetcher!(this.horizonUrl)
+            : undefined,
+        });
         const nowSec = Math.floor(this.now() / 1000);
         const ttlMaxTime = nowSec + req.corridor.fx.quote_ttl_seconds;
         const maxTime =

@@ -16,9 +16,12 @@ import {
 } from "@stellar/stellar-sdk";
 import {
   AccountInspector,
+  DEFAULT_MAX_FEE_STROOPS,
+  MIN_BASE_FEE_STROOPS,
   balanceCheck,
   destinationCheck,
   createChainVerifier,
+  resolveDynamicBaseFeeStroops,
   verifySettlementFacts,
   LocalKeypairSigner,
   StellarClaimableBalanceStrategy,
@@ -2302,5 +2305,115 @@ describe("StellarPathPaymentStrategy", () => {
     expect(verifySettlementFacts(facts({ source_amount: "11" }), req).ok).toBe(false);
     expect(verifySettlementFacts(facts({ asset_code: "USDC" }), req).ok).toBe(false);
     expect(verifySettlementFacts(facts({ source_asset_code: "EURC" }), req).ok).toBe(false);
+  });
+});
+
+describe("dynamic Horizon /fee_stats p75 base fee estimation (#1006)", () => {
+  it("uses fee_charged.p75 during normal and surge conditions, clamped to [100, maxFeeStroops]", async () => {
+    // Normal traffic below minimum -> clamped up to 100 stroops
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "100",
+        fetchFeeStats: async () => ({ fee_charged: { p75: "50" } }),
+      }),
+    ).toBe(String(MIN_BASE_FEE_STROOPS));
+
+    // Normal traffic at 100 stroops
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "100",
+        fetchFeeStats: async () => ({ fee_charged: { p75: "100" } }),
+      }),
+    ).toBe("100");
+
+    // Surge pricing at 5000 stroops
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "100",
+        fetchFeeStats: async () => ({ fee_charged: { p75: "5000" } }),
+      }),
+    ).toBe("5000");
+
+    // Extreme surge above default cap (100_000) -> clamped to default cap
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "100",
+        fetchFeeStats: async () => ({ fee_charged: { p75: "250000" } }),
+      }),
+    ).toBe(String(DEFAULT_MAX_FEE_STROOPS));
+
+    // Custom cap respected
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "100",
+        maxFeeStroops: 2_500,
+        fetchFeeStats: async () => ({ fee_charged: { p75: "9000" } }),
+      }),
+    ).toBe("2500");
+
+    // Falls back to max_fee.p75 when fee_charged.p75 is absent
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "100",
+        fetchFeeStats: async () => ({ max_fee: { p75: "750" } }),
+      }),
+    ).toBe("750");
+  });
+
+  it("falls back gracefully to configured static fee on fetch error, timeout, or invalid payload", async () => {
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "250",
+        fetchFeeStats: async () => {
+          throw new Error("HTTP 503");
+        },
+      }),
+    ).toBe("250");
+
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "250",
+        fetchFeeStats: async () => {
+          throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+        },
+      }),
+    ).toBe("250");
+
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "250",
+        fetchFeeStats: async () => ({ fee_charged: { p75: "not-a-number" } }),
+      }),
+    ).toBe("250");
+  });
+
+  it("applies the dynamic p75 fee when building a StellarSettlementSubmitter transaction", async () => {
+    const sender = Keypair.random();
+    const submitted: Transaction[] = [];
+    const fakeServer = {
+      loadAccount: vi.fn(async () => new Account(sender.publicKey(), "10")),
+      submitTransaction: vi.fn(async (tx: Transaction) => {
+        submitted.push(tx);
+        return { hash: Buffer.from(tx.hash()).toString("hex") };
+      }),
+      transactions: vi.fn(() => ({
+        transaction: () => ({
+          call: async () => ({ successful: true, ledger_attr: 123, fee_charged: "4200" }),
+        }),
+      })),
+    };
+
+    const submitter = new StellarSettlementSubmitter({
+      signerSecret: sender.secret(),
+      horizonUrl: "https://horizon-testnet.stellar.org",
+      horizonServer: fakeServer as unknown as Horizon.Server,
+      maxFeeStroops: 50_000,
+      fetchFeeStats: async () => ({ fee_charged: { p75: "4200" } }),
+    });
+
+    const res = await submitter.submit(testRequest());
+    expect(res.ok).toBe(true);
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]?.fee).toBe("4200");
   });
 });
