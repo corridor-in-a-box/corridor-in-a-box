@@ -19,6 +19,12 @@ export interface RouteRequest {
   readonly payoutMethod?: string;
   /** Optional policy overrides governing allowed price labels and estimate parameters. */
   readonly policy?: RoutePolicy;
+  /**
+   * Opt-in split-amount planning when no single corridor can carry the full
+   * amount within its `max_amount` ceiling. Proposes a deterministic split
+   * across distinct anchors; never executes automatically.
+   */
+  readonly allowSplit?: { readonly maxLegs: number };
 }
 
 /**

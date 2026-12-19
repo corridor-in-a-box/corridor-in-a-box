@@ -1,0 +1,58 @@
+# Corridor — USD → Chile (CLP) via KB Trading (CLPX), a real SEP-31 anchor.
+#
+# Endpoints below are REAL and copied from KB Trading's published stellar.toml
+# at `https://kbtrading.org/.well-known/stellar.toml`
+# (sha256 ab43d86d883dd3c0e85bf0a0df7ab58dcc7ff05a44f818bc825a89c5f5d96e5f).
+#
+# Probed 2026-12-17 via `pnpm probe:anchor kbtrading.org --json`:
+#   - toml_fetch    ok (sha256 ab43d86d883dd3c0…)
+#   - sep10_auth    ok (challenge signed, JWT issued)
+#   - sep12_status  ok (HTTP 400 for probe's unknown customer)
+#   - sep31_info    ok (receives CLPX, min 14000, max 8500000)
+#
+# Because SEP-10 and SEP-31 answered on 2026-12-17, `endpoints_verified_at` is
+# set and `corridor plan` reports VERIFIED. No payment has been attempted.
+
+id: cl-kbtrading
+status_note: "REAL — KB Trading (kbtrading.org, CLPX Chilean Peso), probed 2026-12-17: SEP-10/12/31 all answer (receives CLPX). No payment attempted."
+
+source:
+  name: USD Sending Anchor
+  asset: USDC
+  endpoints:
+    home_domain: sending-anchor.example
+
+dest:
+  name: KB Trading (Chile)
+  asset: "iso4217:CLP"
+  protocol: sep31
+  endpoints:
+    home_domain: kbtrading.org
+    transfer_server_sep31: https://kbtrading.org/sep31
+    web_auth: https://kbtrading.org/auth
+    kyc_server: https://kbtrading.org/kyc
+    endpoints_verified_at: "2026-12-17"
+
+fx:
+  path: ["USD", "CLPX", "CLP"]
+  quote_source: external
+  who_holds_risk: receiving_anchor
+  quote_ttl_seconds: 60
+
+compliance:
+  source_jurisdiction: US
+  dest_jurisdiction: CL
+  travel_rule_profile: default
+
+settlement:
+  bridge_asset: CLPX
+  network: public
+  asset_issuer: GDYSPBVZHPQTYMGSYNOHRZQNLB3ZWFVQ2F7EP7YBOLRGD42XIC3QUX5G # CLPX issuer from kbtrading.org toml
+
+# No `limits`: they are in the source asset (USDC), and the anchor only publishes its
+# own in CLPX (14000 to 8500000), so they cannot be copied here.
+
+recovery:
+  max_retries: 3
+  timeout_seconds: 900
+  rollback: refund_sender

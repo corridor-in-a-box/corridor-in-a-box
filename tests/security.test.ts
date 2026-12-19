@@ -11,7 +11,17 @@ import { createService } from "@corridor/service";
 import { createMockAdapter } from "@corridor/adapter-kit";
 import { StaticRouteResolver } from "@corridor/router";
 import { loadCorridor, type Corridor } from "@corridor/manifest";
-import { InMemoryIdempotencyStore, type SettlementRef } from "@corridor/engine";
+import {
+  InMemoryAuditLog,
+  InMemoryIdempotencyStore,
+  execute,
+  type LogFields,
+  type LogLevel,
+  type Logger,
+  type SettlementRef,
+} from "@corridor/engine";
+import { probeAnchor } from "@corridor/probe";
+import { Keypair } from "@stellar/stellar-sdk";
 import { Sep31Adapter } from "@corridor/sep31";
 import * as corridorTypes from "@corridor/types";
 import { isSettleableAmount, isValidAmount, type Outcome } from "@corridor/types";
@@ -513,5 +523,255 @@ describe("SEP-31 open", () => {
     expect(res.ok).toBe(true);
     const txCall = stub.calls.find((c) => c.url.includes("/sep31/transactions"));
     expect(txCall?.body).toMatchObject({ receiver_id: "anchor-cust-42", amount: "99.50" });
+  });
+});
+
+describe("secret redaction across engine, service, probe, and CLI", () => {
+  const CANARY_SEED = Keypair.random().secret();
+  // Built here, not written out: gitleaks flags a literal JWT, even a fake one.
+  const CANARY_JWT = [
+    '{"alg":"HS256","typ":"JWT"}',
+    '{"sub":"canary-user"}',
+    "signature-canary",
+  ]
+    .map((part) => Buffer.from(part).toString("base64url"))
+    .join(".");
+  const CANARY_BEARER = `Bearer ${CANARY_JWT}`;
+  const CANARY_API_KEY = "api-key-canary-9f8e7d6c5b4a";
+  const CANARIES = [CANARY_SEED, CANARY_JWT, CANARY_BEARER, CANARY_API_KEY];
+
+  function assertNoCanaries(output: string, label: string) {
+    for (const canary of CANARIES) {
+      expect(output, `${label} leaked canary`).not.toContain(canary);
+    }
+  }
+
+  function createCaptureHarness() {
+    const logs: { level: LogLevel; msg: string; fields?: LogFields }[] = [];
+    const logger: Logger = {
+      log(level, msg, fields) {
+        logs.push({ level, msg, fields });
+      },
+      child(base) {
+        return {
+          log(level, msg, fields) {
+            logs.push({ level, msg, fields: { ...base, ...fields } });
+          },
+        };
+      },
+    };
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => {});
+
+    return {
+      logs,
+      logger,
+      capturedConsole: () =>
+        [
+          ...logSpy.mock.calls.flat(),
+          ...warnSpy.mock.calls.flat(),
+          ...errorSpy.mock.calls.flat(),
+          ...debugSpy.mock.calls.flat(),
+        ]
+          .map(String)
+          .join("\n"),
+      restore() {
+        logSpy.mockRestore();
+        warnSpy.mockRestore();
+        errorSpy.mockRestore();
+        debugSpy.mockRestore();
+      },
+    };
+  }
+
+  it("redacts canary secrets from engine logs, audit sink, gate checks, and alerts", async () => {
+    const harness = createCaptureHarness();
+    const audit = new InMemoryAuditLog();
+    const alerts: unknown[] = [];
+
+    try {
+      const leakingAdapter = {
+        ...createMockAdapter(),
+        async requestQuote() {
+          return {
+            ok: false as const,
+            error: {
+              code: "QUOTE_UNAVAILABLE" as const,
+              message: `anchor rejected ${CANARY_BEARER} with key ${CANARY_API_KEY} for ${CANARY_SEED}`,
+              retryable: false,
+            },
+          };
+        },
+      };
+
+      const res = await execute(
+        intent({ idempotencyKey: "sec-engine-quote-1" }) as never,
+        CORRIDOR,
+        {
+          resolver: new StaticRouteResolver(() => leakingAdapter, {
+            trustManifestWithoutAttestation: true,
+          }),
+          submitter: recordingSubmitter().submitter,
+          idempotency: new InMemoryIdempotencyStore(),
+          logger: harness.logger,
+          audit,
+          alerting: {
+            async raise(alert) {
+              alerts.push(alert);
+              throw new Error(`alert sink failed with ${CANARY_BEARER} ${CANARY_SEED}`);
+            },
+          },
+          trustManifestWithoutAttestation: true,
+          unsafeSkipPreSettleGate: true,
+        },
+      );
+      expect(res.ok).toBe(false);
+
+      // Also exercise a pre-settle gate check failure carrying canary secrets in detail.
+      const gateRes = await execute(
+        intent({ idempotencyKey: "sec-engine-gate-1" }) as never,
+        CORRIDOR,
+        {
+          resolver: new StaticRouteResolver(() => createMockAdapter(), {
+            trustManifestWithoutAttestation: true,
+          }),
+          submitter: recordingSubmitter().submitter,
+          idempotency: new InMemoryIdempotencyStore(),
+          logger: harness.logger,
+          audit,
+          trustManifestWithoutAttestation: true,
+          gate: {
+            async evaluate() {
+              return {
+                passed: false,
+                results: [
+                  {
+                    name: "canary-gate",
+                    passed: false,
+                    code: "PRESETTLE_DESTINATION_UNSAFE" as const,
+                    detail: `gate saw ${CANARY_SEED} and ${CANARY_API_KEY}`,
+                    durationMs: 1,
+                  },
+                ],
+              };
+            },
+          },
+        },
+      );
+      expect(gateRes.ok).toBe(false);
+
+      assertNoCanaries(JSON.stringify(harness.logs), "engine logger");
+      assertNoCanaries(JSON.stringify(audit.entries), "engine audit sink");
+      assertNoCanaries(JSON.stringify(alerts), "engine alerting sink");
+      assertNoCanaries(harness.capturedConsole(), "engine console");
+    } finally {
+      harness.restore();
+    }
+  });
+
+  it("redacts canary secrets from service HTTP error bodies, logger, and console", async () => {
+    const harness = createCaptureHarness();
+    try {
+      const leakingAdapter = {
+        ...createMockAdapter(),
+        async requestQuote() {
+          return {
+            ok: false as const,
+            error: {
+              code: "ANCHOR_UNAVAILABLE" as const,
+              message: `upstream 502: ${CANARY_BEARER} ${CANARY_SEED} ${CANARY_API_KEY}`,
+              retryable: false,
+            },
+          };
+        },
+      };
+
+      const svc = createService({
+        corridors: new Map([[CORRIDOR.id, CORRIDOR]]),
+        apiKeys: new Set([CANARY_API_KEY]),
+        deps: {
+          resolver: new StaticRouteResolver(() => leakingAdapter, {
+            trustManifestWithoutAttestation: true,
+          }),
+          idempotency: new InMemoryIdempotencyStore(),
+          submitter: recordingSubmitter().submitter,
+          logger: harness.logger,
+          trustManifestWithoutAttestation: true,
+          unsafeSkipPreSettleGate: true,
+        },
+      });
+
+      const unauthRes = await svc.route({
+        method: "GET",
+        path: "/payments/missing",
+        headers: { authorization: CANARY_BEARER },
+      });
+      expect(unauthRes.status).toBe(401);
+      assertNoCanaries(JSON.stringify(unauthRes.body), "service 401 response");
+
+      const failRes = await svc.route({
+        method: "POST",
+        path: "/payments",
+        headers: { authorization: `Bearer ${CANARY_API_KEY}` },
+        body: intent({ idempotencyKey: "sec-svc-fail-1" }),
+      });
+      expect(failRes.status).toBe(502);
+      assertNoCanaries(JSON.stringify(failRes.body), "service 502 response");
+
+      const statusRes = await svc.route({
+        method: "GET",
+        path: "/payments/sec-svc-fail-1",
+        headers: { authorization: `Bearer ${CANARY_API_KEY}` },
+      });
+      expect(statusRes.status).toBe(200);
+      assertNoCanaries(JSON.stringify(statusRes.body), "service GET response");
+
+      assertNoCanaries(JSON.stringify(harness.logs), "service logger");
+      assertNoCanaries(harness.capturedConsole(), "service console");
+    } finally {
+      harness.restore();
+    }
+  });
+
+  it("redacts canary secrets from probe error details and console", async () => {
+    const harness = createCaptureHarness();
+    try {
+      const result = await probeAnchor("anchor.example", {
+        fetchImpl: async () => {
+          throw new Error(`network failure ${CANARY_BEARER} ${CANARY_SEED} ${CANARY_API_KEY}`);
+        },
+      });
+      assertNoCanaries(JSON.stringify(result), "probe result");
+      assertNoCanaries(harness.capturedConsole(), "probe console");
+    } finally {
+      harness.restore();
+    }
+  });
+
+  it("redacts canary secrets from CLI error output", async () => {
+    const harness = createCaptureHarness();
+    const prevSecret = process.env.CORRIDOR_SIGNER_SECRET;
+    process.env.CORRIDOR_SIGNER_SECRET = CANARY_SEED;
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      throw new Error(`CLI fetch failed ${CANARY_BEARER} ${CANARY_SEED} ${CANARY_API_KEY}`);
+    }) as typeof fetch;
+    try {
+      const { executeCanary } = await import("../packages/cli/src/wire");
+      const out = await executeCanary(CORRIDOR, {
+        amount: "1.00",
+        skipDoctor: true,
+        anchorUrl: "http://127.0.0.1:8000",
+      });
+      expect(out.exitCode).not.toBe(0);
+      assertNoCanaries(harness.capturedConsole(), "CLI console");
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevSecret === undefined) delete process.env.CORRIDOR_SIGNER_SECRET;
+      else process.env.CORRIDOR_SIGNER_SECRET = prevSecret;
+      harness.restore();
+    }
   });
 });
