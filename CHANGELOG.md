@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Documentation — least-privilege KMS/Vault IAM templates (#1005)
+
+- Expanded `docs/key-management.md` with copy-pasteable sign-only IAM/ACL policy templates for AWS KMS, Google Cloud KMS, and HashiCorp Vault Transit Ed25519 keys, cross-checked against `packages/stellar/src/signers/*.ts`, plus a 6-step key-rotation verification checklist.
+
 ### Added — scoped API keys (#1026)
 
 - An entry in `CORRIDOR_API_KEYS` can end in `:read`, `:pay` or `:admin` (`scope` on an `ApiKey`). A `read` key can only use the GET routes, `pay` adds `POST /payments` and `POST /routes`, and any other write needs `admin`. A request over the key's scope answers 403 with the `requiredScope`. Keys without a scope stay `admin`.

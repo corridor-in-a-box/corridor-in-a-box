@@ -106,6 +106,133 @@ key ARN, nothing else (no `kms:*`, `kms:CreateGrant`, `kms:ScheduleKeyDeletion`,
 is the nearest predefined role); the service account must not create or destroy versions
 or change IAM.
 
+## Least-privilege IAM and ACL policy templates
+
+Every policy below grants **sign-only** access (`GetPublicKey` + `Sign`) on a single Ed25519 key. None of them grants key deletion, key destruction, key rotation, policy modification, grant creation, or private-key export.
+
+### AWS KMS (`AwsKmsSigner`)
+
+Create an Ed25519 signing key (`packages/stellar/src/signers/aws-kms.ts` enforces key spec `ECC_NIST_EDWARDS25519` and key usage `SIGN_VERIFY`):
+
+```sh
+aws kms create-key \
+  --key-spec ECC_NIST_EDWARDS25519 \
+  --key-usage SIGN_VERIFY \
+  --description "corridor-in-a-box Stellar signing key"
+```
+
+Attach this minimal IAM policy to the workload role (replace `<region>`, `<account-id>`, and `<key-id>`):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CorridorStellarSignOnly",
+      "Effect": "Allow",
+      "Action": ["kms:GetPublicKey", "kms:Sign"],
+      "Resource": "arn:aws:kms:<region>:<account-id>:key/<key-id>",
+      "Condition": {
+        "StringEquals": {
+          "kms:SigningAlgorithm": "ED25519_SHA_512"
+        }
+      }
+    }
+  ]
+}
+```
+
+Do **not** grant `kms:*`, `kms:CreateGrant`, `kms:DisableKey`, `kms:ScheduleKeyDeletion`, or `kms:PutKeyPolicy` to the runtime role. Pass the key ARN (or alias) to `AwsKmsSigner.create({ client, keyId })`.
+
+### Google Cloud KMS (`GcpKmsSigner`)
+
+Create an Ed25519 signing key (`packages/stellar/src/signers/gcp-kms.ts` requires `EC_SIGN_ED25519` and pins the full `keyVersionName`):
+
+```sh
+gcloud kms keys create corridor-signing \
+  --location=<location> \
+  --keyring=<keyring> \
+  --purpose=asymmetric-signing \
+  --default-algorithm=ec-sign-ed25519
+```
+
+Define a custom sign-only IAM role (never grant `cryptoKeyVersions.create`, `cryptoKeyVersions.destroy`, or `setIamPolicy`):
+
+```yaml
+title: Corridor Stellar Signer (Sign Only)
+description: Minimal Ed25519 public-key read and signing permissions for corridor-in-a-box.
+stage: GA
+includedPermissions:
+  - cloudkms.cryptoKeyVersions.viewPublicKey
+  - cloudkms.cryptoKeyVersions.useToSign
+```
+
+Bind that role (or the predefined `roles/cloudkms.signerVerifier` if custom roles are not used) to the workload service account on the single key resource:
+
+```sh
+gcloud kms keys add-iam-policy-binding corridor-signing \
+  --location=<location> \
+  --keyring=<keyring> \
+  --member="serviceAccount:<sa>@<project-id>.iam.gserviceaccount.com" \
+  --role="projects/<project-id>/roles/corridorStellarSigner"
+```
+
+Pass the pinned version resource (`projects/<project-id>/locations/<location>/keyRings/<keyring>/cryptoKeys/corridor-signing/cryptoKeyVersions/1`) to `GcpKmsSigner.create({ client, keyVersionName })`.
+
+### HashiCorp Vault Transit (`VaultTransitSigner`)
+
+`packages/stellar/src/signers/vault-transit.ts` calls `GET /v1/<mount>/keys/<keyName>` (read public key and pin the version) and `POST /v1/<mount>/sign/<keyName>` (sign the 32-byte hash). When wiring the service via environment variables, set:
+
+- `CORRIDOR_SIGNER=vault`
+- `VAULT_ADDR` — Vault base URL (maps to `VaultTransitSignerOptions.address`)
+- `VAULT_TOKEN` — scoped Vault token carrying only the policy below (maps to `VaultTransitSignerOptions.token`)
+- `VAULT_TRANSIT_KEY` — Transit Ed25519 key name (maps to `VaultTransitSignerOptions.keyName`)
+- `VAULT_TRANSIT_MOUNT` — optional mount path, defaults to `transit` (maps to `VaultTransitSignerOptions.mount`)
+
+Create the key non-exportable and non-deletable (Vault's defaults: `exportable=false`, `allow_plaintext_backup=false`, `deletion_allowed=false`):
+
+```sh
+vault write -f transit/keys/corridor-signing type=ed25519 exportable=false allow_plaintext_backup=false
+```
+
+Assign this minimal HCL policy (replace `transit` if `VAULT_TRANSIT_MOUNT` is customized and `corridor-signing` with `VAULT_TRANSIT_KEY`):
+
+```hcl
+# Read public key metadata and version pinning
+path "transit/keys/corridor-signing" {
+  capabilities = ["read"]
+}
+
+# Sign 32-byte Stellar transaction hashes
+path "transit/sign/corridor-signing" {
+  capabilities = ["update"]
+}
+
+# Explicitly deny export, rotation, config changes, and deletion for the runtime token
+path "transit/export/+/corridor-signing*" {
+  capabilities = ["deny"]
+}
+
+path "transit/keys/corridor-signing/rotate" {
+  capabilities = ["deny"]
+}
+
+path "transit/keys/corridor-signing/config" {
+  capabilities = ["deny"]
+}
+```
+
+## Key-rotation verification steps
+
+Because `VaultTransitSigner` pins the key version read at startup, `GcpKmsSigner` pins `keyVersionName`, and `AwsKmsSigner` binds a single `keyId`, rotation is always explicit and verifiable before production traffic moves:
+
+1. **Provision the new Ed25519 key or version** using a separate admin identity (AWS: new KMS key; GCP: new `cryptoKeyVersion`; Vault: `vault write -f transit/keys/<name>/rotate`).
+2. **Derive and verify the new Stellar `G…` address** by constructing the signer against the new key/version and running `assertSignerProducesValidSignatures(signer)` in a staging check. Confirm the returned `signer.publicKey` is the expected new `G…` address and differs from the outgoing key.
+3. **Prepare on-chain authorization before cutover:** either add the new `G…` public key as a signer on the Stellar distribution account (if rotating a multisig signer) or fund the new distribution account and establish required asset trustlines.
+4. **Cut over configuration and restart:** update `keyId` (AWS), `keyVersionName` (GCP), or restart the service (Vault Transit) so startup self-verification (`assertSignerProducesValidSignatures`) passes against the new key.
+5. **Verify settlement and receipts:** execute a minimal canary payment (or check `corridor keys check <domain>` if rotating an anchor `SIGNING_KEY`), confirm the transaction hash on Horizon/explorer was signed by the new `G…` key, and confirm no startup or signature errors appear in logs.
+6. **Retire the old key:** remove the old signer weight from the Stellar account (or drain remaining working float from the old distribution account) and revoke the runtime role's `Sign` permission on the old KMS key/version. Keep the old key disabled (not deleted immediately) during any audit or receipt-verification window.
+
 A KMS/HSM that supports ed25519 (e.g. AWS KMS, GCP KMS, HashiCorp Vault Transit,
 a YubiHSM) implements `ExternalSigner` by delegating `sign` to the vault:
 
