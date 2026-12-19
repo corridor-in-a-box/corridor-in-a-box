@@ -11,7 +11,7 @@
 import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { parse as parseYaml } from "yaml";
+import { isMap, isScalar, isSeq, LineCounter, parse as parseYaml, parseDocument } from "yaml";
 import {
   ok,
   fail,
@@ -542,6 +542,7 @@ export const CorridorSchema = z
     limits: LimitsSchema.optional(),
     proof: ProofSchema.optional(),
   })
+  .strict()
   .superRefine((c, ctx) => {
     // `compliance.method` needs dest context ComplianceSchema cannot see. Refuse
     // the combinations that could never run rather than let them fail later.
@@ -598,8 +599,200 @@ export type Proof = z.infer<typeof ProofSchema>;
 export type ParseCorridorOutcome =
   (Ok<Corridor> & { readonly warnings: string[] }) | Err<CorridorError>;
 
-/** Parse + validate a corridor manifest from an object already in memory. */
-export function parseCorridor(raw: unknown): ParseCorridorOutcome {
+/** Valid top-level keys accepted by `CorridorSchema`. */
+export const TOP_LEVEL_MANIFEST_KEYS = [
+  "id",
+  "status_note",
+  "source",
+  "dest",
+  "fx",
+  "compliance",
+  "settlement",
+  "recovery",
+  "limits",
+  "proof",
+] as const;
+
+/** Common misplaced or misspelled top-level manifest keys mapped to the intended field path. */
+const COMMON_TOP_LEVEL_TYPOS: Readonly<Record<string, string>> = {
+  quote_url: "dest.endpoints.quote_server",
+  quote_server: "dest.endpoints.quote_server",
+  quote_endpoint: "dest.endpoints.quote_server",
+  recieve: "dest",
+  receive: "dest",
+  receiver: "dest",
+  destination: "dest",
+  sender: "source",
+  endpoints: "dest.endpoints",
+  network: "settlement.network",
+  bridge_asset: "settlement.bridge_asset",
+  asset_issuer: "settlement.asset_issuer",
+  receive_asset: "settlement.receive_asset",
+  kyc: "compliance",
+  kyc_server: "dest.endpoints.kyc_server",
+  retries: "recovery.max_retries",
+  timeout: "recovery.timeout_seconds",
+  rollback: "recovery.rollback",
+};
+
+/** Structured validation issue produced when formatting manifest schema errors. */
+export interface ManifestValidationIssue {
+  /** Dotted field path (e.g. `"fx.path"`, `"dest.endpoints.quote_server"`, or `"<root>"`). */
+  readonly path: string;
+  /** Human-readable description of the validation problem. */
+  readonly message: string;
+  /** 1-based YAML line number when parsed from YAML text and locatable. */
+  readonly line?: number;
+  /** Suggested valid key or dotted path when an unknown top-level key resembles a known field. */
+  readonly suggestion?: string;
+}
+
+function levenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const curr = [i];
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost);
+    }
+    prev = curr;
+  }
+  return prev[n]!;
+}
+
+/** Suggest the closest valid top-level key or dotted field path for an unknown top-level key. */
+export function suggestTopLevelKey(unknownKey: string): string | undefined {
+  const normalized = unknownKey.trim().toLowerCase().replace(/-/g, "_");
+  if (!normalized) return undefined;
+  const direct = COMMON_TOP_LEVEL_TYPOS[normalized];
+  if (direct) return direct;
+
+  let bestKey: string | undefined;
+  let bestDist = Infinity;
+  for (const candidate of TOP_LEVEL_MANIFEST_KEYS) {
+    const dist = levenshtein(normalized, candidate);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestKey = candidate;
+    }
+  }
+  const maxDist = normalized.length <= 3 ? 1 : Math.min(3, Math.ceil(normalized.length / 3));
+  return bestKey && bestDist <= maxDist ? bestKey : undefined;
+}
+
+function buildYamlLineMap(text: string): Map<string, number> {
+  const map = new Map<string, number>();
+  try {
+    const lineCounter = new LineCounter();
+    const doc = parseDocument(text, { lineCounter });
+    const walk = (node: unknown, prefix: string[]): void => {
+      if (isMap(node)) {
+        for (const pair of node.items) {
+          if (!isScalar(pair.key) || pair.key.value == null) continue;
+          const key = String(pair.key.value);
+          const nextPath = [...prefix, key];
+          if (pair.key.range) {
+            const pos = lineCounter.linePos(pair.key.range[0]);
+            if (pos.line > 0) map.set(nextPath.join("."), pos.line);
+          }
+          walk(pair.value, nextPath);
+        }
+      } else if (isSeq(node)) {
+        node.items.forEach((item, index) => {
+          const nextPath = [...prefix, String(index)];
+          if (
+            item &&
+            typeof item === "object" &&
+            "range" in item &&
+            Array.isArray(item.range)
+          ) {
+            const pos = lineCounter.linePos(item.range[0] as number);
+            if (pos.line > 0) map.set(nextPath.join("."), pos.line);
+          }
+          walk(item, nextPath);
+        });
+      }
+    };
+    walk(doc.contents, []);
+  } catch {
+    // Best-effort line lookup only; never mask validation failures.
+  }
+  return map;
+}
+
+function formatYamlParseCause(prefix: string, cause: unknown): string {
+  if (cause && typeof cause === "object") {
+    const pos = (cause as { linePos?: Array<{ line?: number; col?: number }> }).linePos?.[0];
+    const rawMessage =
+      cause instanceof Error ? cause.message.split(/\r?\n/)[0]?.trim() : undefined;
+    if (pos && typeof pos.line === "number") {
+      const loc =
+        typeof pos.col === "number" ? `line ${pos.line}, col ${pos.col}` : `line ${pos.line}`;
+      return rawMessage ? `${prefix} (${loc}): ${rawMessage}` : `${prefix} (${loc})`;
+    }
+  }
+  return prefix;
+}
+
+/** Extract structured manifest validation issues from a ZodError, with optional YAML line hints. */
+export function extractManifestIssues(
+  error: z.ZodError,
+  lineMap?: ReadonlyMap<string, number>,
+): ManifestValidationIssue[] {
+  const issues: ManifestValidationIssue[] = [];
+  for (const issue of error.issues) {
+    if (issue.code === "unrecognized_keys" && issue.path.length === 0) {
+      const keys = (issue as { keys?: unknown }).keys;
+      if (Array.isArray(keys) && keys.length > 0) {
+        for (const rawKey of keys) {
+          const key = String(rawKey);
+          const suggestion = suggestTopLevelKey(key);
+          const line = lineMap?.get(key);
+          const message = suggestion
+            ? `unknown top-level key "${key}" — did you mean "${suggestion}"?`
+            : `unknown top-level key "${key}" (allowed: ${TOP_LEVEL_MANIFEST_KEYS.join(", ")})`;
+          issues.push({
+            path: key,
+            message,
+            ...(line !== undefined ? { line } : {}),
+            ...(suggestion !== undefined ? { suggestion } : {}),
+          });
+        }
+        continue;
+      }
+    }
+    const path = issue.path.map(String).join(".") || "<root>";
+    const line = lineMap?.get(path);
+    issues.push({
+      path,
+      message: issue.message,
+      ...(line !== undefined ? { line } : {}),
+    });
+  }
+  return issues;
+}
+
+/** Format a ZodError into a human-readable string with dotted field paths, line hints, and typo suggestions. */
+export function formatManifestError(
+  error: z.ZodError,
+  lineMap?: ReadonlyMap<string, number>,
+): string {
+  return extractManifestIssues(error, lineMap)
+    .map((issue) => {
+      const location = issue.line !== undefined ? ` (line ${issue.line})` : "";
+      return `${issue.path}${location}: ${issue.message}`;
+    })
+    .join("; ");
+}
+
+function parseCorridorInternal(
+  raw: unknown,
+  lineMap?: ReadonlyMap<string, number>,
+): ParseCorridorOutcome {
   const warnings: string[] = [];
   const dest =
     raw && typeof raw === "object" ? (raw as Record<string, unknown>).dest : undefined;
@@ -627,20 +820,41 @@ export function parseCorridor(raw: unknown): ParseCorridorOutcome {
   }
   const parsed = CorridorSchema.safeParse(raw);
   if (!parsed.success) {
-    return fail("MANIFEST_INVALID", formatZodError(parsed.error), { cause: parsed.error });
+    return fail("MANIFEST_INVALID", formatManifestError(parsed.error, lineMap), {
+      cause: parsed.error,
+    });
   }
   return { ...ok(parsed.data), warnings };
 }
 
+/** Parse + validate a corridor manifest from an object already in memory. */
+export function parseCorridor(raw: unknown): ParseCorridorOutcome {
+  return parseCorridorInternal(raw);
+}
+
 /** Read + validate a *.corridor.yaml file from disk. */
 export function loadCorridor(path: string): ParseCorridorOutcome {
-  let raw: unknown;
+  let text: string;
   try {
-    raw = parseYaml(readFileSync(path, "utf8"));
+    text = readFileSync(path, "utf8");
   } catch (cause) {
     return fail("MANIFEST_INVALID", `cannot read or parse ${path}`, { cause });
   }
-  return parseCorridor(raw);
+  let raw: unknown;
+  try {
+    raw = parseYaml(text);
+  } catch (cause) {
+    return fail(
+      "MANIFEST_INVALID",
+      formatYamlParseCause(`cannot read or parse ${path}`, cause),
+      {
+        cause,
+      },
+    );
+  }
+  const direct = parseCorridorInternal(raw);
+  if (direct.ok) return direct;
+  return parseCorridorInternal(raw, buildYamlLineMap(text));
 }
 
 /** Parse + validate a corridor manifest from raw YAML text. */
@@ -649,16 +863,20 @@ export function parseCorridorYaml(text: string): ParseCorridorOutcome {
   try {
     raw = parseYaml(text);
   } catch (cause) {
-    return fail("MANIFEST_INVALID", "cannot parse corridor YAML", { cause });
+    return fail(
+      "MANIFEST_INVALID",
+      formatYamlParseCause("cannot parse corridor YAML", cause),
+      {
+        cause,
+      },
+    );
   }
-  return parseCorridor(raw);
+  const direct = parseCorridorInternal(raw);
+  if (direct.ok) return direct;
+  return parseCorridorInternal(raw, buildYamlLineMap(text));
 }
 
 export { parseYaml };
-
-function formatZodError(e: z.ZodError): string {
-  return e.issues.map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`).join("; ");
-}
 
 /**
  * Deterministic JSON stringify: object keys are sorted lexicographically,
