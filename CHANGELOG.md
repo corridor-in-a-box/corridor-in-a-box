@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — ISO-3166 country alias normalization coverage (#1013)
+
+- Added `UK` / `Great Britain` and localized LATAM/Europe/APAC country aliases (`México`, `Brasil`, `Perú`, `Panamá`, `República Dominicana`, `Czech Republic`, `Republic of Korea`, `Türkiye`) to `packages/probe/src/country.ts`, plus comprehensive unit tests in `tests/probe-country.test.ts`.
+
 ### Added — scoped API keys (#1026)
 
 - An entry in `CORRIDOR_API_KEYS` can end in `:read`, `:pay` or `:admin` (`scope` on an `ApiKey`). A `read` key can only use the GET routes, `pay` adds `POST /payments` and `POST /routes`, and any other write needs `admin`. A request over the key's scope answers 403 with the `requiredScope`. Keys without a scope stay `admin`.
