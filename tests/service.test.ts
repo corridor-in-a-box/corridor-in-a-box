@@ -1632,10 +1632,28 @@ describe("service: named API keys and rotation (#266)", () => {
     );
   });
 
+  it("parses a scope with or without an expiry", () => {
+    expect(parseApiKeys("acme:a:s1:read,acme:b:s2:1900000000:pay,acme:c:admin")).toEqual(
+      new Map([
+        ["a", { secret: "s1", tenant: "acme", scope: "read" }],
+        ["b", { secret: "s2", tenant: "acme", notAfter: 1_900_000_000_000, scope: "pay" }],
+        // Three parts: the last is the secret, even when it spells a scope.
+        ["c", { secret: "admin", tenant: "acme" }],
+      ]),
+    );
+  });
+
+  it("refuses to start with a scope it does not know", () => {
+    const scope = "write" as ApiKey["scope"];
+    expect(() => svc({ apiKeys: new Map([["k", { ...acmeOld, scope }]]) })).toThrow(/scope/);
+  });
+
   it.each([
     ["a mix of forms", "bare,acme:id1:hunter2"],
     ["too few parts", "acme:hunter2"],
     ["a bad expiry", "acme:id1:hunter2:tomorrow"],
+    ["a misspelt scope", "acme:id1:hunter2:1900000000:raed"],
+    ["a scope before the expiry", "acme:id1:hunter2:read:1900000000"],
     ["a repeated key id", "acme:id1:hunter2,rival:id1:other"],
     ["a shared secret", "acme:id1:hunter2,rival:id2:hunter2"],
   ])("rejects %s without echoing a secret", (_name, raw) => {

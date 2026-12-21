@@ -325,4 +325,6 @@ export type {
   RoutePlan,
   RoutePlanningContext,
   RoutePlanningOptions,
+  SplitLegPlan,
+  SplitRoutePlan,
 } from "./plan-routes";
