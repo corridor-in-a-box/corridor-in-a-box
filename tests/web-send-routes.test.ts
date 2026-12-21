@@ -112,3 +112,39 @@ describe("amounts are formatted from strings, never floats", () => {
     ).toBe("5 USDC");
   });
 });
+
+describe("route fee & arrival comparison badges (#1048)", () => {
+  it("identifies the best-rate and lowest-fee routes across multiple options", async () => {
+    const { bestRateRouteKey, lowestFeeRouteKey, routeKey } = await import("../web/lib/send");
+    const routeA = {
+      corridorId: "lane-a",
+      receivingDomain: "a.example",
+      protocol: "sep31" as const,
+      price: {
+        label: "locked" as const,
+        rate: "1500",
+        quoteId: "q-a",
+        expiresAt: Date.now() + 60_000,
+      },
+      recipientGets: { asset: "iso4217:NGN", amount: "150000" },
+      fees: { asset: "USDC", amount: "1.50" },
+      reliability: 0.99,
+      reasons: [],
+    };
+    const routeB = {
+      corridorId: "lane-b",
+      receivingDomain: "b.example",
+      protocol: "sep31" as const,
+      price: { label: "indicative" as const, rate: "1480" },
+      recipientGets: { asset: "iso4217:NGN", amount: "148000" },
+      fees: { asset: "USDC", amount: "0.50" },
+      reliability: 0.95,
+      reasons: [],
+    };
+
+    expect(bestRateRouteKey([routeA, routeB])).toBe(routeKey(routeA));
+    expect(lowestFeeRouteKey([routeA, routeB])).toBe(routeKey(routeB));
+    expect(lowestFeeRouteKey([routeA])).toBeUndefined();
+    expect(bestRateRouteKey([])).toBeUndefined();
+  });
+});
