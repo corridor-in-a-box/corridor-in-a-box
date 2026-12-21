@@ -8,6 +8,9 @@ runnable.
 
 | id | route | dest | dest asset | network | liveness | verified | note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ar-latamex` | USD → USDC → ARS | Latamex (Argentina) | iso4217:ARS | public | unverified | — | REAL endpoints — Latamex (pubnet-sep.latamex.com, Argentina), probed 2026-12-17: toml_fetch passes, sep10_auth failed (fetch failed) and sep6_info returned HTTP 403. UNVERIFIED; no payment attempted. |
+| `br-ntokens` | USD → USDC → BRL | nTokens (Brazil) | iso4217:BRL | public | unverified | — | REAL endpoints — nTokens (ntokens.com, Brazil), probed 2026-12-17: toml_fetch and sep6_info pass, sep10_auth and sep31_info failed (fetch failed). UNVERIFIED; no payment attempted. |
+| `cl-kbtrading` | USD → CLPX → CLP | KB Trading (Chile) | iso4217:CLP | public | verified | 2026-12-17 | REAL — KB Trading (kbtrading.org, CLPX Chilean Peso), probed 2026-12-17: SEP-10/12/31 all answer (receives CLPX). No payment attempted. |
 | `mock` | USD → USDC → USD | Local Mock Anchor | iso4217:USD | testnet | unverified | — | LOCAL MOCK — examples/mock-anchor on localhost:8089. Fictional; scriptable failures. Not a real anchor. |
 | `mx-example` | USD → USDC → MXN | Mexico Off-Ramp (example — not a real anchor) | iso4217:MXN | public | unverified | — | TEMPLATE — endpoints are fictional placeholders. No anchor relationship exists. Not runnable. |
 | `ng-cn` | NGN → USDC → CNY | China RMB Off-Ramp (does not exist yet) | iso4217:CNY | public | not runnable | — | PENDING — no compliant RMB SEP-31 off-ramp exists yet (checked 2026-10-18: no directory anchor offers CNY/CNH/HKD payout or SEP-31 for CN/HK). dest endpoints unfilled. |

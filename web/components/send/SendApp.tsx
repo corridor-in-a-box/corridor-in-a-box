@@ -264,6 +264,9 @@ export function SendApp({
       {options.length > 0 && request && (
         <RouteOptionsList
           options={options}
+          unavailableLanes={(plan.status === "ready" ? (plan.planned.dropped ?? []) : []).map(
+            (d) => ({ corridorId: d.route, reason: d.reason }),
+          )}
           selectedKey={selectedKey}
           onSelect={selectRoute}
           nowMs={nowMs}
