@@ -251,3 +251,75 @@ export function manifestFromAttestation(
     recovery: { max_retries: 3, timeout_seconds: 900, rollback: "refund_sender" },
   });
 }
+
+export interface ScaffoldCorridorManifestOptions {
+  readonly id: string;
+  readonly protocol: "sep31" | "sep6";
+  readonly domain: string;
+  readonly destName?: string;
+  readonly sourceAsset?: string;
+  readonly destAsset?: string;
+  readonly transferServer?: string;
+  readonly network?: "testnet" | "public";
+  readonly assetIssuer?: string;
+  readonly sourceJurisdiction?: string;
+  readonly destJurisdiction?: string;
+}
+
+/**
+ * Generate clean commented corridor manifest YAML for either `sep31` or `sep6`
+ * that round-trips cleanly through `parseCorridor` (#1019).
+ */
+export function scaffoldCorridorManifest(opts: ScaffoldCorridorManifestOptions): string {
+  const sourceAsset = opts.sourceAsset ?? "USDC";
+  const destAsset = opts.destAsset ?? "iso4217:USD";
+  const destName = opts.destName ?? opts.domain;
+  const network = opts.network ?? "testnet";
+  const assetIssuer =
+    opts.assetIssuer ??
+    (network === "testnet"
+      ? "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
+      : "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN");
+  const sourceJurisdiction = opts.sourceJurisdiction ?? "US";
+  const destJurisdiction = opts.destJurisdiction ?? "US";
+  const transferUrl =
+    opts.transferServer ??
+    `https://${opts.domain}/${opts.protocol === "sep6" ? "sep6" : "sep31"}`;
+
+  const endpointLine =
+    opts.protocol === "sep6"
+      ? `    transfer_server: ${transferUrl}`
+      : `    transfer_server_sep31: ${transferUrl}`;
+
+  return [
+    `# Corridor manifest scaffold (${opts.protocol.toUpperCase()})`,
+    `id: ${opts.id}`,
+    "source:",
+    "  name: Source",
+    `  asset: ${sourceAsset}`,
+    "  endpoints:",
+    "    home_domain: source.example",
+    "dest:",
+    `  name: ${destName}`,
+    `  asset: ${destAsset}`,
+    `  protocol: ${opts.protocol}`,
+    "  endpoints:",
+    `    home_domain: ${opts.domain}`,
+    endpointLine,
+    "fx:",
+    "  path:",
+    `    - ${sourceAsset}`,
+    `    - ${destAsset.replace(/^iso4217:/, "")}`,
+    "  who_holds_risk: receiving_anchor",
+    "compliance:",
+    `  source_jurisdiction: ${sourceJurisdiction}`,
+    `  dest_jurisdiction: ${destJurisdiction}`,
+    "settlement:",
+    `  bridge_asset: ${sourceAsset}`,
+    `  network: ${network}`,
+    `  asset_issuer: ${assetIssuer}`,
+    "recovery:",
+    "  max_retries: 3",
+    "",
+  ].join("\n");
+}

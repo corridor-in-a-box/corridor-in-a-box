@@ -15,6 +15,7 @@
 // `fetchImpl` is injectable so the whole thing is testable without a network.
 
 import { Keypair, TransactionBuilder, type Transaction } from "@stellar/stellar-sdk";
+import { redactSecrets } from "@corridor/types";
 import { declaredCountry } from "./country";
 import { receiveLimitsFrom, type ReceiveAssetLimits } from "./receive";
 import { tomlHash as tomlHashText } from "./toml-hash";
@@ -104,6 +105,10 @@ export interface ProbeResult {
    * bound was stated for that asset, not a bound of zero or of infinity.
    */
   readonly receiveLimits?: readonly ReceiveAssetLimits[];
+  /** Number of assets advertised on SEP-38 `GET /info`, when reachable (#1018). */
+  readonly sep38AssetsCount?: number;
+  /** `Access-Control-Allow-Origin` header returned by SEP-38 `GET /info`, if present (#1018). */
+  readonly corsAllowOrigin?: string;
   /**
    * DECLARED, not verified: the ISO-3166-1 alpha-2 country the anchor gives in
    * its own `stellar.toml` under `[DOCUMENTATION] ORG_PHYSICAL_ADDRESS`.
@@ -598,7 +603,7 @@ export async function probeAnchor(
     if (passed) probesPassed |= probeBit(probe);
     outcomes.push({ probe, passed, detail });
   };
-  const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  const why = (e: unknown) => redactSecrets(e instanceof Error ? e.message : String(e));
 
   // --- SEP-1 -------------------------------------------------------------
   let toml: string;
@@ -680,14 +685,26 @@ export async function probeAnchor(
 
   // --- SEP-38: a FIRM quote that has not already expired -----------------
   const sep38 = endpoint.get(38);
+  let sep38AssetsCount: number | undefined;
+  let corsAllowOrigin: string | undefined;
   if (sep38) {
     try {
       const infoRes = await get(`${sep38}/info`);
+      corsAllowOrigin = infoRes.headers?.get?.("access-control-allow-origin") ?? undefined;
       if (!infoRes.ok) throw new Error(`info HTTP ${infoRes.status}`);
-      const info = (await infoRes.json()) as { assets?: { asset: string }[] };
-      const sell = info.assets?.find((a) => a.asset.startsWith("stellar:"));
-      const buy = info.assets?.find((a) => a.asset.startsWith("iso4217:"));
-      if (!sell || !buy) throw new Error("no stellar→fiat pair advertised");
+      const info = (await infoRes.json()) as { assets?: { asset?: string }[] };
+      sep38AssetsCount = Array.isArray(info.assets)
+        ? info.assets.filter((a) => typeof a?.asset === "string" && a.asset.length > 0).length
+        : 0;
+      const sell = info.assets?.find(
+        (a) => typeof a?.asset === "string" && a.asset.startsWith("stellar:"),
+      );
+      const buy = info.assets?.find(
+        (a) => typeof a?.asset === "string" && a.asset.startsWith("iso4217:"),
+      );
+      if (!sell || !buy || !sell.asset || !buy.asset) {
+        throw new Error("no stellar→fiat pair advertised");
+      }
 
       const context = endpoint.has(6) && !endpoint.has(31) ? "sep6" : "sep31";
       const res = await get(`${sep38}/quote`, {
@@ -808,6 +825,8 @@ export async function probeAnchor(
     toml,
     ...(sep31ReceiveAssets ? { sep31ReceiveAssets, receiveAssets: sep31ReceiveAssets } : {}),
     ...(receiveLimits ? { receiveLimits } : {}),
+    ...(sep38AssetsCount !== undefined ? { sep38AssetsCount } : {}),
+    ...(corsAllowOrigin ? { corsAllowOrigin } : {}),
     ...(country ? { country } : {}),
   };
 }
@@ -823,6 +842,10 @@ export interface FormattedProbeResultJson {
   readonly sep31ReceiveAssets?: readonly string[];
   readonly receiveAssets?: readonly string[];
   readonly receiveLimits?: readonly ReceiveAssetLimits[];
+  /** Number of assets advertised on SEP-38 `GET /info`, when reachable (#1018). */
+  readonly sep38AssetsCount?: number;
+  /** `Access-Control-Allow-Origin` header returned by SEP-38 `GET /info`, if present (#1018). */
+  readonly corsAllowOrigin?: string;
   readonly raw: {
     readonly seps: number;
     readonly probesRun: number;
@@ -885,7 +908,8 @@ export async function probeSep38Coverage(
   quoteServerUrl: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<Sep38CoverageResult> {
-  const base = quoteServerUrl.replace(/\/+$/, "");
+  let base = quoteServerUrl;
+  while (base.endsWith("/")) base = base.slice(0, -1);
   try {
     const res = await fetchImpl(`${base}/info`, { method: "GET" });
     const corsAllowOrigin = res.headers?.get?.("access-control-allow-origin") ?? undefined;

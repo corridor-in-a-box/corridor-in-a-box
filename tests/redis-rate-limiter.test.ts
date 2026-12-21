@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { RedisTokenBucket, TOKEN_BUCKET_LUA, type RedisLike } from "@corridor/service";
+import {
+  createService,
+  RedisSlidingWindowLimiter,
+  RedisTokenBucket,
+  SLIDING_WINDOW_LUA,
+  TOKEN_BUCKET_LUA,
+  type RedisLike,
+} from "@corridor/service";
+import { createMockSubmitter, InMemoryIdempotencyStore } from "@corridor/engine";
+import { StaticRouteResolver } from "@corridor/router";
+import { createMockAdapter } from "@corridor/adapter-kit";
 
 /**
  * Executes TOKEN_BUCKET_LUA's logic in JS against an in-memory hash, with a
@@ -139,5 +149,117 @@ describe("RedisTokenBucket", () => {
       expect(await bucket.take("a")).toBe(true);
       expect(logged[0]).toContain("failing open");
     });
+  });
+});
+
+describe("RedisSlidingWindowLimiter (#1029)", () => {
+  it("executes atomic sliding-window Lua and returns RateLimit-* headers", async () => {
+    const { RedisSlidingWindowLimiter, SLIDING_WINDOW_LUA } =
+      await import("../packages/service/src/redis-rate-limiter");
+    let count = 0;
+    const seenScripts: string[] = [];
+    const redis = {
+      async eval(script: string, _keys: string[], args: (string | number)[]) {
+        seenScripts.push(script);
+        const limit = Number(args[0]);
+        const windowMs = Number(args[1]);
+        const allowed = count < limit ? 1 : 0;
+        if (allowed) count += 1;
+        return [allowed, Math.max(0, limit - count), Math.ceil(windowMs / 1000)];
+      },
+    };
+
+    const limiter = new RedisSlidingWindowLimiter(redis, { limit: 2, windowMs: 60_000 });
+    const d1 = await limiter.check("tenant-a");
+    const d2 = await limiter.check("tenant-a");
+    const d3 = await limiter.check("tenant-a");
+
+    expect(seenScripts[0]).toBe(SLIDING_WINDOW_LUA);
+    expect(d1.allowed).toBe(true);
+    expect(d1.headers).toEqual({
+      "RateLimit-Limit": "2",
+      "RateLimit-Remaining": "1",
+      "RateLimit-Reset": "60",
+    });
+    expect(d2.allowed).toBe(true);
+    expect(d2.headers["RateLimit-Remaining"]).toBe("0");
+    expect(d3.allowed).toBe(false);
+    expect(d3.headers["RateLimit-Remaining"]).toBe("0");
+  });
+
+  it("supports fail-closed (default) and fail-open behavior when Redis is unreachable", async () => {
+    const { RedisSlidingWindowLimiter } =
+      await import("../packages/service/src/redis-rate-limiter");
+    const downRedis = {
+      async eval() {
+        throw new Error("ECONNREFUSED");
+      },
+    };
+    const logs: string[] = [];
+
+    const failClosed = new RedisSlidingWindowLimiter(
+      downRedis,
+      { limit: 10, windowMs: 30_000 },
+      { onError: "closed", log: (m) => logs.push(m) },
+    );
+    expect(await failClosed.take("k")).toBe(false);
+
+    const failOpen = new RedisSlidingWindowLimiter(
+      downRedis,
+      { limit: 10, windowMs: 30_000 },
+      { onError: "open", log: (m) => logs.push(m) },
+    );
+    expect(await failOpen.take("k")).toBe(true);
+    expect(logs).toHaveLength(2);
+  });
+
+  it("emits RateLimit-* headers on allowed and 429 HTTP responses when injected into createService", async () => {
+    let count = 0;
+    const redis: RedisLike = {
+      async eval(_script, _keys, args) {
+        const limit = Number(args[0]);
+        const windowMs = Number(args[1]);
+        const allowed = count < limit ? 1 : 0;
+        if (allowed) count += 1;
+        return [allowed, Math.max(0, limit - count), Math.ceil(windowMs / 1000)];
+      },
+    };
+    const limiter = new RedisSlidingWindowLimiter(redis, { limit: 1, windowMs: 60_000 });
+    const service = createService({
+      corridors: new Map(),
+      deps: {
+        resolver: new StaticRouteResolver(() => createMockAdapter(), {
+          trustManifestWithoutAttestation: true,
+        }),
+        submitter: createMockSubmitter(),
+        strategies: [],
+        idempotency: new InMemoryIdempotencyStore(),
+      },
+      rateLimiter: limiter,
+    });
+    expect(SLIDING_WINDOW_LUA.length).toBeGreaterThan(0);
+
+    const server = service.server();
+    server.listen(0);
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    try {
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const r1 = await fetch(`http://127.0.0.1:${port}/payments/nonexistent`);
+      expect(r1.status).toBe(404);
+      expect(r1.headers.get("ratelimit-limit")).toBe("1");
+      expect(r1.headers.get("ratelimit-remaining")).toBe("0");
+      expect(r1.headers.get("ratelimit-reset")).toBe("60");
+
+      const r2 = await fetch(`http://127.0.0.1:${port}/payments/nonexistent`);
+      expect(r2.status).toBe(429);
+      expect(r2.headers.get("ratelimit-limit")).toBe("1");
+      expect(r2.headers.get("ratelimit-remaining")).toBe("0");
+      expect(r2.headers.get("ratelimit-reset")).toBe("60");
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
   });
 });

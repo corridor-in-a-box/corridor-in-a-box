@@ -9,7 +9,7 @@
 // `pnpm attest` already skips are missing (the writes that can land still do).
 
 import { appendFileSync } from "node:fs";
-import { preflightRegistry } from "@corridor/registry";
+import { formatPreflightHealthChecks, preflightRegistry } from "@corridor/registry";
 
 function setOutput(name: string, value: string): void {
   const file = process.env.GITHUB_OUTPUT;
@@ -17,18 +17,26 @@ function setOutput(name: string, value: string): void {
 }
 
 async function main(): Promise<void> {
+  const asJson = process.argv.includes("--json");
   const network = process.env.STELLAR_NETWORK ?? "testnet";
   const r = await preflightRegistry({ network });
   setOutput("blocking", String(r.blocking));
+  if (asJson) {
+    console.log(JSON.stringify(r, null, 2));
+    if (!r.ok) process.exit(1);
+    return;
+  }
   if (!r.ok) {
     const annotation = process.env.GITHUB_ACTIONS === "true" ? "::error::" : "✗ ";
     console.error(`${annotation}${r.error}`);
+    if (r.checks?.length) console.error(formatPreflightHealthChecks(r.checks, false));
     process.exit(1);
   }
   console.log(
     `✓ registry ${r.registryId} on ${r.network} is current ` +
       `(wasm ${r.registryWasmHash ?? "?"}${r.attesterId ? `, attester wasm ${r.attesterWasmHash ?? "?"}` : ""})`,
   );
+  if (r.checks?.length) console.log(formatPreflightHealthChecks(r.checks, false));
 }
 
 main().catch((err: unknown) => {

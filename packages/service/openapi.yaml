@@ -174,7 +174,16 @@ paths:
         "413": { $ref: "#/components/responses/TooLarge" }
         "422": { $ref: "#/components/responses/EngineError" }
         "429": { $ref: "#/components/responses/RateLimited" }
-        "403": { $ref: "#/components/responses/EngineError" }
+        "403":
+          description: The key's scope does not allow payments, or the anchor refused the customer.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/Forbidden" }
+                  - { $ref: "#/components/schemas/EngineError" }
         "500": { $ref: "#/components/responses/EngineError" }
         "501": { $ref: "#/components/responses/EngineError" }
         "502": { $ref: "#/components/responses/EngineError" }
@@ -233,9 +242,75 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/InvalidBody" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "413": { $ref: "#/components/responses/TooLarge" }
         "422":
           description: "`sourceAmount.amount` is not a positive decimal."
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AmountInvalid" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "501":
+          description: Route planning is not configured on this service.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RoutePlanningUnconfigured" }
+        "503":
+          description: Draining.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Draining" }
+  /routes/compare:
+    post:
+      tags: [payments]
+      operationId: compareRoutes
+      summary: Compare every route for a payment, side by side
+      description: |
+        The same planner as `POST /routes`, for wallets and treasury apps. The body names the
+        payment in currency and country terms; the answer lays out every corridor whose
+        destination matches: `options`, ranked best first, each with its price label, what the
+        recipient gets, the anchor's stated fee and an arrival estimate; and `rejected`, the
+        rest, each with the reason it was ruled out (no fresh attestation, outside the lane's
+        amount limits, breaker open, no price in time, a label the policy excludes, …).
+
+        `fees` is null when the anchor's price did not state a fee: no fee is ever invented.
+        `estimatedArrival` is the median start-to-payout time of this business's own
+        successful runs on that anchor over the last 30 days, and is null until at least five
+        timed runs exist (or when the service has no run history configured).
+
+        Read-only at the anchors, exactly like `POST /routes`. Same scope (`pay`) and rate
+        limit. Answers 501 when route planning is not configured.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CompareRoutesRequest" }
+      responses:
+        "200":
+          description: Ranked options and rejected routes.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RouteComparison" }
+        "400":
+          description: The body is not a valid comparison request. `field` names the offending input.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvalidBody" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "422":
+          description: "`amount` is not a positive decimal."
           headers:
             x-request-id: { $ref: "#/components/headers/RequestId" }
           content:
@@ -334,12 +409,64 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+webhooks:
+  paymentStatus:
+    post:
+      operationId: paymentStatusWebhook
+      summary: A payment settled, completed, was held or failed
+      description: |
+        Sent to the URL configured as `webhook` in `createService` (`CORRIDOR_WEBHOOK_URL` in
+        `pnpm serve`) when a payment started through this service reaches `settled`,
+        `completed`, `held` or `failed`. The target must be a public `https://` URL.
+
+        Verify every delivery before trusting it: recompute
+        `HMAC-SHA256(secret, "<X-Corridor-Timestamp>.<raw body>")`, compare it with the
+        `v1=` value of `X-Corridor-Signature` in constant time, and reject a timestamp more
+        than five minutes old. `verifyWebhookSignature` from `@corridor/service` does this.
+
+        Delivery is at least once: a timeout, a network error, `408`, `425`, `429` or a `5xx`
+        is retried with exponential backoff (1 s, doubling, at most 60 s, six attempts by
+        default; `Retry-After` in seconds is honoured within that cap). Any other answer
+        ends delivery, and redirects are never followed. A retry carries the same `eventId`,
+        so dedupe on it. Pending events are held in memory and lost on restart, so treat
+        `GET /payments/{key}` as the source of truth.
+      parameters:
+        - name: x-corridor-signature
+          in: header
+          required: true
+          description: "`v1=` and the hex HMAC-SHA256 of `<timestamp>.<raw body>`."
+          schema: { type: string, pattern: "^v1=[0-9a-f]{64}$" }
+        - name: x-corridor-timestamp
+          in: header
+          required: true
+          description: Unix seconds when this attempt was signed.
+          schema: { type: string, pattern: "^[0-9]+$" }
+        - name: x-corridor-event-id
+          in: header
+          required: true
+          description: "The same value as `eventId` in the body."
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PaymentStatusWebhook" }
+      responses:
+        "2XX":
+          description: Received. Answer quickly and do the work afterwards.
+        "4XX":
+          description: "Refused. Not retried, except `408`, `425` and `429`."
+        "5XX":
+          description: Retried with backoff.
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
-      description: An API key. Required when the service is started with API keys.
+      description: |
+        An API key. Required when the service is started with API keys. A key may carry a scope:
+        `read` (the GET routes), `pay` (also `POST /payments` and `POST /routes`) or `admin`
+        (everything). A key without one is `admin`. Too weak a scope answers 403.
   headers:
     RequestId:
       description: Correlates the response with the log lines the request produced.
@@ -357,6 +484,13 @@ components:
             additionalProperties: false
             properties:
               error: { const: unauthorized }
+    Forbidden:
+      description: The API key is valid but its scope does not allow this.
+      headers:
+        x-request-id: { $ref: "#/components/headers/RequestId" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Forbidden" }
     RateLimited:
       description: The client's token bucket is empty.
       headers:
@@ -386,6 +520,13 @@ components:
               - { $ref: "#/components/schemas/AmountInvalid" }
               - { $ref: "#/components/schemas/RouteOptionInvalid" }
   schemas:
+    Forbidden:
+      type: object
+      required: [error, requiredScope]
+      additionalProperties: false
+      properties:
+        error: { const: forbidden }
+        requiredScope: { type: string, enum: [read, pay, admin] }
     Money:
       type: object
       required: [asset, amount]
@@ -604,7 +745,9 @@ components:
       additionalProperties: false
       properties:
         error: { const: AMOUNT_INVALID }
-        field: { enum: [sourceAmount.amount, sourceAmount.asset] }
+        field:
+          description: "`amount` on `POST /routes/compare`; `sourceAmount.*` elsewhere."
+          enum: [sourceAmount.amount, sourceAmount.asset, amount]
         message: { type: string }
     RouteOptionInvalid:
       type: object
@@ -722,6 +865,129 @@ components:
         dropped:
           type: array
           items: { $ref: "#/components/schemas/DroppedRoute" }
+    CompareRoutesRequest:
+      type: object
+      required: [sourceAsset, amount, destinationCountry, destinationCurrency]
+      additionalProperties: false
+      properties:
+        sourceAsset:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: What the sender pays in, as manifests name it.
+          examples: [USDC]
+        amount:
+          type: string
+          description: A positive decimal string. Never a JSON number.
+          examples: ["100.00"]
+        destinationCountry:
+          type: string
+          pattern: "^[A-Za-z]{2}$"
+          description: ISO 3166-1 alpha-2. Compared case-insensitively.
+          examples: [NG]
+        destinationCurrency:
+          type: string
+          pattern: "^(iso4217:)?[A-Za-z]{3}$"
+          description: ISO 4217 code of the payout currency, with or without the `iso4217:` prefix.
+          examples: [NGN]
+        payoutMethod:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Accepted for RFC 0004; does not filter yet (no manifest declares one).
+        policy: { $ref: "#/components/schemas/RoutePolicy" }
+    EstimatedArrival:
+      type: object
+      required: [seconds, basis]
+      additionalProperties: false
+      properties:
+        seconds:
+          type: integer
+          minimum: 0
+          description: Median start-to-payout time of the counted runs.
+        basis:
+          type: string
+          examples: ["median of 12 completed runs, last 30 d"]
+    ComparedRouteOption:
+      type: object
+      required:
+        [
+          rank,
+          corridorId,
+          receivingDomain,
+          protocol,
+          price,
+          recipientGets,
+          fees,
+          reliability,
+          estimatedArrival,
+          reasons,
+        ]
+      additionalProperties: false
+      properties:
+        rank: { type: integer, minimum: 1, description: 1 is best. }
+        corridorId: { type: string }
+        receivingDomain: { type: string }
+        protocol: { enum: [sep31, sep6, wallet] }
+        price:
+          type: object
+          required: [label, rate]
+          additionalProperties: false
+          properties:
+            label: { $ref: "#/components/schemas/PriceLabel" }
+            rate: { type: string, description: Destination units per 1 source unit. }
+            quoteId: { type: string, description: "`locked` only." }
+            expiresAt: { type: integer, description: "`locked` only. Epoch ms." }
+            basis: { type: string, description: "`estimated` only." }
+        recipientGets: { $ref: "#/components/schemas/Money" }
+        fees:
+          description: The fee the anchor stated, or null when its price stated none.
+          oneOf:
+            - { $ref: "#/components/schemas/Money" }
+            - { type: "null" }
+        reliability: { type: number, minimum: 0, maximum: 1 }
+        estimatedArrival:
+          description: Null until enough timed runs exist. Never a guess.
+          oneOf:
+            - { $ref: "#/components/schemas/EstimatedArrival" }
+            - { type: "null" }
+        reasons:
+          type: array
+          items: { type: string }
+    RejectedRoute:
+      type: object
+      required: [corridorId, receivingDomain, protocol, reason]
+      additionalProperties: false
+      properties:
+        corridorId: { type: string }
+        receivingDomain: { type: string }
+        protocol: { type: string }
+        reason:
+          type: string
+          description: Why the route is not offered, in plain language.
+          examples: ["amount above max 5,000 USDC"]
+    RouteComparison:
+      type: object
+      required: [request, options, rejected]
+      additionalProperties: false
+      properties:
+        request:
+          type: object
+          description: The request as the planner read it (codes upper-cased).
+          required: [sourceAsset, amount, destinationCountry, destinationCurrency]
+          additionalProperties: false
+          properties:
+            sourceAsset: { type: string }
+            amount: { type: string }
+            destinationCountry: { type: string }
+            destinationCurrency: { type: string }
+        options:
+          type: array
+          description: Best first.
+          items: { $ref: "#/components/schemas/ComparedRouteOption" }
+        rejected:
+          type: array
+          items: { $ref: "#/components/schemas/RejectedRoute" }
     RoutePlanningUnconfigured:
       type: object
       required: [error, message]
@@ -756,3 +1022,39 @@ components:
             properties:
               name: { type: string }
               ok: { type: boolean }
+    PaymentStatusWebhook:
+      type: object
+      required: [eventId, type, createdAt, data]
+      additionalProperties: false
+      properties:
+        eventId:
+          type: string
+          pattern: "^evt_[0-9a-f]{32}$"
+          description: The same for every delivery of one state change. Dedupe on it.
+        type:
+          enum: [payment.settled, payment.completed, payment.held, payment.failed]
+        createdAt:
+          type: string
+          format: date-time
+          description: When the payment changed state.
+        data:
+          type: object
+          required: [idempotencyKey, corridorId, state, version]
+          additionalProperties: false
+          properties:
+            idempotencyKey: { type: string }
+            corridorId: { type: string }
+            state: { $ref: "#/components/schemas/CorridorState" }
+            version: { type: integer }
+            owner:
+              type: string
+              description: The tenant of the API key that started the payment.
+            stellarTxHash: { type: string }
+            error:
+              type: string
+              description: Why the payment failed or was held, with secrets redacted.
+            fallbackTo:
+              type: string
+              description: |
+                On a `payment.failed` that fell back to another route before any money moved,
+                the idempotency key of the run that carries the payment on.

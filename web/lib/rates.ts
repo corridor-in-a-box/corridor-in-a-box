@@ -5,7 +5,7 @@
 // a day a source has no summary for, or a summary with no samples, is a gap, and the chart
 // breaks its line there instead of drawing through it.
 
-import type { RateSummary } from "./rate-summaries";
+import type { RateSummary, RateSummaryError } from "./rate-summaries";
 
 /** Days the chart shows per pair, counted back from the newest summary for that pair. */
 export const RATE_HISTORY_CHART_DAYS = 30;
@@ -233,4 +233,79 @@ export function bandSegmentsToSvgPath(
     parts.push(`M ${top.join(" L ")} L ${bottom.join(" L ")} Z`);
   });
   return parts.join(" ");
+}
+
+export interface RateAvailabilityInput {
+  readonly ok: boolean;
+  readonly configured: boolean;
+  readonly error?: RateSummaryError;
+  readonly hasData: boolean;
+  readonly pairLabel?: string;
+}
+
+export interface RateAvailabilityState {
+  readonly kind: "ready" | "unconfigured" | "error" | "empty";
+  readonly role?: "status" | "alert";
+  readonly retryable: boolean;
+  readonly title: string;
+  readonly description: string;
+  readonly guidance: string;
+}
+
+const ERROR_DETAILS: Readonly<Record<RateSummaryError, string>> = {
+  not_configured: "No rate summary source is configured.",
+  invalid_url: "RATE_SUMMARIES_URL is not a valid http(s) URL.",
+  upstream_unavailable: "The configured rate summary endpoint did not respond with an OK status.",
+  invalid_payload: "The rate summary endpoint returned data that failed schema validation.",
+};
+
+/**
+ * Classifies the availability of daily rate summaries into an accessible UI state
+ * shared by `/rates` and `RateHistoryChart`. Never fabricates placeholder rates.
+ */
+export function resolveRateAvailabilityState(input: RateAvailabilityInput): RateAvailabilityState {
+  if (!input.configured || input.error === "not_configured") {
+    return {
+      kind: "unconfigured",
+      role: "status",
+      retryable: false,
+      title: "No rate summary source configured",
+      description:
+        "Set RATE_SUMMARIES_URL to a published daily summary JSON feed to view historical rates. No assumed or placeholder rates are shown.",
+      guidance:
+        "Configure RATE_SUMMARIES_URL in the web environment and run pnpm rate:summary to publish daily summaries.",
+    };
+  }
+  if (!input.ok) {
+    const reason = input.error ? ERROR_DETAILS[input.error] : "The daily summary source could not be read.";
+    return {
+      kind: "error",
+      role: "alert",
+      retryable: true,
+      title: "Rate summaries could not be loaded",
+      description: `${reason} (${input.error ?? "unknown_error"}). No stale or placeholder rates are shown.`,
+      guidance: "Verify /api/rate-summaries and retry once the summary feed is reachable.",
+    };
+  }
+  if (!input.hasData) {
+    return {
+      kind: "empty",
+      role: "status",
+      retryable: false,
+      title: input.pairLabel
+        ? `No rate history published for ${input.pairLabel} yet`
+        : "No daily rate summaries published yet",
+      description:
+        "No corridor rate samples have been published in daily summaries yet. Nothing is charted or assumed until real samples arrive.",
+      guidance:
+        "Run pnpm rate:collector to gather quotes and pnpm rate:summary to publish daily summaries.",
+    };
+  }
+  return {
+    kind: "ready",
+    retryable: false,
+    title: "",
+    description: "",
+    guidance: "",
+  };
 }

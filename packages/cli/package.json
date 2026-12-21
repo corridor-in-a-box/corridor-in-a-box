@@ -53,6 +53,7 @@
     "@corridor/engine": "workspace:*",
     "@corridor/manifest": "workspace:*",
     "@corridor/probe": "workspace:*",
+    "@corridor/receipts": "workspace:*",
     "@corridor/registry": "workspace:*",
     "@corridor/router": "workspace:*",
     "@corridor/sep31": "workspace:*",

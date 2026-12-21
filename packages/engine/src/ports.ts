@@ -18,6 +18,7 @@ import {
   settlementId,
 } from "@corridor/adapter-kit";
 import { buildSettlementRequest } from "./verbs";
+import type { CorridorState } from "./state";
 
 export { type SettlementRef, settlementId };
 
@@ -340,4 +341,57 @@ export function createMockSubmitter(
       });
     },
   };
+}
+
+/**
+ * The payment states a downstream system is told about (#1031). `settled`: the
+ * payment is on-chain. `completed`: the receiving anchor paid out. `held`: money
+ * moved and an operator must act. `failed`: the run ended without paying out.
+ */
+export type PaymentStatusEventType =
+  "payment.settled" | "payment.completed" | "payment.held" | "payment.failed";
+
+const EVENT_TYPE_BY_STATE: Partial<Record<CorridorState, PaymentStatusEventType>> = {
+  settled: "payment.settled",
+  completed: "payment.completed",
+  held: "payment.held",
+  failed: "payment.failed",
+};
+
+/** The event type a transition into `state` produces, or undefined when it produces none. */
+export function paymentStatusEventType(
+  state: CorridorState,
+): PaymentStatusEventType | undefined {
+  return EVENT_TYPE_BY_STATE[state];
+}
+
+/**
+ * One payment-status change, as the engine reports it. Carries no sender or
+ * recipient details: only what a wallet backend needs to look the payment up.
+ */
+export interface PaymentStatusEvent {
+  readonly type: PaymentStatusEventType;
+  readonly idempotencyKey: string;
+  readonly corridorId: string;
+  readonly state: CorridorState;
+  /** Run version after the transition. With `idempotencyKey`, it names the transition. */
+  readonly version: number;
+  /** Epoch ms of the transition. */
+  readonly at: number;
+  /** Tenant that owns the run, when the service was called with an API key. */
+  readonly owner?: string;
+  readonly stellarTxHash?: string;
+  /** Redacted error text, for `payment.failed` and `payment.held`. */
+  readonly error?: string;
+  /** On a `payment.failed` that fell back to another route: the key of the run that carries on. */
+  readonly fallbackTo?: string;
+}
+
+/**
+ * Receives payment-status events. Delivery is best-effort: the engine logs and
+ * ignores anything `notify` throws, and never waits on it for a payment's
+ * outcome, so a sink must not do slow work inline (queue it instead).
+ */
+export interface PaymentStatusSink {
+  notify(event: PaymentStatusEvent): Promise<void> | void;
 }

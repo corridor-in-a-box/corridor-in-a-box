@@ -498,3 +498,98 @@ export function sendBlockedBy(input: {
   if (!validateReceiverFields(input.fields, input.values).valid) return "fields_invalid";
   return null;
 }
+
+export interface UnavailableLane {
+  readonly corridorId: string;
+  readonly receivingDomain?: string;
+  readonly reason: string;
+}
+
+const DECIMAL_AMOUNT_RE = /^\d+(?:\.\d+)?$/;
+
+function parseDecimal(raw: string): { digits: bigint; scale: number } | undefined {
+  const s = raw.trim();
+  if (!DECIMAL_AMOUNT_RE.test(s)) return undefined;
+  const dot = s.indexOf(".");
+  if (dot === -1) return { digits: BigInt(s), scale: 0 };
+  return { digits: BigInt(s.slice(0, dot) + s.slice(dot + 1)), scale: s.length - dot - 1 };
+}
+
+function compareDecimal(
+  a: { digits: bigint; scale: number },
+  b: { digits: bigint; scale: number },
+): number {
+  const scale = Math.max(a.scale, b.scale);
+  const x = a.digits * 10n ** BigInt(scale - a.scale);
+  const y = b.digits * 10n ** BigInt(scale - b.scale);
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/**
+ * Returns the `routeKey` of the route delivering the largest recipient payout
+ * amount using exact decimal comparison, or `undefined` when `options` is empty.
+ */
+export function bestRateRouteKey(options: readonly RouteOption[]): string | undefined {
+  let best: { key: string; amount: { digits: bigint; scale: number } } | undefined;
+  for (const opt of options) {
+    const amount = parseDecimal(opt.recipientGets.amount);
+    if (!amount) continue;
+    if (!best || compareDecimal(amount, best.amount) > 0) {
+      best = { key: routeKey(opt), amount };
+    }
+  }
+  return best?.key;
+}
+
+/**
+ * Returns the `routeKey` of the route with the lowest fee using exact decimal
+ * comparison when comparing multiple routes, or `undefined` when fewer than 2
+ * routes are present.
+ */
+export function lowestFeeRouteKey(options: readonly RouteOption[]): string | undefined {
+  if (options.length < 2) return undefined;
+  let lowest: { key: string; fee: { digits: bigint; scale: number } } | undefined;
+  for (const opt of options) {
+    const fee = parseDecimal(opt.fees.amount);
+    if (!fee) continue;
+    if (!lowest || compareDecimal(fee, lowest.fee) < 0) {
+      lowest = { key: routeKey(opt), fee };
+    }
+  }
+  return lowest?.key;
+}
+
+export type QuoteCountdownMilestone = "none" | "warning" | "expired";
+
+/**
+ * Determine the screen-reader announcement milestone for a locked quote.
+ * Only transitions at the 30s warning threshold and 0s expiry so polite
+ * live regions never spam per-second ticks.
+ */
+export function quoteCountdownMilestone(
+  secondsLeft: number | undefined,
+  warningSeconds = QUOTE_WARNING_SECONDS,
+): QuoteCountdownMilestone {
+  if (secondsLeft === undefined) return "none";
+  if (secondsLeft <= 0) return "expired";
+  if (secondsLeft <= warningSeconds) return "warning";
+  return "none";
+}
+
+/**
+ * Pure helper returning the polite `aria-live` announcement text for the
+ * current countdown milestone. Empty string when above the warning threshold.
+ */
+export function quoteCountdownAnnouncement(
+  secondsLeft: number | undefined,
+  warningSeconds = QUOTE_WARNING_SECONDS,
+): string {
+  const milestone = quoteCountdownMilestone(secondsLeft, warningSeconds);
+  if (milestone === "expired") {
+    return "Locked quote has expired. Use Refresh quote to request a new price.";
+  }
+  if (milestone === "warning") {
+    return `Less than ${warningSeconds} seconds remaining on the locked quote.`;
+  }
+  return "";
+}
