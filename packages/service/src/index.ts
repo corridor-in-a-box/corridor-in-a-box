@@ -38,6 +38,7 @@ import {
   err,
   isSettleableAmount,
   ok,
+  redactSecrets,
   type CorridorErrorCode,
   type Outcome,
   type PartyRef,
@@ -57,13 +58,15 @@ import {
   isOwnedBy,
   keyDigest,
   matchApiKey,
+  scopeAllows,
   type ApiKeyMatch,
+  type ApiKeyScope,
   type ApiKeys,
 } from "./api-keys";
 
 export { signRouteOption, verifyRouteOption };
 export { keyDigest, ownerRewrites, parseApiKeys } from "./api-keys";
-export type { ApiKey, ApiKeys, OwnerRewrite } from "./api-keys";
+export type { ApiKey, ApiKeyScope, ApiKeys, OwnerRewrite } from "./api-keys";
 export { planRoutes };
 export type {
   DroppedRoute,
@@ -117,8 +120,8 @@ export interface ServiceOptions {
   deps: EngineDeps;
   /**
    * If set, requests must carry `Authorization: Bearer <key>` with a known,
-   * unexpired key. Give a `Map` of key id to `{secret, tenant, notAfter?}` so
-   * keys can be rotated; a bare `Set` of secrets still works but is deprecated.
+   * unexpired key. Give a `Map` of key id to `{secret, tenant, notAfter?,
+   * scope?}` so keys can be rotated and limited; a bare `Set` of secrets still works but is deprecated.
    * The map is read on every request, so deleting an entry revokes it at once.
    */
   apiKeys?: ApiKeys;
@@ -187,6 +190,36 @@ export function storeCheck(store: { ping(): Promise<void> }, name = "store"): Re
   return { name, check: () => store.ping() };
 }
 
+/**
+ * Build a `ReadinessCheck` for a Postgres pool (`SELECT 1`).
+ */
+export function postgresCheck(
+  pool: { query(sql: string): Promise<unknown> },
+  name = "postgres",
+): ReadinessCheck {
+  return {
+    name,
+    async check() {
+      await pool.query("SELECT 1");
+    },
+  };
+}
+
+/**
+ * Build a `ReadinessCheck` for a Redis rate limiter (or any client with `ping()`).
+ */
+export function redisCheck(
+  redis: { ping(): Promise<unknown> },
+  name = "redis",
+): ReadinessCheck {
+  return {
+    name,
+    async check() {
+      await redis.ping();
+    },
+  };
+}
+
 export interface RouteResponse {
   status: number;
   body: unknown;
@@ -237,7 +270,7 @@ const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 const TRACEPARENT_PATTERN = /^[0-9a-fA-F]{2}-[0-9a-fA-F]{32}-[0-9a-fA-F]{16}-[0-9a-fA-F]{2}$/;
 
 /** Echo a well-formed inbound id, or mint a fresh one. Never throws. */
-const resolveRequestId = (inbound: string | undefined): string =>
+export const resolveRequestId = (inbound: string | undefined): string =>
   inbound && REQUEST_ID_PATTERN.test(inbound) ? inbound : crypto.randomUUID();
 
 /** Pass a well-formed traceparent through; drop anything else. */
@@ -261,7 +294,11 @@ const requestHeaders = (ctx: RequestContext): Record<string, string> => ({
  */
 const contextOf = (req: RouteRequest): RequestContext => {
   const headers = req.headers ?? {};
-  const requestId = resolveRequestId(req.requestId ?? headers["x-request-id"]);
+  const inboundId =
+    req.requestId ??
+    headers["x-request-id"] ??
+    Object.entries(headers).find(([k]) => k.toLowerCase() === "x-request-id")?.[1];
+  const requestId = resolveRequestId(inboundId);
   const traceparent = resolveTraceparent(req.traceparent ?? headers["traceparent"]);
   return { requestId, ...(traceparent ? { traceparent } : {}) };
 };
@@ -736,6 +773,19 @@ export interface Service {
   inFlightKeys(): string[];
 }
 
+/**
+ * The scope a request needs. Any write not named here needs `admin`, so a new
+ * operator route (a breaker reset, say) is closed to `read` and `pay` keys by default.
+ */
+function requiredScope(method: string, path: string): ApiKeyScope {
+  if (method === "GET") return "read";
+  // Planning makes anchors issue firm quotes in our name, so it is part of paying.
+  if (method === "POST" && (path === "/payments" || path === "/routes")) return "pay";
+  // Authorised by the anchor's signature, not by what the key may do.
+  if (method === "POST" && path.startsWith("/callbacks/")) return "read";
+  return "admin";
+}
+
 export function createService(options: ServiceOptions): Service {
   const now = options.now ?? (() => Date.now());
   const limiter: RateLimiter | undefined =
@@ -873,6 +923,16 @@ export function createService(options: ServiceOptions): Service {
           requestId: ctx.requestId,
         });
       }
+      const required = requiredScope(req.method, path);
+      if (!scopeAllows(match.scope, required)) {
+        options.deps.logger?.log("warn", "corridor.service.forbidden", {
+          keyId: match.keyId,
+          scope: match.scope,
+          requiredScope: required,
+          requestId: ctx.requestId,
+        });
+        return { status: 403, body: { error: "forbidden", requiredScope: required } };
+      }
       caller = match;
     }
 
@@ -986,7 +1046,7 @@ export function createService(options: ServiceOptions): Service {
       }
       return {
         status: STATUS_BY_CODE[result.error.code] ?? 500,
-        body: { error: result.error.code, message: result.error.message },
+        body: { error: result.error.code, message: redactSecrets(result.error.message) },
       };
     }
 

@@ -1,0 +1,299 @@
+{
+  "now": 1796083200000,
+  "request": {
+    "sourceAmount": {
+      "asset": "USDC",
+      "amount": "100"
+    },
+    "destAsset": "iso4217:USD",
+    "destCountry": "US"
+  },
+  "corridors": [
+    {
+      "id": "lane-a",
+      "source": {
+        "name": "Fixture Sending Anchor",
+        "asset": "USDC"
+      },
+      "dest": {
+        "name": "Fixture Receiving Anchor",
+        "asset": "iso4217:USD",
+        "protocol": "sep31",
+        "endpoints": {
+          "home_domain": "a.example",
+          "transfer_server_sep31": "https://a.example/sep31",
+          "web_auth": "https://a.example/auth",
+          "kyc_server": "https://a.example/sep12",
+          "quote_server": "https://a.example/sep38",
+          "endpoints_verified_at": "2026-01-01"
+        }
+      },
+      "fx": {
+        "path": ["USD", "USDC", "USD"],
+        "quote_source": "sep38",
+        "who_holds_risk": "receiving_anchor",
+        "quote_ttl_seconds": 60
+      },
+      "compliance": {
+        "source_jurisdiction": "US",
+        "dest_jurisdiction": "US",
+        "travel_rule_profile": "default"
+      },
+      "settlement": {
+        "bridge_asset": "USDC",
+        "network": "testnet",
+        "asset_issuer": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
+      },
+      "recovery": {
+        "max_retries": 3,
+        "timeout_seconds": 900,
+        "rollback": "refund_sender"
+      },
+      "proof": {
+        "canary_completed_at": "2026-09-20",
+        "stellar_tx_hash": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "anchor_transaction_id": "anchor-tx-12345",
+        "amount": "50.00",
+        "max_age_days": 36500
+      }
+    },
+    {
+      "id": "lane-b",
+      "source": {
+        "name": "Fixture Sending Anchor",
+        "asset": "USDC"
+      },
+      "dest": {
+        "name": "Fixture Receiving Anchor",
+        "asset": "iso4217:USD",
+        "protocol": "sep31",
+        "endpoints": {
+          "home_domain": "b.example",
+          "transfer_server_sep31": "https://b.example/sep31",
+          "web_auth": "https://b.example/auth",
+          "kyc_server": "https://b.example/sep12",
+          "quote_server": "https://b.example/sep38",
+          "endpoints_verified_at": "2026-01-01"
+        }
+      },
+      "fx": {
+        "path": ["USD", "USDC", "USD"],
+        "quote_source": "sep38",
+        "who_holds_risk": "receiving_anchor",
+        "quote_ttl_seconds": 60
+      },
+      "compliance": {
+        "source_jurisdiction": "US",
+        "dest_jurisdiction": "US",
+        "travel_rule_profile": "default"
+      },
+      "settlement": {
+        "bridge_asset": "USDC",
+        "network": "testnet",
+        "asset_issuer": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
+      },
+      "recovery": {
+        "max_retries": 3,
+        "timeout_seconds": 900,
+        "rollback": "refund_sender"
+      },
+      "proof": {
+        "canary_completed_at": "2026-09-20",
+        "stellar_tx_hash": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "anchor_transaction_id": "anchor-tx-12345",
+        "amount": "50.00",
+        "max_age_days": 36500
+      }
+    },
+    {
+      "id": "lane-c",
+      "source": {
+        "name": "Fixture Sending Anchor",
+        "asset": "USDC"
+      },
+      "dest": {
+        "name": "Fixture Receiving Anchor",
+        "asset": "iso4217:USD",
+        "protocol": "sep31",
+        "endpoints": {
+          "home_domain": "c.example",
+          "transfer_server_sep31": "https://c.example/sep31",
+          "web_auth": "https://c.example/auth",
+          "kyc_server": "https://c.example/sep12",
+          "quote_server": "https://c.example/sep38",
+          "endpoints_verified_at": "2026-01-01"
+        }
+      },
+      "fx": {
+        "path": ["USD", "USDC", "USD"],
+        "quote_source": "sep38",
+        "who_holds_risk": "receiving_anchor",
+        "quote_ttl_seconds": 60
+      },
+      "compliance": {
+        "source_jurisdiction": "US",
+        "dest_jurisdiction": "US",
+        "travel_rule_profile": "default"
+      },
+      "settlement": {
+        "bridge_asset": "USDC",
+        "network": "testnet",
+        "asset_issuer": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
+      },
+      "recovery": {
+        "max_retries": 3,
+        "timeout_seconds": 900,
+        "rollback": "refund_sender"
+      },
+      "proof": {
+        "canary_completed_at": "2026-09-20",
+        "stellar_tx_hash": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "anchor_transaction_id": "anchor-tx-12345",
+        "amount": "50.00",
+        "max_age_days": 36500
+      }
+    },
+    {
+      "id": "lane-u",
+      "source": {
+        "name": "Fixture Sending Anchor",
+        "asset": "USDC"
+      },
+      "dest": {
+        "name": "Fixture Receiving Anchor",
+        "asset": "iso4217:USD",
+        "protocol": "sep31",
+        "endpoints": {
+          "home_domain": "u.example",
+          "transfer_server_sep31": "https://u.example/sep31",
+          "web_auth": "https://u.example/auth",
+          "kyc_server": "https://u.example/sep12",
+          "quote_server": "https://u.example/sep38",
+          "endpoints_verified_at": "2026-01-01"
+        }
+      },
+      "fx": {
+        "path": ["USD", "USDC", "USD"],
+        "quote_source": "sep38",
+        "who_holds_risk": "receiving_anchor",
+        "quote_ttl_seconds": 60
+      },
+      "compliance": {
+        "source_jurisdiction": "US",
+        "dest_jurisdiction": "US",
+        "travel_rule_profile": "default"
+      },
+      "settlement": {
+        "bridge_asset": "USDC",
+        "network": "testnet",
+        "asset_issuer": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
+      },
+      "recovery": {
+        "max_retries": 3,
+        "timeout_seconds": 900,
+        "rollback": "refund_sender"
+      },
+      "proof": {
+        "canary_completed_at": "2026-09-20",
+        "stellar_tx_hash": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "anchor_transaction_id": "anchor-tx-12345",
+        "amount": "50.00",
+        "max_age_days": 36500
+      }
+    }
+  ],
+  "attestations": {
+    "a.example": {
+      "serves": ["sep31"],
+      "staleness": 1200
+    },
+    "b.example": {
+      "serves": ["sep31"],
+      "staleness": 1200
+    },
+    "c.example": {
+      "serves": ["sep31"],
+      "staleness": 1200
+    },
+    "u.example": {
+      "serves": [],
+      "staleness": 0
+    }
+  },
+  "quotes": {
+    "lane-a": {
+      "ok": true,
+      "value": {
+        "id": "quote-a",
+        "price": "0.991",
+        "expiresAt": 1796083260000,
+        "sourceAmount": {
+          "asset": "USDC",
+          "amount": "100"
+        },
+        "destAmount": {
+          "asset": "iso4217:USD",
+          "amount": "99.10"
+        },
+        "firm": true
+      }
+    },
+    "lane-b": {
+      "ok": false,
+      "error": {
+        "code": "QUOTE_UNAVAILABLE",
+        "message": "anchor returned HTTP 503",
+        "retryable": true
+      }
+    }
+  },
+  "prices": {
+    "https://b.example/sep38": {
+      "status": 200,
+      "body": {
+        "sell_amount": "100",
+        "buy_amount": "99.40"
+      }
+    }
+  },
+  "health": {
+    "lane-c": {
+      "state": "open",
+      "trippedAt": 1796079600000,
+      "lastError": "RECONCILE_STALLED"
+    }
+  },
+  "runs": [
+    {
+      "anchor": "a.example",
+      "at": 1795996800000,
+      "outcome": "success"
+    }
+  ],
+  "expected": {
+    "offered": [
+      {
+        "corridorId": "lane-a",
+        "label": "locked",
+        "amount": "99.10",
+        "reliability": 0.5197916666666667
+      },
+      {
+        "corridorId": "lane-b",
+        "label": "indicative",
+        "amount": "99.40",
+        "reliability": 0.49503968253968256
+      }
+    ],
+    "dropped": [
+      {
+        "corridorId": "lane-u",
+        "reason": "not attested for sep31"
+      },
+      {
+        "corridorId": "lane-c",
+        "reason": "circuit breaker open since 2026-11-30T23:00:00.000Z"
+      }
+    ]
+  }
+}

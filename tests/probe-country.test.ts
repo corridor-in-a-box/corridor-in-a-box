@@ -27,6 +27,10 @@ describe("declaredCountry", () => {
     expect(declaredCountry(tomlWithAddress("142 Herbert Macaulay St, Yaba, NG"))).toBe("NG");
   });
 
+  it("records a UK address with the canonical GB code", () => {
+    expect(declaredCountry(tomlWithAddress("London, UK"))).toBe("GB");
+  });
+
   it("keeps accented and unaccented spellings equivalent", () => {
     expect(declaredCountry(tomlWithAddress("Rue des Jardins, Abidjan, Côte d'Ivoire"))).toBe(
       "CI",
@@ -76,18 +80,51 @@ describe("declaredCountry", () => {
 });
 
 describe("toAlpha2", () => {
-  it("recognises the forms an address line uses", () => {
-    expect(toAlpha2("Nigeria")).toBe("NG");
-    expect(toAlpha2("NGA")).toBe("NG");
-    expect(toAlpha2("ng")).toBe("NG");
-    expect(toAlpha2(" Philippines ")).toBe("PH");
+  it.each([
+    ["Mexico", "MEX", "MX"],
+    ["Brazil", "BRA", "BR"],
+    ["Colombia", "COL", "CO"],
+    ["Nigeria", "NGA", "NG"],
+    ["Kenya", "KEN", "KE"],
+    ["South Africa", "ZAF", "ZA"],
+    ["United Kingdom", "GBR", "GB"],
+    ["France", "FRA", "FR"],
+    ["Germany", "DEU", "DE"],
+    ["India", "IND", "IN"],
+    ["Philippines", "PHL", "PH"],
+    ["Indonesia", "IDN", "ID"],
+  ])("normalises the country name and both ISO codes for %s", (name, alpha3, alpha2) => {
+    expect(toAlpha2(name)).toBe(alpha2);
+    expect(toAlpha2(alpha3)).toBe(alpha2);
+    expect(toAlpha2(alpha2)).toBe(alpha2);
   });
 
-  it("will not turn an arbitrary token into a country", () => {
-    expect(toAlpha2("")).toBeUndefined();
-    expect(toAlpha2("Lagos")).toBeUndefined();
-    expect(toAlpha2("XYZ")).toBeUndefined();
-    expect(toAlpha2("Nigeria, Ghana")).toBeUndefined();
+  it.each([
+    ["UK", "GB"],
+    [" (u.k.). ", "GB"],
+    ["-gb-", "GB"],
+    [" ng ", "NG"],
+    [" nGa ", "NG"],
+    [" Philippines ", "PH"],
+    ["Côte d'Ivoire", "CI"],
+    ["Cote d'Ivoire", "CI"],
+    ["Ivory Coast", "CI"],
+  ])("normalises alias %j to %s", (alias, alpha2) => {
+    expect(toAlpha2(alias)).toBe(alpha2);
+  });
+
+  it.each([
+    "",
+    "   ",
+    "(.)",
+    "ZZ",
+    "XYZ",
+    "Lagos",
+    "Nigeria, Ghana",
+    "constructor",
+    "__proto__",
+  ])("returns undefined for unknown country label %j", (label) => {
+    expect(toAlpha2(label)).toBeUndefined();
   });
 });
 

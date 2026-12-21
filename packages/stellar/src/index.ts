@@ -113,7 +113,11 @@ export class LocalKeypairSigner implements ExternalSigner {
   }
 }
 
-export { assertSignerProducesValidSignatures } from "./signers/conformance";
+export {
+  assertSignerProducesValidSignatures,
+  verifyPublicKeyAndSignature,
+  type SignerProbeResult,
+} from "./signers/conformance";
 export { VaultTransitSigner, type VaultTransitSignerOptions } from "./signers/vault-transit";
 export {
   GcpKmsSigner,
@@ -1916,5 +1920,16 @@ export function balanceCheck(
   };
 }
 
-export { destinationCheck, type DestinationCheckOptions } from "./destination-check";
+export {
+  checkSettlementReadiness,
+  destinationCheck,
+  type DestinationCheckOptions,
+  type SettlementReadinessAccount,
+  type SettlementReadinessBalance,
+  type SettlementReadinessInput,
+  type SettlementReadinessResult,
+  classifyDestinationAddress,
+  type DestinationAddressClassification,
+  type DestinationAddressKind,
+} from "./destination-check";
 export { tomlHashCheck, type TomlHashCheckOptions } from "./toml-hash-check";

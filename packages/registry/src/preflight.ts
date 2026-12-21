@@ -55,6 +55,7 @@ export const REGISTRY_FUNCTIONS = [
   "get_receive",
   "receives_asset",
   "receive_limits",
+  "suspension",
   "domains",
   "staleness",
   "serves_sep31",
@@ -75,9 +76,9 @@ export const ATTESTER_FUNCTIONS = [
 ] as const;
 
 /**
- * Functions whose absence `pnpm attest` already survives: it skips the receive
- * limits for the run with one warning and still writes the bitmaps and metadata
- * (docs/registry-metadata.md). Missing only these, the contracts are behind but
+ * Functions whose absence `pnpm attest` already survives: it never calls
+ * `suspension`, and it skips the receive limits for the run with one warning and
+ * still writes the bitmaps and metadata (docs/registry-metadata.md). Missing only these, the contracts are behind but
  * the night's attestations can still land, so the preflight reports it without
  * blocking them.
  */
@@ -85,6 +86,7 @@ export const NON_BLOCKING_FUNCTIONS: readonly string[] = [
   "registry.put_receive",
   "registry.get_receive",
   "registry.receive_limits",
+  "registry.suspension",
   "attester.attest_receive",
 ];
 
@@ -371,6 +373,7 @@ export async function preflightRegistry(
     result.missingSeps.length > 0 ||
     result.missingProbes.length > 0 ||
     result.missingFunctions.some((f) => !NON_BLOCKING_FUNCTIONS.includes(f));
+  const noReceiveLimits = result.missingFunctions.some((f) => f.includes("receive"));
   return {
     ...result,
     blocking,
@@ -378,7 +381,7 @@ export async function preflightRegistry(
       `deployed contracts on ${network} are behind main: ${behind.join("; ")}. ` +
       (blocking
         ? "Attestations would be rejected, so none are submitted. "
-        : "Attestations still run without the receive limits. ") +
+        : `Attestations still run${noReceiveLimits ? " without the receive limits" : ""}. `) +
       `An admin must upgrade: pnpm upgrade:registry, then --contract attester ` +
       `(docs/operations.md, "Registry and attester upgrades").`,
   };
