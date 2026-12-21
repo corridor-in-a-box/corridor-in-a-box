@@ -47,6 +47,11 @@ directory points at any host other than a reserved example domain.
   this fictional API has no refund endpoint, and inventing one would be worse
   than saying so.
 
-`docs/adapters.md` is the guide this example illustrates, and
-`packages/adapter-kit/README.md` explains the conformance harness
-(`runConformance`) that `tests/http-stub-adapter.test.ts` runs against it.
+`docs/adapters.md` is the full guide and step-by-step third-party adapter integration tutorial ([End-to-end third-party adapter tutorial](../../../docs/adapters.md#end-to-end-third-party-adapter-tutorial)) that this example illustrates, and `packages/adapter-kit/README.md` explains the conformance harness (`runConformance` in `packages/adapter-kit/src/conformance.ts`) that `tests/http-stub-adapter.test.ts` runs against it.
+
+## Quick tutorial map
+
+1. **Scaffold your own package**: `pnpm create:adapter --id <your-slug>` (`scripts/create-adapter.ts`).
+2. **Copy the manifest pattern**: inspect `stub.corridor.yaml` (`dest.protocol: custom:http-stub`, `dest.endpoints.base_url`, `fx.quote_source: native`, `compliance.method: bespoke`).
+3. **Implement `AnchorAdapter`**: inspect `adapter.ts` (`HttpStubAdapter` and `bespokeBaseUrl`) alongside the in-process stub in `stub-api.ts`.
+4. **Verify conformance and end-to-end execution**: run `pnpm exec vitest run tests/http-stub-adapter.test.ts` and `pnpm example:stub`.

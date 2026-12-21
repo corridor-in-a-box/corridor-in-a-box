@@ -23,7 +23,21 @@ import {
 
 export { type SettlementRef, settlementId };
 export { Sep10Client, jwtExpiryMs, type Sep10Signer } from "./sep10";
-export { Sep12ComplianceCheck, type Sep12ComplianceCheckOptions } from "./sep12";
+export {
+  Sep12ComplianceCheck,
+  buildSep12MultipartBody,
+  validateSep12Attachment,
+  parseSep12CustomerStatus,
+  type Sep12MissingField,
+  type Sep12ParsedCustomerStatus,
+  type Sep12ProvidedField,
+  type Sep12RawStatus,
+  SEP12_ALLOWED_MIME_TYPES,
+  SEP12_MAX_ATTACHMENT_BYTES,
+  type Sep12AllowedMimeType,
+  type Sep12BinaryAttachment,
+  type Sep12ComplianceCheckOptions,
+} from "./sep12";
 export type { ComplianceMethod };
 export {
   createExporterRegistry,

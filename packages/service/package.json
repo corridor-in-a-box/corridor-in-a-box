@@ -1,7 +1,7 @@
 {
   "name": "@corridor/service",
   "version": "0.1.0",
-  "description": "HTTP service exposing the corridor engine: payment intents, status, callbacks, API keys and rate limiting.",
+  "description": "HTTP service exposing the corridor engine: payment intents, status, callbacks, signed status webhooks, API keys and rate limiting.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -43,6 +43,8 @@
     "@corridor/manifest": "workspace:*",
     "@corridor/engine": "workspace:*",
     "@corridor/adapter-kit": "workspace:*",
-    "@corridor/router": "workspace:*"
+    "@corridor/probe": "workspace:*",
+    "@corridor/router": "workspace:*",
+    "zod": "^4.6.7"
   }
 }
