@@ -52,7 +52,12 @@ describe("web anchor filters", () => {
     expect(pick("?sep=31")).toEqual(["cowrie.exchange", "ntokens.com"]);
     expect(pick("?sep=31-served")).toEqual(["cowrie.exchange"]);
     expect(pick("?sep=24")).toEqual(["ntokens.com"]);
-    expect(pick("?sep=nonsense")).toEqual([]);
+    expect(parseFilters("?sep=nonsense").sep).toBe("");
+    expect(
+      all
+        .filter((a) => matchesFilters(a, { ...EMPTY_FILTERS, sep: "nonsense" }))
+        .map((a) => a.domain),
+    ).toEqual([]);
   });
 
   it("filters by probed receive asset, declared country and domain text", () => {
@@ -76,5 +81,50 @@ describe("web anchor filters", () => {
 
   it("offers only the assets and countries the anchors have, sorted", () => {
     expect(filterChoices(all)).toEqual({ assets: ["USDC"], countries: ["BR", "NG"] });
+  });
+});
+
+describe("URL query-param sanitization & round-trip serialization (#1050)", () => {
+  it("sanitizes invalid sep, country, asset, and control-char q values to defaults", async () => {
+    const { EMPTY_FILTERS, filterSearch, parseFilters, sanitizeFilters } =
+      await import("../web/lib/anchor-filters");
+
+    const parsed = parseFilters(
+      "?sep=999&country=NIGERIA&asset=bad$asset!&q=test\u0000\u001f",
+    );
+    expect(parsed).toEqual({
+      sep: "",
+      asset: "",
+      country: "",
+      q: "test",
+    });
+
+    expect(
+      sanitizeFilters({
+        sep: "31",
+        asset: "USDC",
+        country: "ng",
+        q: "ok\u007f",
+      }),
+    ).toEqual({
+      sep: "31",
+      asset: "USDC",
+      country: "NG",
+      q: "ok",
+    });
+
+    const valid = parseFilters("?sep=31-served&country=ng&asset=USDC&q=cowrie");
+    expect(valid).toEqual({
+      sep: "31-served",
+      asset: "USDC",
+      country: "NG",
+      q: "cowrie",
+    });
+
+    const roundTrip = filterSearch("?network=testnet", valid);
+    expect(roundTrip).toContain("network=testnet");
+    expect(parseFilters(roundTrip)).toEqual(valid);
+
+    expect(filterSearch("?network=testnet&sep=31", EMPTY_FILTERS)).toBe("?network=testnet");
   });
 });

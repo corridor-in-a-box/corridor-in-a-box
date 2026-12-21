@@ -1,4 +1,13 @@
 import * as crypto from "node:crypto";
+import { z } from "zod";
+import {
+  RELIABILITY_WINDOW_MS,
+  type PlannedRouteOption,
+  type ReliabilityRun,
+  type ReliabilityRunStore,
+  type RoutePlan,
+  type RouteRequest as PlanRouteRequest,
+} from "@corridor/router";
 import {
   constantTimeEqual,
   err,
@@ -365,4 +374,241 @@ export function verifyRouteOption(
   }
 
   return ok(payload);
+}
+
+// --- POST /routes/compare (#1030) ----------------------------------------
+// One request, every matching corridor side by side: the planner's ranked
+// options with their fees and an arrival estimate, and the corridors it ruled
+// out with the reason. The body is the wallet-facing shape (a currency code and
+// a country) rather than RFC 0004's `RouteRequest`, and is validated with Zod.
+
+const MAX_COMPARE_ASSET = 128;
+const MAX_COMPARE_PAYOUT_METHOD = 64;
+const MAX_COMPARE_WINDOW_DAYS = 90;
+/** Fewer timed runs than this and no arrival time is estimated. */
+export const MIN_ARRIVAL_RUNS = 5;
+/** Runs older than this do not count toward an arrival estimate (RFC 0004's 30-day window). */
+const ARRIVAL_WINDOW_MS = RELIABILITY_WINDOW_MS;
+
+const priceLabel = z.enum(["locked", "indicative", "estimated"]);
+
+/** The POST /routes/compare body. Unknown fields are refused, as on every other route. */
+export const compareRoutesBodySchema = z.strictObject({
+  sourceAsset: z
+    .string({ error: "expected a string" })
+    .min(1, "must be 1-128 characters")
+    .max(MAX_COMPARE_ASSET, "must be 1-128 characters"),
+  // Money is never a JS number. Whether the string is a positive decimal is
+  // checked after parsing, so it can answer 422 AMOUNT_INVALID like /routes.
+  amount: z.string({ error: 'expected a decimal string, e.g. "100.00"' }),
+  destinationCountry: z
+    .string({ error: "expected a string" })
+    .regex(/^[A-Za-z]{2}$/, "must be an ISO 3166-1 alpha-2 code"),
+  destinationCurrency: z
+    .string({ error: "expected a string" })
+    .regex(/^(iso4217:)?[A-Za-z]{3}$/, "must be an ISO 4217 code, e.g. NGN"),
+  payoutMethod: z
+    .string({ error: "expected a string" })
+    .min(1, "must be 1-64 characters")
+    .max(MAX_COMPARE_PAYOUT_METHOD, "must be 1-64 characters")
+    .optional(),
+  policy: z
+    .strictObject({
+      allowedLabels: z
+        .array(priceLabel, { error: "each label must be locked, indicative or estimated" })
+        .min(1, "must name at least one label")
+        .refine((l) => new Set(l).size === l.length, "must not repeat a label")
+        .optional(),
+      guaranteeEstimates: z.boolean({ error: "expected a boolean" }).optional(),
+      estimateWindowDays: z
+        .int({ error: `must be an integer from 1 to ${MAX_COMPARE_WINDOW_DAYS}` })
+        .min(1, `must be an integer from 1 to ${MAX_COMPARE_WINDOW_DAYS}`)
+        .max(
+          MAX_COMPARE_WINDOW_DAYS,
+          `must be an integer from 1 to ${MAX_COMPARE_WINDOW_DAYS}`,
+        )
+        .optional(),
+      estimateMarginBps: z
+        .int({ error: "must be an integer from 0 to 9999" })
+        .min(0, "must be an integer from 0 to 9999")
+        .max(9_999, "must be an integer from 0 to 9999")
+        .optional(),
+    })
+    .optional(),
+});
+
+export type CompareRoutesBody = z.infer<typeof compareRoutesBodySchema>;
+
+export type CompareBodyProblem =
+  | { readonly kind: "invalid"; readonly field: string; readonly reason: string }
+  | { readonly kind: "amount"; readonly field: "amount" };
+
+/**
+ * Parse a POST /routes/compare body into the planner's `RouteRequest`. The
+ * first problem is reported as `{field, reason}`, the same shape the other
+ * routes use; an amount that is a string but not a positive decimal is its own
+ * kind so the caller can answer 422 `AMOUNT_INVALID`.
+ */
+export function parseCompareRoutesBody(
+  body: unknown,
+): Outcome<PlanRouteRequest, CompareBodyProblem> {
+  const parsed = compareRoutesBodySchema.safeParse(body);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]!;
+    const field =
+      issue.code === "unrecognized_keys"
+        ? [...issue.path, issue.keys[0]].join(".")
+        : issue.path.join(".") || "<body>";
+    const reason =
+      issue.code === "unrecognized_keys"
+        ? "unknown field"
+        : issue.path.length === 0
+          ? "expected a JSON object"
+          : issue.message;
+    return err({ kind: "invalid", field, reason });
+  }
+  const b = parsed.data;
+  if (!isSettleableAmount(b.amount)) return err({ kind: "amount", field: "amount" });
+  const currency = b.destinationCurrency.replace(/^iso4217:/i, "").toUpperCase();
+  return ok({
+    sourceAmount: { asset: b.sourceAsset, amount: b.amount },
+    destAsset: `iso4217:${currency}`,
+    destCountry: b.destinationCountry.toUpperCase(),
+    ...(b.payoutMethod !== undefined && { payoutMethod: b.payoutMethod }),
+    ...(b.policy !== undefined && { policy: b.policy }),
+  });
+}
+
+/** How long a route has taken to pay out, from this business's own runs. */
+export interface EstimatedArrival {
+  /** Median start-to-payout time of the counted runs, in whole seconds. */
+  readonly seconds: number;
+  /** Where the number comes from, e.g. "median of 12 completed runs, last 30 d". */
+  readonly basis: string;
+}
+
+/** One ranked option, as the compare endpoint shows it. */
+export interface ComparedRouteOption {
+  /** 1 is best, in the planner's order. */
+  readonly rank: number;
+  readonly corridorId: string;
+  readonly receivingDomain: string;
+  readonly protocol: PlannedRouteOption["protocol"];
+  readonly price: PlannedRouteOption["price"];
+  readonly recipientGets: Money;
+  /** What the anchor said it charges, or null when its price did not state a fee. */
+  readonly fees: Money | null;
+  readonly reliability: number;
+  /** Null when fewer than `MIN_ARRIVAL_RUNS` timed runs exist: never a guess. */
+  readonly estimatedArrival: EstimatedArrival | null;
+  readonly reasons: readonly string[];
+}
+
+/** A corridor that matched the destination but is not offered. */
+export interface RejectedRoute {
+  readonly corridorId: string;
+  readonly receivingDomain: string;
+  readonly protocol: string;
+  /** Plain-language reason, e.g. "amount above max 5,000 USDC". */
+  readonly reason: string;
+}
+
+export interface RouteComparison {
+  readonly request: {
+    readonly sourceAsset: string;
+    readonly amount: string;
+    readonly destinationCountry: string;
+    readonly destinationCurrency: string;
+  };
+  readonly options: readonly ComparedRouteOption[];
+  readonly rejected: readonly RejectedRoute[];
+}
+
+/**
+ * Median payout time of this business's successful, timed runs to `anchor`
+ * over the last 30 days, or null when there are fewer than `MIN_ARRIVAL_RUNS`.
+ * A store that throws gives null too: a missing estimate must not fail the comparison.
+ */
+export async function estimateArrival(
+  anchor: string,
+  runs: ReliabilityRunStore | undefined,
+  now: number,
+): Promise<EstimatedArrival | null> {
+  if (!runs) return null;
+  const domain = anchor.trim().toLowerCase();
+  const since = now - ARRIVAL_WINDOW_MS;
+  let history: readonly ReliabilityRun[];
+  try {
+    history = await runs.listOutcomes(domain, since);
+  } catch {
+    return null;
+  }
+  const durations = history
+    .filter(
+      (r) =>
+        r.anchor.trim().toLowerCase() === domain &&
+        r.outcome === "success" &&
+        r.at >= since &&
+        r.at <= now &&
+        typeof r.durationMs === "number" &&
+        Number.isFinite(r.durationMs) &&
+        r.durationMs >= 0,
+    )
+    .map((r) => r.durationMs as number)
+    .sort((a, b) => a - b);
+  if (durations.length < MIN_ARRIVAL_RUNS) return null;
+  const mid = Math.floor(durations.length / 2);
+  const median =
+    durations.length % 2 === 1 ? durations[mid]! : (durations[mid - 1]! + durations[mid]!) / 2;
+  return {
+    seconds: Math.round(median / 1000),
+    basis: `median of ${durations.length} completed runs, last 30 d`,
+  };
+}
+
+/** Shape a `RoutePlan` for POST /routes/compare: ranked options, then the rejected routes. */
+export async function compareRoutes(
+  request: PlanRouteRequest,
+  plan: RoutePlan,
+  opts: { runs?: ReliabilityRunStore; now: number },
+): Promise<RouteComparison> {
+  const arrivals = new Map<string, Promise<EstimatedArrival | null>>();
+  const arrivalFor = (domain: string) => {
+    let p = arrivals.get(domain);
+    if (!p) {
+      p = estimateArrival(domain, opts.runs, opts.now);
+      arrivals.set(domain, p);
+    }
+    return p;
+  };
+  const options = await Promise.all(
+    plan.offered.map(async (o, i): Promise<ComparedRouteOption> => ({
+      rank: i + 1,
+      corridorId: o.corridorId,
+      receivingDomain: o.receivingDomain,
+      protocol: o.protocol,
+      price: o.price,
+      recipientGets: o.recipientGets,
+      fees: o.fees ?? null,
+      reliability: o.reliability,
+      estimatedArrival: await arrivalFor(o.receivingDomain),
+      reasons: o.reasons,
+    })),
+  );
+  const rejected = plan.dropped.map((d): RejectedRoute => ({
+    corridorId: d.corridorId,
+    receivingDomain: d.receivingDomain,
+    protocol: d.protocol,
+    reason: d.reason.replace(/^dropped: /, ""),
+  }));
+  return {
+    request: {
+      sourceAsset: request.sourceAmount.asset,
+      amount: request.sourceAmount.amount,
+      destinationCountry: request.destCountry,
+      destinationCurrency: request.destAsset.replace(/^iso4217:/, ""),
+    },
+    options,
+    rejected,
+  };
 }

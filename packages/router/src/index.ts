@@ -274,9 +274,15 @@ export type {
 export {
   canonicalDecimal,
   compareDecimals,
+  evaluateRatePercentile,
   percentile,
   percentileRank,
   windowed,
+} from "./rate-percentile";
+export type {
+  EvaluateRatePercentileOptions,
+  RateHistoryEntry,
+  RatePercentileEvaluation,
 } from "./rate-percentile";
 export {
   DEFAULT_ESTIMATE_MARGIN_BPS,
@@ -325,4 +331,6 @@ export type {
   RoutePlan,
   RoutePlanningContext,
   RoutePlanningOptions,
+  SplitLegPlan,
+  SplitRoutePlan,
 } from "./plan-routes";

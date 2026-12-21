@@ -23,7 +23,21 @@ import {
 
 export { type SettlementRef, settlementId };
 export { Sep10Client, jwtExpiryMs, type Sep10Signer } from "./sep10";
-export { Sep12ComplianceCheck, type Sep12ComplianceCheckOptions } from "./sep12";
+export {
+  Sep12ComplianceCheck,
+  buildSep12MultipartBody,
+  validateSep12Attachment,
+  parseSep12CustomerStatus,
+  type Sep12MissingField,
+  type Sep12ParsedCustomerStatus,
+  type Sep12ProvidedField,
+  type Sep12RawStatus,
+  SEP12_ALLOWED_MIME_TYPES,
+  SEP12_MAX_ATTACHMENT_BYTES,
+  type Sep12AllowedMimeType,
+  type Sep12BinaryAttachment,
+  type Sep12ComplianceCheckOptions,
+} from "./sep12";
 export type { ComplianceMethod };
 export {
   createExporterRegistry,
@@ -818,6 +832,7 @@ export function createMockAdapter(opts: MockAdapterOptions = {}): AnchorAdapter 
     string,
     Pick<TransactionStatus, "amountIn" | "depositAddress" | "memo" | "memoType">
   >();
+  const openedByKey = new Map<string, OpenTransaction>();
   return {
     name,
     capabilities() {
@@ -848,7 +863,9 @@ export function createMockAdapter(opts: MockAdapterOptions = {}): AnchorAdapter 
     async ensureCompliance() {
       return ok<KycResult>({ status: opts.kyc ?? "accepted", customerId: "cust_mock" });
     },
-    async openTransaction(_intent, quote) {
+    async openTransaction(intent, quote) {
+      const existing = openedByKey.get(intent.idempotencyKey);
+      if (existing) return ok(existing);
       const instructions: DepositInstructions = opts.instructions ?? {
         kind: "stellar_payment",
         to: "GMOCK000000000000000000000000000000000000000000000000",
@@ -862,6 +879,7 @@ export function createMockAdapter(opts: MockAdapterOptions = {}): AnchorAdapter 
         depositAddress: instructions.kind === "stellar_payment" ? instructions.to : undefined,
         memo: instructions.kind === "stellar_payment" ? instructions.memo : undefined,
       };
+      openedByKey.set(intent.idempotencyKey, tx);
       opened.set(tx.transactionId, {
         amountIn: quote.sourceAmount,
         depositAddress: tx.depositAddress,

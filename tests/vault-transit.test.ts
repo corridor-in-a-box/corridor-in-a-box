@@ -142,3 +142,67 @@ describe("VaultTransitSigner", () => {
     );
   });
 });
+
+describe("VaultTransitSigner key-version pinning & expectedPublicKey (#1009)", () => {
+  it("pins an explicit keyVersion and rejects mismatched expectedPublicKey", async () => {
+    const { generateKeyPairSync } = await import("node:crypto");
+    const { StrKey } = await import("@stellar/stellar-sdk");
+    const { VaultTransitSigner } = await import("@corridor/stellar");
+
+    const k1 = generateKeyPairSync("ed25519");
+    const k2 = generateKeyPairSync("ed25519");
+    const pem1 = k1.publicKey.export({ format: "pem", type: "spki" }).toString();
+    const pem2 = k2.publicKey.export({ format: "pem", type: "spki" }).toString();
+    const der1 = k1.publicKey.export({ format: "der", type: "spki" });
+    const der2 = k2.publicKey.export({ format: "der", type: "spki" });
+    const g1 = StrKey.encodeEd25519PublicKey(der1.subarray(12));
+    const g2 = StrKey.encodeEd25519PublicKey(der2.subarray(12));
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: {
+          type: "ed25519",
+          keys: {
+            "1": { public_key: pem1 },
+            "2": { public_key: pem2 },
+          },
+        },
+      }),
+    })) as unknown as typeof fetch;
+
+    try {
+      const pinned = await VaultTransitSigner.create({
+        address: "http://vault.test",
+        token: "tok",
+        keyName: "corridor",
+        keyVersion: 1,
+        expectedPublicKey: g1,
+      });
+      expect(pinned.publicKey).toBe(g1);
+
+      await expect(
+        VaultTransitSigner.create({
+          address: "http://vault.test",
+          token: "tok",
+          keyName: "corridor",
+          keyVersion: 2,
+          expectedPublicKey: g1,
+        }),
+      ).rejects.toThrow(`expected ${g1}, got ${g2}`);
+
+      await expect(
+        VaultTransitSigner.create({
+          address: "http://vault.test",
+          token: "tok",
+          keyName: "corridor",
+          keyVersion: 99,
+        }),
+      ).rejects.toThrow("does not contain version 99");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
