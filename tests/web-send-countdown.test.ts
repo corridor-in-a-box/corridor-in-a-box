@@ -4,6 +4,8 @@ import {
   QUOTE_WARNING_SECONDS,
   formatCountdown,
   isQuoteExpired,
+  quoteCountdownAnnouncement,
+  quoteCountdownMilestone,
   quoteSecondsLeft,
   sendBlockedBy,
 } from "../web/lib/send";
@@ -80,5 +82,32 @@ describe("expired quotes can't be sent (#687)", () => {
   it("never blocks an indicative or estimated price on time", () => {
     const indicative = option({ label: "indicative", rate: "1" });
     expect(sendBlockedBy({ ...base, option: indicative, nowMs: NOW + 10 ** 9 })).toBeNull();
+  });
+});
+
+describe("screen-reader countdown milestone announcements (#1045)", () => {
+  it("stays silent above the warning threshold to avoid per-second announcements", () => {
+    expect(quoteCountdownMilestone(undefined)).toBe("none");
+    expect(quoteCountdownMilestone(QUOTE_WARNING_SECONDS + 1)).toBe("none");
+    expect(quoteCountdownAnnouncement(QUOTE_WARNING_SECONDS + 1)).toBe("");
+    expect(quoteCountdownAnnouncement(120)).toBe("");
+  });
+
+  it("announces once when reaching the warning threshold (<= 30s) and stays stable across ticks", () => {
+    const atThreshold = quoteCountdownAnnouncement(QUOTE_WARNING_SECONDS);
+    const midWarning = quoteCountdownAnnouncement(15);
+    const lastSecond = quoteCountdownAnnouncement(1);
+    expect(quoteCountdownMilestone(QUOTE_WARNING_SECONDS)).toBe("warning");
+    expect(atThreshold).toContain(`${QUOTE_WARNING_SECONDS} seconds`);
+    expect(midWarning).toBe(atThreshold);
+    expect(lastSecond).toBe(atThreshold);
+  });
+
+  it("announces expiry at 0s and mentions Refresh quote", () => {
+    expect(quoteCountdownMilestone(0)).toBe("expired");
+    expect(quoteCountdownMilestone(-5)).toBe("expired");
+    const msg = quoteCountdownAnnouncement(0);
+    expect(msg).toContain("expired");
+    expect(msg).toContain("Refresh quote");
   });
 });

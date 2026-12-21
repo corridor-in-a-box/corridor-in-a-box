@@ -5,15 +5,20 @@
 //
 //   corridor validate <file.corridor.yaml>
 //   corridor plan     <file.corridor.yaml> [--json] [--registry [--network <testnet|public>]]
+//   corridor diff     <old.corridor.yaml> <new.corridor.yaml>
 //   corridor canary   <file.corridor.yaml> --amount <amount> [--network <public|testnet>] [--dry-run]
 //   corridor breaker  status [corridorId]
 //   corridor breaker  reset <corridorId> --reason "…"
 //   corridor routes   --amount <amount> --to <asset> --country <CC> [--network <testnet|public>] [--offline] [--json]
+//   corridor doctor   [--live [--network <testnet|public>]]
 //
 // `plan` is the cheap pre-flight: it tells you whether a corridor is actually
 // runnable (does the dest anchor expose SEP-31? a SEP-38 quote server?) before
 // you ever touch the network. `--registry` opts in to one network read: the dest
 // anchor's on-chain attestation, printed beside the manifest's own claim.
+//
+// `diff` compares two versions of a manifest by meaning and exits 3 when a
+// security-critical field changed, so CI can ask for a second look. See ./diff.ts.
 //
 // `canary` drives one tiny real payment through the full, gated stack:
 // Sep31Adapter + StellarSettlementSubmitter + the default gate + RegistryRouteResolver.
@@ -22,6 +27,9 @@
 // `breaker` is the other end: when a lane has halted itself, someone has to look
 // at why and then say so in writing before it will take money again. See
 // docs/operations.md.
+//
+// `doctor` checks this machine's setup: Node, the manifests, the environment and,
+// with --live, that Horizon, RPC and Postgres answer. See ./doctor.ts.
 
 import { loadCorridor, type Corridor } from "@corridor/manifest";
 import { isSettleableAmount } from "@corridor/types";
@@ -43,6 +51,7 @@ import {
   formatBreakerRecord,
   formatBreakerReset,
   formatBreakerTable,
+  formatBreakerWatch,
   openBreakerSession,
   parseBreakerArgs,
   type BreakerCommand,
@@ -52,6 +61,8 @@ import {
   loadAndValidateProfile,
   parseProfileArgs,
 } from "./profile.js";
+import { doctorCommand } from "./doctor.js";
+import { diffCorridors, formatCorridorDiff, hasCriticalChange } from "./diff";
 import { formatLintResult, lintCorridor } from "./lint";
 import { buildPlan, formatPlan, parsePlanArgs, type Plan, type PlanArgs } from "./plan.js";
 import {
@@ -60,16 +71,21 @@ import {
   type RegistryNetwork,
 } from "./plan-registry.js";
 import { routesCommand } from "./routes.js";
+import { keysCommand } from "./keys.js";
 
 /** The first line is the main usage text; the breaker help follows it. */
 const USAGE = [
   "usage: corridor <validate|plan|lint|canary|new> <file.corridor.yaml|domain> [options] | runs list --state held | resolve <key> --outcome <outcome> --note <text>",
   "       corridor plan <file.corridor.yaml> [--json] [--registry [--network testnet|public]]",
+  "       corridor diff <old.corridor.yaml> <new.corridor.yaml>",
   "       corridor profile validate <file.json> [--json]",
   "       corridor routes --amount <amount> --to <asset> --country <CC> [--from <asset>] [--labels …] [--network testnet|public] [--dir <dir>] [--offline] [--json]",
+  "       corridor doctor [--live [--network testnet|public]]",
   '       corridor breaker <status [corridorId] | reset <corridorId> --reason "…">',
   "       corridor new <domain> [--from-registry] [--source-asset <asset>] [--network <public|testnet>] [--out <file>] [--allow-not-runnable]",
   "       corridor new --from-registry <domain> [options]",
+  "       corridor keys check <domain> [--contract <C...>] [--network <testnet|public>] [--rpc <url>] [--json]",
+  "       corridor completion <bash|zsh|fish>",
   "",
   "corridor breaker — inspect and reopen halted lanes (reads DATABASE_URL):",
   BREAKER_USAGE,
@@ -79,6 +95,8 @@ const USAGE = [
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
 const EXIT_USAGE = 2;
+/** `diff` only: both manifests are valid and a security-critical field changed. */
+const EXIT_CRITICAL_CHANGE = 3;
 
 async function main(argv: string[]): Promise<number> {
   const [cmd] = argv;
@@ -91,6 +109,10 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === "new") return newCommand(argv.slice(1));
   if (cmd === "profile") return profileCommand(argv.slice(1));
   if (cmd === "routes") return routesCommand(argv.slice(1));
+  if (cmd === "doctor") return doctorCommand(argv.slice(1));
+  if (cmd === "completion") return completionCommand(argv.slice(1));
+  if (cmd === "diff") return diffCommand(argv.slice(1));
+  if (cmd === "keys") return keysCommand(argv.slice(1));
   if (!cmd || (cmd !== "validate" && cmd !== "plan" && cmd !== "lint" && cmd !== "canary")) {
     console.error(USAGE);
     return EXIT_USAGE;
@@ -261,6 +283,30 @@ async function main(argv: string[]): Promise<number> {
   return EXIT_OK;
 }
 
+function diffCommand(argv: string[]): number {
+  const [oldFile, newFile] = argv;
+  if (!oldFile || !newFile || argv.length > 2 || argv.some((a) => a.startsWith("--"))) {
+    console.error("usage: corridor diff <old.corridor.yaml> <new.corridor.yaml>");
+    return EXIT_USAGE;
+  }
+  const before = loadCorridor(oldFile);
+  const after = loadCorridor(newFile);
+  if (!before.ok || !after.ok) {
+    for (const [file, loaded] of [
+      [oldFile, before],
+      [newFile, after],
+    ] as const) {
+      if (!loaded.ok) {
+        console.error(`✗ ${file}: ${loaded.error.code}: ${loaded.error.message}`);
+      }
+    }
+    return EXIT_FAILED;
+  }
+  const changes = diffCorridors(before.value, after.value);
+  console.log(formatCorridorDiff(changes));
+  return hasCriticalChange(changes) ? EXIT_CRITICAL_CHANGE : EXIT_OK;
+}
+
 /**
  * `plan --registry`: the offline plan, then the registry's view of the dest
  * anchor. Informational only, so a failed read is a warning on stderr and the
@@ -302,6 +348,13 @@ async function breakerCommand(argv: string[]): Promise<number> {
     const command = parsed.command;
     if (command.kind === "status") {
       return await breakerStatus(store, command);
+    }
+    if (command.kind === "watch") {
+      const records = await store.list();
+      console.log(
+        formatBreakerWatch(records, { onlyHalted: command.onlyHalted, json: command.json }),
+      );
+      return EXIT_OK;
     }
     return await breakerReset(store, command);
   } finally {
@@ -391,6 +444,130 @@ async function withStore(
   } finally {
     await opened.close();
   }
+}
+
+const COMPLETION_COMMANDS = [
+  "validate",
+  "plan",
+  "lint",
+  "canary",
+  "new",
+  "runs",
+  "resolve",
+  "breaker",
+  "profile",
+  "routes",
+  "diff",
+  "keys",
+  "doctor",
+  "completion",
+] as const;
+
+const COMPLETION_FLAGS: Record<string, readonly string[]> = {
+  validate: [],
+  plan: ["--json", "--registry", "--network"],
+  lint: [],
+  canary: ["--amount", "--network", "--skip-doctor", "--write", "--dry-run"],
+  new: ["--from-registry", "--source-asset", "--network", "--out", "--allow-not-runnable"],
+  runs: ["list", "--state"],
+  resolve: ["--outcome", "--note"],
+  breaker: ["status", "reset", "--reason"],
+  profile: ["validate", "--json"],
+  routes: [
+    "--amount",
+    "--to",
+    "--country",
+    "--from",
+    "--labels",
+    "--network",
+    "--dir",
+    "--offline",
+    "--json",
+  ],
+  diff: [],
+  keys: ["check", "--contract", "--network", "--rpc", "--json"],
+  doctor: ["--live", "--network"],
+  completion: ["bash", "zsh", "fish"],
+};
+
+function generateCompletion(shell: "bash" | "zsh" | "fish"): string {
+  const cmds = COMPLETION_COMMANDS.join(" ");
+  if (shell === "bash") {
+    const cases = Object.entries(COMPLETION_FLAGS)
+      .map(
+        ([cmd, flags]) =>
+          `      ${cmd}) COMPREPLY=( $(compgen -W "${flags.join(" ")}" -- "$cur") ); return 0 ;;`,
+      )
+      .join("\n");
+    return [
+      "# bash completion for corridor",
+      "_corridor_completions() {",
+      '  local cur="${COMP_WORDS[COMP_CWORD]}"',
+      '  local cmd="${COMP_WORDS[1]}"',
+      "  if [[ $COMP_CWORD -eq 1 ]]; then",
+      `    COMPREPLY=( $(compgen -W "${cmds}" -- "$cur") )`,
+      "    return 0",
+      "  fi",
+      '  case "$cmd" in',
+      cases,
+      "  esac",
+      "}",
+      "complete -F _corridor_completions corridor",
+      "",
+    ].join("\n");
+  }
+
+  if (shell === "zsh") {
+    const cmdList = COMPLETION_COMMANDS.map((c) => `'${c}'`).join(" ");
+    const cases = Object.entries(COMPLETION_FLAGS)
+      .map(
+        ([cmd, flags]) => `    ${cmd}) _arguments ${flags.map((f) => `'${f}'`).join(" ")} ;;`,
+      )
+      .join("\n");
+    return [
+      "#compdef corridor",
+      "_corridor() {",
+      "  local -a commands",
+      `  commands=(${cmdList})`,
+      "  if (( CURRENT == 2 )); then",
+      "    _describe 'command' commands",
+      "    return",
+      "  fi",
+      '  case "$words[2]" in',
+      cases,
+      "  esac",
+      "}",
+      "compdef _corridor corridor",
+      "",
+    ].join("\n");
+  }
+
+  // fish
+  const lines = [
+    "# fish completion for corridor",
+    ...COMPLETION_COMMANDS.map(
+      (c) => `complete -c corridor -n "__fish_use_subcommand" -a "${c}"`,
+    ),
+    ...Object.entries(COMPLETION_FLAGS).flatMap(([cmd, flags]) =>
+      flags.map((f) =>
+        f.startsWith("--")
+          ? `complete -c corridor -n "__fish_seen_subcommand_from ${cmd}" -l "${f.slice(2)}"`
+          : `complete -c corridor -n "__fish_seen_subcommand_from ${cmd}" -a "${f}"`,
+      ),
+    ),
+    "",
+  ];
+  return lines.join("\n");
+}
+
+function completionCommand(args: string[]): number {
+  const [shell] = args;
+  if (shell !== "bash" && shell !== "zsh" && shell !== "fish") {
+    console.error("usage: corridor completion <bash|zsh|fish>");
+    return EXIT_USAGE;
+  }
+  process.stdout.write(generateCompletion(shell));
+  return EXIT_OK;
 }
 
 void main(process.argv.slice(2))
