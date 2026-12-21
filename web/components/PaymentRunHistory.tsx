@@ -25,7 +25,8 @@ export function PaymentRunHistory({ runs }: { runs: readonly PaymentRunSummary[]
     <section className="flex flex-col gap-4" aria-label="Payment run history">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-xl font-semibold tracking-tight">Recent runs</h2>
-        <div className="flex flex-wrap gap-2" role="group" aria-label="Filter runs by status">
+        <fieldset className="flex flex-wrap gap-2">
+          <legend className="sr-only">Filter runs by status</legend>
           {FILTERS.map((f) => {
             const active = filter === f;
             return (
@@ -44,15 +45,21 @@ export function PaymentRunHistory({ runs }: { runs: readonly PaymentRunSummary[]
               </button>
             );
           })}
-        </div>
+        </fieldset>
       </div>
 
       {hasTestnet && <TestnetBanner />}
 
       {visible.length === 0 ? (
         <Card className="text-sm text-secondary-text">
-          No payment runs match the <span className="font-medium text-primary-text">{filter}</span>{" "}
-          filter.
+          {runs.length === 0 ? (
+            "No payment runs recorded yet in this session."
+          ) : (
+            <>
+              No payment runs match the{" "}
+              <span className="font-medium text-primary-text">{filter}</span> filter.
+            </>
+          )}
         </Card>
       ) : (
         <div className="flex flex-col gap-3">
