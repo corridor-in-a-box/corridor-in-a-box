@@ -121,7 +121,7 @@ describe("payment run history filtering & state badges (#1047)", () => {
 
     expect(paymentStateBadgeVariant("completed")).toBe("success");
     expect(paymentStateBadgeVariant("held")).toBe("warning");
-    expect(paymentStateBadgeVariant("failed")).toBe("error");
+    expect(paymentStateBadgeVariant("failed")).toBe("danger");
     expect(paymentStateBadgeVariant("settling")).toBe("info");
   });
 });

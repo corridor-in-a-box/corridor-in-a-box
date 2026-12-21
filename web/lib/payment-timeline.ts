@@ -136,12 +136,12 @@ export function filterPaymentRuns(
  */
 export function paymentStateBadgeVariant(
   state: string,
-): "success" | "warning" | "error" | "info" {
+): "success" | "warning" | "danger" | "info" {
   const outcome = outcomeOf(state);
   if (outcome === "completed") return "success";
   if (outcome === "held" || outcome === "recovering" || outcome === "refund_pending") {
     return "warning";
   }
-  if (outcome === "failed" || outcome === "refunded") return "error";
+  if (outcome === "failed" || outcome === "refunded") return "danger";
   return "info";
 }
