@@ -701,8 +701,10 @@ export { liveness, LIVENESS_LABEL, type Liveness, type LivenessState } from "./l
 export {
   manifestFromProbe,
   manifestFromAttestation,
+  scaffoldCorridorManifest,
   attestsSep31,
   type ManifestFromProbeOptions,
   type ManifestFromAttestationOptions,
+  type ScaffoldCorridorManifestOptions,
   type AttestedAnchorData,
 } from "./scaffold";

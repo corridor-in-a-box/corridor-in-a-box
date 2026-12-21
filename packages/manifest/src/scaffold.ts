@@ -276,7 +276,10 @@ export function scaffoldCorridorManifest(opts: ScaffoldCorridorManifestOptions):
   const destName = opts.destName ?? opts.domain;
   const network = opts.network ?? "testnet";
   const assetIssuer =
-    opts.assetIssuer ?? "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+    opts.assetIssuer ??
+    (network === "testnet"
+      ? "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
+      : "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN");
   const sourceJurisdiction = opts.sourceJurisdiction ?? "US";
   const destJurisdiction = opts.destJurisdiction ?? "US";
   const transferUrl =
