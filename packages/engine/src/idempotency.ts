@@ -91,6 +91,8 @@ export interface StoredRun {
    * service.
    */
   readonly owner?: string;
+  /** Epoch milliseconds when this run was last persisted. */
+  updatedAt?: number;
 }
 
 export type ResolutionOutcome = "refunded-offchain" | "paid-out-manually" | "written-off";
@@ -163,12 +165,21 @@ export interface IdempotencyStore {
    * a store without it simply cannot be listed.
    */
   list?(query: ListQuery): Promise<RunPage>;
+  /**
+   * Non-blocking per-run lock used by background sweepers so two replicas do
+   * not reconcile or transition the same abandoned run concurrently.
+   */
+  withRunLock?<T>(
+    idempotencyKey: string,
+    fn: () => Promise<T>,
+  ): Promise<{ readonly acquired: true; readonly value: T } | { readonly acquired: false }>;
 }
 
 export class InMemoryIdempotencyStore implements IdempotencyStore {
   private readonly map = new Map<string, StoredRun>();
   private readonly resolutions = new Map<string, OutOfBandResolution>();
   private readonly createdAt = new Map<string, string>();
+  private readonly activeLocks = new Set<string>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -196,6 +207,7 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
       receivingDomain: existing?.receivingDomain ?? run.receivingDomain,
       routeProtocol: existing?.routeProtocol ?? run.routeProtocol,
       priceLabel: existing?.priceLabel ?? run.priceLabel,
+      updatedAt: this.now(),
     });
   }
 
@@ -204,8 +216,26 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
   async create(run: StoredRun): Promise<boolean> {
     if (this.map.has(run.idempotencyKey)) return false;
     this.stamp(run.idempotencyKey);
-    this.map.set(run.idempotencyKey, { ...run });
+    this.map.set(run.idempotencyKey, {
+      ...run,
+      updatedAt: run.updatedAt ?? this.now(),
+    });
     return true;
+  }
+
+  async withRunLock<T>(
+    idempotencyKey: string,
+    fn: () => Promise<T>,
+  ): Promise<{ readonly acquired: true; readonly value: T } | { readonly acquired: false }> {
+    if (this.activeLocks.has(idempotencyKey)) {
+      return { acquired: false };
+    }
+    this.activeLocks.add(idempotencyKey);
+    try {
+      return { acquired: true, value: await fn() };
+    } finally {
+      this.activeLocks.delete(idempotencyKey);
+    }
   }
 
   async listByState(

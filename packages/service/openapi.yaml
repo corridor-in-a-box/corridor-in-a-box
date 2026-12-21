@@ -174,7 +174,16 @@ paths:
         "413": { $ref: "#/components/responses/TooLarge" }
         "422": { $ref: "#/components/responses/EngineError" }
         "429": { $ref: "#/components/responses/RateLimited" }
-        "403": { $ref: "#/components/responses/EngineError" }
+        "403":
+          description: The key's scope does not allow payments, or the anchor refused the customer.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/Forbidden" }
+                  - { $ref: "#/components/schemas/EngineError" }
         "500": { $ref: "#/components/responses/EngineError" }
         "501": { $ref: "#/components/responses/EngineError" }
         "502": { $ref: "#/components/responses/EngineError" }
@@ -233,6 +242,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/InvalidBody" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "413": { $ref: "#/components/responses/TooLarge" }
         "422":
           description: "`sourceAmount.amount` is not a positive decimal."
@@ -339,7 +349,10 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      description: An API key. Required when the service is started with API keys.
+      description: |
+        An API key. Required when the service is started with API keys. A key may carry a scope:
+        `read` (the GET routes), `pay` (also `POST /payments` and `POST /routes`) or `admin`
+        (everything). A key without one is `admin`. Too weak a scope answers 403.
   headers:
     RequestId:
       description: Correlates the response with the log lines the request produced.
@@ -357,6 +370,13 @@ components:
             additionalProperties: false
             properties:
               error: { const: unauthorized }
+    Forbidden:
+      description: The API key is valid but its scope does not allow this.
+      headers:
+        x-request-id: { $ref: "#/components/headers/RequestId" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Forbidden" }
     RateLimited:
       description: The client's token bucket is empty.
       headers:
@@ -386,6 +406,13 @@ components:
               - { $ref: "#/components/schemas/AmountInvalid" }
               - { $ref: "#/components/schemas/RouteOptionInvalid" }
   schemas:
+    Forbidden:
+      type: object
+      required: [error, requiredScope]
+      additionalProperties: false
+      properties:
+        error: { const: forbidden }
+        requiredScope: { type: string, enum: [read, pay, admin] }
     Money:
       type: object
       required: [asset, amount]

@@ -167,6 +167,7 @@ interface Row {
   owner: string | null;
   settlement: string | null;
   estimate_gap: string | null;
+  updated_at?: Date | string | null;
 }
 
 function toRun(r: Row): StoredRun {
@@ -215,6 +216,7 @@ function toRun(r: Row): StoredRun {
     owner: r.owner ?? undefined,
     settlement: r.settlement ? JSON.parse(r.settlement) : undefined,
     estimateGap: r.estimate_gap ?? undefined,
+    updatedAt: r.updated_at ? new Date(r.updated_at).getTime() : undefined,
   };
 }
 
@@ -286,7 +288,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
               quote_id, quote_expires_at, quote_firm, settlement_amount,
               stellar_tx_hash, settlement_kind, settlement_ref, deposit_address, memo, memo_type,
               refund_id, last_error, owner, settlement, manifest_hash,
-              receiving_domain, route_protocol, price_label, estimate_gap
+              receiving_domain, route_protocol, price_label, estimate_gap, updated_at
          from corridor_runs where idempotency_key = $1`,
       [key],
     );
@@ -307,7 +309,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
     const result = await this.db.query<Row>(
       `select idempotency_key, corridor_id, state, version, transaction_id, source_transaction_id,
               quote_id, stellar_tx_hash, settlement_kind, settlement_ref, refund_id, last_error, owner, manifest_hash,
-              receiving_domain, route_protocol, price_label, estimate_gap
+              receiving_domain, route_protocol, price_label, estimate_gap, updated_at
          from corridor_runs where state = $1 ${corridor}
         order by updated_at desc, idempotency_key asc limit ${limitParam}`,
       params,
@@ -493,5 +495,39 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
         run.estimateGap ?? null,
       ],
     );
+  }
+
+  /**
+   * Acquire a non-blocking Postgres advisory lock keyed to `idempotencyKey` for
+   * the duration of `fn`. Uses a dedicated pooled client when `db.connect()` is
+   * available so lock and unlock always share one session.
+   */
+  async withRunLock<T>(
+    idempotencyKey: string,
+    fn: () => Promise<T>,
+  ): Promise<{ readonly acquired: true; readonly value: T } | { readonly acquired: false }> {
+    const pool = this.db as Queryable & {
+      connect?: () => Promise<Queryable & { release: () => void }>;
+    };
+    const client = pool.connect ? await pool.connect() : this.db;
+    const release = pool.connect
+      ? (client as Queryable & { release: () => void }).release
+      : null;
+    try {
+      const locked = await client.query<{ locked: boolean }>(
+        `select pg_try_advisory_lock(hashtext($1)) as locked`,
+        [idempotencyKey],
+      );
+      if (!locked.rows[0]?.locked) {
+        return { acquired: false };
+      }
+      try {
+        return { acquired: true, value: await fn() };
+      } finally {
+        await client.query(`select pg_advisory_unlock(hashtext($1))`, [idempotencyKey]);
+      }
+    } finally {
+      release?.call(client);
+    }
   }
 }

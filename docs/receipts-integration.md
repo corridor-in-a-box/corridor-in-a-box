@@ -101,8 +101,9 @@ The business submits with its own key; the project never signs for it (#925,
 #935). The receipts contract accepts a receipt only if the anchor key bound to
 that domain signed the exact bytes.
 
-Which fields may go on chain waits for the privacy review (#957). Until it
-decides, do not publish receipts from real customers.
+What may go on chain is proposed in
+[receipts-privacy.md](receipts-privacy.md) (#957) and still needs sign-off. Until
+then, do not publish receipts from real customers.
 
 ## What each provenance means
 
@@ -129,8 +130,9 @@ signs its `GET /transaction` responses, as the draft SEP proposes, those become
 ## Before you rely on it
 
 - **Check that the anchor signs.** A receipt is only `anchor-signed` if the anchor
-  sends signed callbacks to you. Whether SDF's test anchor does so for a client it
-  has not registered is still being checked (#949).
+  sends signed callbacks to you. SDF's test anchor sent no
+  callbacks when this was checked (#949, see
+  [testanchor-callbacks.md](testanchor-callbacks.md)).
 - **Failed transfers get receipts too.** Error, refunded and expired transfers
   produce receipts, so the record does not only show successes (#926).
 - **The fair rate is context.** A receipt can also show the rate a public oracle

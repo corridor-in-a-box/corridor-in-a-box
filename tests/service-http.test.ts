@@ -24,6 +24,7 @@ import {
 import {
   createService,
   gracefulShutdown,
+  type ApiKey,
   type Service,
   type ServiceOptions,
 } from "@corridor/service";
@@ -312,6 +313,91 @@ describe("service over HTTP: auth and tenancy", () => {
     });
     expect(intruder.status).toBe(404);
     expect(JSON.parse(intruder.body)).toEqual({ error: "not found" });
+  });
+});
+
+describe("service over HTTP: API key scopes (#1026)", () => {
+  const apiKeys = () =>
+    new Map<string, ApiKey>([
+      ["dashboard", { secret: "s-read", tenant: "acme", scope: "read" }],
+      ["checkout", { secret: "s-pay", tenant: "acme", scope: "pay" }],
+      ["operator", { secret: "s-admin", tenant: "acme", scope: "admin" }],
+      ["legacy", { secret: "s-none", tenant: "acme" }],
+    ]);
+  const pay = (port: number, secret: string, key: string) =>
+    call(port, "POST", "/payments", {
+      headers: { "content-type": "application/json", ...bearer(secret) },
+      body: JSON.stringify(intentBody(key)),
+    });
+
+  it("403s a read key on POST /payments, runs nothing and logs the key id", async () => {
+    const logged: unknown[] = [];
+    const store = new InMemoryIdempotencyStore();
+    const { port } = await serve({
+      apiKeys: apiKeys(),
+      deps: deps({
+        idempotency: store,
+        logger: { log: (...entry) => void logged.push(entry) },
+      }),
+    });
+
+    const res = await pay(port, "s-read", "scope-read");
+    expect(res.status).toBe(403);
+    expect(JSON.parse(res.body)).toEqual({ error: "forbidden", requiredScope: "pay" });
+    expect(await store.get("scope-read")).toBeUndefined();
+    expect(logged).toContainEqual([
+      "warn",
+      "corridor.service.forbidden",
+      expect.objectContaining({ keyId: "dashboard", scope: "read", requiredScope: "pay" }),
+    ]);
+    expect(JSON.stringify(logged)).not.toContain("s-read");
+  });
+
+  it("lets pay, admin and unscoped keys pay, and a read key see their runs", async () => {
+    const { port } = await serve({ apiKeys: apiKeys() });
+    for (const secret of ["s-pay", "s-admin", "s-none"]) {
+      expect((await pay(port, secret, `scope-${secret}`)).status, secret).toBe(200);
+      const seen = await call(port, "GET", `/payments/scope-${secret}`, {
+        headers: bearer("s-read"),
+      });
+      expect(seen.status, secret).toBe(200);
+    }
+    const list = await call(port, "GET", "/payments", { headers: bearer("s-read") });
+    expect(list.status).toBe(200);
+  });
+
+  it("needs pay to plan a route", async () => {
+    const { port } = await serve({ apiKeys: apiKeys() });
+    const plan = (secret: string) =>
+      call(port, "POST", "/routes", { ...json({}), headers: bearer(secret) });
+    expect((await plan("s-read")).status).toBe(403);
+    // Past the scope check: this service has no planner configured.
+    expect((await plan("s-pay")).status).toBe(501);
+  });
+
+  it("keeps a breaker reset, or any other write, to admin keys", async () => {
+    const { port } = await serve({ apiKeys: apiKeys() });
+    const reset = (secret: string) =>
+      call(port, "POST", "/breakers/test/reset", { headers: bearer(secret) });
+    for (const secret of ["s-read", "s-pay"]) {
+      const res = await reset(secret);
+      expect(res.status, secret).toBe(403);
+      expect(JSON.parse(res.body)).toEqual({ error: "forbidden", requiredScope: "admin" });
+    }
+    // Admin gets past the check to the router, which has no such route today.
+    for (const secret of ["s-admin", "s-none"]) {
+      expect((await reset(secret)).status, secret).toBe(404);
+    }
+  });
+
+  it("does not judge an anchor callback by scope", async () => {
+    const { port } = await serve({ apiKeys: apiKeys() });
+    const res = await call(port, "POST", "/callbacks/sep31/test", {
+      ...json({}),
+      headers: bearer("s-read"),
+    });
+    expect(res.status).toBe(401);
+    expect(JSON.parse(res.body)).toEqual({ error: "missing signature header" });
   });
 });
 

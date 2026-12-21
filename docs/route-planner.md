@@ -252,6 +252,24 @@ The full contract, and `checkPlannerContract` / `expectPlannerContract` for
 asserting the suite fails a broken planner, are in
 [Conformance: `describePlannerContract`](route-resolver.md#conformance-describeplannercontract).
 
+#### Replaying a recorded plan
+
+`replayRoutePlan(snapshot)`, from the same entry point, runs `planRoutes()` offline
+on recorded inputs and lists where the winner or the dropped routes differ from the
+recorded ones. `replay.scores` gives the reasons behind each rank. A snapshot is one JSON document (`RoutePlanSnapshot`): the request,
+the manifests, attestations, quotes, breaker records and the planner's own `now`,
+which decides whether a proof is still valid.
+
+```ts
+const replay = await replayRoutePlan(JSON.parse(readFileSync("plan.json", "utf8")));
+expect(replay.differences).toEqual([]);
+```
+
+It throws when the planner asks for something the snapshot does not hold, rather
+than reading the network or reporting the gap as a dropped route. When a ranking
+change is intended, copy `replay.actual` into the snapshot's `expected`. Two
+snapshots are in `tests/fixtures/route-plans/`.
+
 ### 3. Hand the choice to the engine
 
 The planner chooses; the engine pays. What exists today to connect the two:
