@@ -1604,4 +1604,142 @@ describe("amountRangeCheck gate check (sep31.amount.range)", () => {
     expect(caps.quotes).toEqual(["sep38_firm"]);
     expect(caps.kyc).toBe("sep12");
   });
+
+  it("openedTxCheck rejects missing depositAddress in strict mode and names the field", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+    const check = openedTxCheck(
+      {
+        getTransaction: async () =>
+          ok({
+            id: "tx-1",
+            status: "pending_sender",
+            settled: false,
+            amount: "100",
+            asset: "USDC",
+            memoType: "text",
+          } as TransactionStatus & ReportedTransactionFields),
+      },
+      { strict: true },
+    );
+
+    const result = await check.run(testGateContext(c, "100"));
+    expect(result.passed).toBe(false);
+    expect(result.code).toBe("PRESETTLE_TX_MISMATCH");
+    expect(result.detail).toContain("depositAddress");
+  });
+
+  it("openedTxCheck rejects unsupported memoType, mismatched asset, and amount discrepancies without leaking PII", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+    const secretMemo = "sensitive-customer-memo-987654321";
+    const otherDeposit = "GOTHERDEPOSITACCOUNTSECRET1234567890";
+    const check = openedTxCheck({
+      getTransaction: async () =>
+        ok({
+          id: "tx-1",
+          status: "pending_sender",
+          settled: false,
+          amount: "105.00",
+          asset: "EURC",
+          depositAddress: otherDeposit,
+          memo: secretMemo,
+          memoType: "return",
+        } as unknown as TransactionStatus & ReportedTransactionFields),
+    });
+
+    const result = await check.run(testGateContext(c, "100"));
+    expect(result.passed).toBe(false);
+    expect(result.code).toBe("PRESETTLE_TX_MISMATCH");
+    expect(result.detail).toContain("amount");
+    expect(result.detail).toContain("asset");
+    expect(result.detail).toContain("depositAddress");
+    expect(result.detail).toContain("memoType");
+    expect(result.detail).not.toContain(secretMemo);
+    expect(result.detail).not.toContain(otherDeposit);
+  });
+
+  it("openedTxCheck rejects unparseable amount_in and unexpected status", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+
+    const badAmount = openedTxCheck({
+      getTransaction: async () =>
+        ok({
+          id: "tx-1",
+          status: "pending_sender",
+          settled: false,
+          amount: "NaN-amount",
+          asset: "USDC",
+          depositAddress: "GDEPOSIT",
+          memoType: "text",
+        } as TransactionStatus & ReportedTransactionFields),
+    });
+    const r1 = await badAmount.run(testGateContext(c, "100"));
+    expect(r1.passed).toBe(false);
+    expect(r1.code).toBe("PRESETTLE_TX_MISMATCH");
+    expect(r1.detail).toContain("amount");
+
+    const badStatus = openedTxCheck({
+      getTransaction: async () =>
+        ok({
+          id: "tx-1",
+          status: "pending_receiver",
+          settled: false,
+        }),
+    });
+    const r2 = await badStatus.run(testGateContext(c, "100"));
+    expect(r2.passed).toBe(false);
+    expect(r2.code).toBe("PRESETTLE_TX_MISMATCH");
+    expect(r2.detail).toContain("status");
+  });
+
+  it("enforces exact 7-decimal and large-notional min/max boundaries without float drift", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+    const min = "0.1000000";
+    const max = "9007199254740993.0000001";
+    const check = amountRangeCheck({
+      getInfo: async () => ok({ receive: { USDC: { minAmount: min, maxAmount: max } } }),
+    });
+
+    await expect(check.run(testGateContext(c, min))).resolves.toMatchObject({ passed: true });
+    await expect(check.run(testGateContext(c, max))).resolves.toMatchObject({ passed: true });
+
+    const belowMin = await check.run(testGateContext(c, "0.0999999"));
+    expect(belowMin.passed).toBe(false);
+    expect(belowMin.code).toBe("PRESETTLE_AMOUNT_OUT_OF_RANGE");
+
+    const aboveMax = await check.run(testGateContext(c, "9007199254740993.0000002"));
+    expect(aboveMax.passed).toBe(false);
+    expect(aboveMax.code).toBe("PRESETTLE_AMOUNT_OUT_OF_RANGE");
+  });
+
+  it("handles open-ended bounds when only min_amount or only max_amount is defined", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+
+    const minOnly = amountRangeCheck({
+      getInfo: async () => ok({ receive: { USDC: { minAmount: "10.0000001" } } }),
+    });
+    await expect(minOnly.run(testGateContext(c, "10.0000000"))).resolves.toMatchObject({
+      passed: false,
+      code: "PRESETTLE_AMOUNT_OUT_OF_RANGE",
+    });
+    await expect(minOnly.run(testGateContext(c, "10.0000001"))).resolves.toMatchObject({
+      passed: true,
+    });
+    await expect(
+      minOnly.run(testGateContext(c, "999999999999999.9999999")),
+    ).resolves.toMatchObject({ passed: true });
+
+    const maxOnly = amountRangeCheck({
+      getInfo: async () => ok({ receive: { USDC: { maxAmount: "100.0000001" } } }),
+    });
+    await expect(maxOnly.run(testGateContext(c, "0.0000001"))).resolves.toMatchObject({
+      passed: true,
+    });
+    await expect(maxOnly.run(testGateContext(c, "100.0000001"))).resolves.toMatchObject({
+      passed: true,
+    });
+    await expect(maxOnly.run(testGateContext(c, "100.0000002"))).resolves.toMatchObject({
+      passed: false,
+      code: "PRESETTLE_AMOUNT_OUT_OF_RANGE",
+    });
+  });
 });

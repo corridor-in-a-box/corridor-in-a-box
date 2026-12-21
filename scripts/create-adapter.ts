@@ -22,13 +22,19 @@ const REPO_URL = "git+https://github.com/corridor-in-a-box/corridor-in-a-box.git
 export interface CreateAdapterArgs {
   id?: string;
   dir?: string;
+  force?: boolean;
 }
 
 export function parseArgs(argv: readonly string[]): CreateAdapterArgs {
   const args: CreateAdapterArgs = {};
   for (let i = 0; i < argv.length; i++) {
-    const [flag, inline] = argv[i]!.split(/=(.*)/s, 2) as [string, string | undefined];
-    if (flag !== "--id" && flag !== "--dir") throw new Error(`unknown argument: ${argv[i]}`);
+    const raw = argv[i]!;
+    if (raw === "--force") {
+      args.force = true;
+      continue;
+    }
+    const [flag, inline] = raw.split(/=(.*)/s, 2) as [string, string | undefined];
+    if (flag !== "--id" && flag !== "--dir") throw new Error(`unknown argument: ${raw}`);
     const value = inline ?? argv[++i];
     if (value === undefined || value === "" || value.startsWith("--")) {
       throw new Error(`${flag} needs a value`);
@@ -50,6 +56,8 @@ export interface CreateAdapterOptions {
   /** Where to write the package. Default `packages/adapter-<id>` under `repoRoot`. */
   dir?: string;
   repoRoot?: string;
+  /** Overwrite an existing directory when true. Default false. */
+  force?: boolean;
 }
 
 export interface CreateAdapterResult {
@@ -68,7 +76,9 @@ export function createAdapter(opts: CreateAdapterOptions): CreateAdapterResult {
   }
   const repoRoot = opts.repoRoot ?? REPO_ROOT;
   const dir = resolve(opts.dir ?? join(repoRoot, "packages", `adapter-${id}`));
-  if (existsSync(dir)) throw new Error(`refusing to overwrite existing path: ${dir}`);
+  if (existsSync(dir) && !opts.force) {
+    throw new Error(`refusing to overwrite existing path: ${dir} (pass --force to overwrite)`);
+  }
 
   const inRepo = relative(repoRoot, dir);
   const directory =
@@ -91,6 +101,10 @@ export function createAdapter(opts: CreateAdapterOptions): CreateAdapterResult {
     engines: { node: ">=22" },
     exports: { ".": "./src/index.ts" },
     main: "./src/index.ts",
+    scripts: {
+      build: "tsup",
+      test: "vitest run",
+    },
     dependencies: {
       "@corridor/adapter-kit": "workspace:*",
       "@corridor/manifest": "workspace:*",
@@ -100,6 +114,8 @@ export function createAdapter(opts: CreateAdapterOptions): CreateAdapterResult {
 
   const files: Record<string, string> = {
     "package.json": JSON.stringify(pkg, null, 2) + "\n",
+    "tsup.config.ts": tsupTemplate(),
+    [`${id}.corridor.yaml`]: manifestTemplate(id),
     "src/index.ts": indexTemplate(id, className),
     "src/fixture.ts": fixtureTemplate(id),
     "src/adapter.test.ts": testTemplate(id, className),
@@ -278,11 +294,64 @@ See \`docs/adapters.md\` for the contract and \`examples/adapters/http-stub\` fo
 `;
 }
 
+function tsupTemplate(): string {
+  return `import { defineConfig } from "tsup";
+
+export default defineConfig({
+  entry: ["src/index.ts"],
+  format: ["esm"],
+  dts: true,
+  clean: true,
+});
+`;
+}
+
+function manifestTemplate(id: string): string {
+  return `id: ${id}-test
+source:
+  name: Source
+  asset: USDC
+  endpoints:
+    home_domain: source.example
+dest:
+  name: ${id}
+  asset: iso4217:XTS
+  protocol: custom:${id}
+  endpoints:
+    home_domain: ${id}.example
+    base_url: https://${id}.example
+fx:
+  path:
+    - XTS
+    - USDC
+    - XTS
+  quote_source: native
+  who_holds_risk: receiving_anchor
+  quote_ttl_seconds: 60
+compliance:
+  source_jurisdiction: US
+  dest_jurisdiction: US
+  travel_rule_profile: default
+settlement:
+  bridge_asset: USDC
+  network: testnet
+  asset_issuer: GEXAMPLESTUBISSUERACCOUNT2222222222222222222222222222222
+recovery:
+  max_retries: 3
+  timeout_seconds: 900
+  rollback: refund_sender
+`;
+}
+
 function main(argv: readonly string[]): number {
   try {
-    const { id, dir } = parseArgs(argv);
+    const { id, dir, force } = parseArgs(argv);
     if (!id) throw new Error("--id <slug> is required");
-    const result = createAdapter({ id, ...(dir !== undefined && { dir }) });
+    const result = createAdapter({
+      id,
+      ...(dir !== undefined && { dir }),
+      ...(force && { force }),
+    });
     console.log(`created ${result.dir}`);
     for (const f of result.files) console.log(`  ${f}`);
     console.log("\nNext: pnpm install, then implement the verbs in src/index.ts.");
