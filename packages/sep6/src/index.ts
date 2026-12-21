@@ -1099,7 +1099,8 @@ export async function estimateSep6Fee(
   }
 
   if (info.fee?.enabled && opts.transferServer) {
-    const base = opts.transferServer.replace(/\/+$/, "");
+    let base = opts.transferServer;
+    while (base.endsWith("/")) base = base.slice(0, -1);
     const params = new URLSearchParams({
       operation: op,
       asset_code: assetCode,
