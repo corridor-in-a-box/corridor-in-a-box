@@ -148,3 +148,71 @@ export function loadFleet(path: string = DEFAULT_FLEET_PATH): AnchorFleet {
   const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
   return parseFleet(raw);
 }
+
+export interface ProbeFleetOptions<T> {
+  /** Max concurrent in-flight probes. Default 5. */
+  readonly concurrency?: number;
+  /** Minimum politeness delay (ms) between consecutive probes to the same host. Default 0. */
+  readonly perHostDelayMs?: number;
+  /** Injectable sleep function for deterministic testing. */
+  readonly sleep?: (ms: number) => Promise<void>;
+  /** Injectable clock (ms) for deterministic testing. */
+  readonly now?: () => number;
+  /** Probe runner invoked once per domain. */
+  readonly probe: (domain: string) => Promise<T>;
+}
+
+/**
+ * Probe a list of anchor domains with bounded concurrency and optional
+ * per-host politeness delay, returning results in the exact input order.
+ */
+export async function probeFleet<T>(
+  domains: readonly string[],
+  opts: ProbeFleetOptions<T>,
+): Promise<T[]> {
+  if (domains.length === 0) return [];
+  const concurrency = Math.max(1, Math.floor(opts.concurrency ?? 5));
+  const perHostDelayMs = Math.max(0, Math.floor(opts.perHostDelayMs ?? 0));
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = opts.now ?? (() => Date.now());
+
+  const results = new Array<T>(domains.length);
+  const hostGate = new Map<string, Promise<void>>();
+  const lastHostAt = new Map<string, number>();
+  let nextIndex = 0;
+
+  async function waitForHostSlot(host: string): Promise<void> {
+    if (perHostDelayMs <= 0) return;
+    const prev = hostGate.get(host) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((r) => {
+      release = r;
+    });
+    hostGate.set(host, current);
+    await prev;
+    try {
+      const last = lastHostAt.get(host);
+      if (last !== undefined) {
+        const wait = perHostDelayMs - (now() - last);
+        if (wait > 0) await sleep(wait);
+      }
+      lastHostAt.set(host, now());
+    } finally {
+      release();
+    }
+  }
+
+  async function worker(): Promise<void> {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= domains.length) return;
+      const domain = domains[idx]!;
+      await waitForHostSlot(domain.toLowerCase());
+      results[idx] = await opts.probe(domain);
+    }
+  }
+
+  const workerCount = Math.min(concurrency, domains.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}

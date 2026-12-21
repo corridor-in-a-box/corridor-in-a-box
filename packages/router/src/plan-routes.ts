@@ -41,7 +41,9 @@ import { reliability, type ReliabilityRunStore } from "./reliability";
 import {
   applyPrice,
   compareAmounts,
+  fromScaled,
   isSettleableAmount,
+  toScaled,
   type Money,
   type PaymentIntent,
 } from "@corridor/types";
@@ -110,10 +112,24 @@ export interface DroppedRoute {
   readonly reason: string;
 }
 
+/** One leg of a proposed multi-anchor split plan. */
+export interface SplitLegPlan {
+  readonly sourceAmount: Money;
+  readonly option: PlannedRouteOption;
+}
+
+/** Deterministic multi-anchor split proposal when no single corridor fits. */
+export interface SplitRoutePlan {
+  readonly totalSourceAmount: Money;
+  readonly legs: readonly SplitLegPlan[];
+}
+
 /** What POST /routes returns: ranked offers, then everything ruled out. */
 export interface RoutePlan {
   readonly offered: readonly PlannedRouteOption[];
   readonly dropped: readonly DroppedRoute[];
+  readonly splitPlan?: SplitRoutePlan;
+  readonly splitReason?: string;
 }
 
 /** Engine-side context the planner reads but does not own. */
@@ -496,5 +512,166 @@ export async function planRoutes(
     };
   });
 
+  if (offered.length === 0 && req.allowSplit) {
+    const split = await planSplitRoutes(req, evidence.kept, opts, ctx, nowMs);
+    return {
+      offered,
+      dropped,
+      ...(split.splitPlan ? { splitPlan: split.splitPlan } : {}),
+      ...(split.splitReason ? { splitReason: split.splitReason } : {}),
+    };
+  }
+
   return { offered, dropped };
+}
+
+interface SplitAllocationCandidate {
+  readonly candidate: Candidate;
+  readonly minScaled: bigint;
+  readonly maxScaled: bigint;
+}
+
+async function planSplitRoutes(
+  req: RouteRequest,
+  evidenceKept: readonly Candidate[],
+  opts: RoutePlanningOptions,
+  ctx: RoutePlanningContext,
+  nowMs: number,
+): Promise<{ splitPlan?: SplitRoutePlan; splitReason?: string }> {
+  const maxLegs = Math.floor(req.allowSplit?.maxLegs ?? 0);
+  if (!Number.isFinite(maxLegs) || maxLegs < 2) {
+    return { splitReason: "allowSplit.maxLegs must be at least 2" };
+  }
+
+  const totalScaledRes = toScaled(req.sourceAmount.amount);
+  if (!totalScaledRes.ok || totalScaledRes.value <= 0n) {
+    return { splitReason: "sourceAmount must be a positive decimal" };
+  }
+  const totalScaled = totalScaledRes.value;
+
+  let healthyPool: readonly Candidate[] = evidenceKept;
+  if (ctx.health) {
+    const breaker = await filterByCircuitBreaker(evidenceKept, ctx.health);
+    healthyPool = breaker.offered;
+  }
+
+  // Distinct anchors only: keep at most one corridor per receivingDomain, picking
+  // the highest capacity (then deterministic corridorId) so two legs never hit
+  // the same anchor.
+  const byDomain = new Map<string, SplitAllocationCandidate>();
+  for (const c of healthyPool) {
+    const maxStr = effectiveMax(c.corridor, nowMs, ctx.unprovenMaxAmount);
+    if (!maxStr) continue;
+    const maxScaledRes = toScaled(maxStr);
+    if (!maxScaledRes.ok || maxScaledRes.value <= 0n) continue;
+
+    const minStr = c.corridor.limits?.min_amount;
+    const minScaledRes =
+      minStr !== undefined ? toScaled(minStr) : { ok: true as const, value: 1n };
+    if (!minScaledRes.ok) continue;
+    const minScaled = minScaledRes.value > 0n ? minScaledRes.value : 1n;
+    if (minScaled > maxScaledRes.value) continue;
+
+    const domainKey = c.receivingDomain.toLowerCase();
+    const existing = byDomain.get(domainKey);
+    if (
+      !existing ||
+      maxScaledRes.value > existing.maxScaled ||
+      (maxScaledRes.value === existing.maxScaled &&
+        c.corridorId.localeCompare(existing.candidate.corridorId) < 0)
+    ) {
+      byDomain.set(domainKey, {
+        candidate: c,
+        minScaled,
+        maxScaled: maxScaledRes.value,
+      });
+    }
+  }
+
+  const distinct = [...byDomain.values()].sort((a, b) => {
+    if (a.maxScaled !== b.maxScaled) return a.maxScaled > b.maxScaled ? -1 : 1;
+    const domCmp = a.candidate.receivingDomain.localeCompare(b.candidate.receivingDomain);
+    return domCmp !== 0
+      ? domCmp
+      : a.candidate.corridorId.localeCompare(b.candidate.corridorId);
+  });
+
+  if (distinct.length < 2) {
+    return { splitReason: "fewer than 2 distinct eligible anchors available for split" };
+  }
+
+  const selected = distinct.slice(0, maxLegs);
+  const aggregateMax = selected.reduce((sum, item) => sum + item.maxScaled, 0n);
+  if (aggregateMax < totalScaled) {
+    return {
+      splitReason: `aggregate capacity across top ${selected.length} distinct anchors is below requested amount`,
+    };
+  }
+
+  // Greedy allocation in exact scaled stroops, then rebalance if the final leg
+  // falls below its min_amount.
+  const allocations: { item: SplitAllocationCandidate; amount: bigint }[] = [];
+  let remaining = totalScaled;
+  for (const item of selected) {
+    if (remaining <= 0n) break;
+    const take = remaining <= item.maxScaled ? remaining : item.maxScaled;
+    allocations.push({ item, amount: take });
+    remaining -= take;
+  }
+
+  const last = allocations[allocations.length - 1];
+  if (last && last.amount < last.item.minScaled) {
+    let deficit = last.item.minScaled - last.amount;
+    for (let i = allocations.length - 2; i >= 0 && deficit > 0n; i -= 1) {
+      const donor = allocations[i]!;
+      const slack = donor.amount - donor.item.minScaled;
+      if (slack > 0n) {
+        const shift = slack >= deficit ? deficit : slack;
+        donor.amount -= shift;
+        last.amount += shift;
+        deficit -= shift;
+      }
+    }
+    if (deficit > 0n) {
+      return {
+        splitReason:
+          "cannot satisfy per-leg min_amount constraints without exceeding max_amount",
+      };
+    }
+  }
+
+  // Re-filter and price every leg independently as its own request.
+  const legs: SplitLegPlan[] = [];
+  for (const alloc of allocations) {
+    const legAmount: Money = {
+      asset: req.sourceAmount.asset,
+      amount: fromScaled(alloc.amount),
+    };
+    const legPlan = await planRoutes(
+      {
+        ...req,
+        allowSplit: undefined,
+        sourceAmount: legAmount,
+      },
+      [alloc.item.candidate.corridor],
+      opts,
+      ctx,
+    );
+    const legOffer = legPlan.offered[0];
+    if (!legOffer) {
+      const reason =
+        legPlan.dropped[0]?.reason ?? "leg failed single-corridor filters/pricing";
+      return {
+        splitReason: `split leg ${alloc.item.candidate.corridorId} (${legAmount.amount}) rejected: ${reason}`,
+      };
+    }
+    legs.push({ sourceAmount: legAmount, option: legOffer });
+  }
+
+  return {
+    splitPlan: {
+      totalSourceAmount: req.sourceAmount,
+      legs,
+    },
+  };
 }

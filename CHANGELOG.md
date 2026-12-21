@@ -7,6 +7,49 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — design note on how the fair rate is worked out (#916)
+
+- `docs/receipts-fair-rate.md`: the promised, delivered and fair amounts, the all-in cost in
+  World Bank terms, a worked example and the caveats. Nothing is built yet.
+
+### Added — receipts guide for businesses and wallets (#960)
+
+- `docs/receipts-integration.md`: configuration, endpoints, CLI commands and the meaning of each
+  provenance, marking what exists today and which open issue adds the rest.
+
+### Added — threat model for signed receipts (#956)
+
+- `docs/threat-model.md` section 3.6 covers forgery, key compromise, replay, griefing and oracle manipulation for receipts, each marked mitigated, open or accepted.
+
+### Added — scoped API keys (#1026)
+
+- An entry in `CORRIDOR_API_KEYS` can end in `:read`, `:pay` or `:admin` (`scope` on an `ApiKey`). A `read` key can only use the GET routes, `pay` adds `POST /payments` and `POST /routes`, and any other write needs `admin`. A request over the key's scope answers 403 with the `requiredScope`. Keys without a scope stay `admin`.
+
+### Added — `corridor diff` (#1040)
+
+- `corridor diff <old.yaml> <new.yaml>` lists what changed between two manifests as `security-critical`, `pricing/limits` or `metadata`, and exits 3 when anything security-critical did.
+
+### Added — route plan replay (#991)
+
+- `replayRoutePlan(snapshot)` in `@corridor/router/testing` runs `planRoutes()` offline on recorded inputs and reports the winner diff and each offer's score breakdown. Two snapshots in `tests/fixtures/route-plans/` hold the current ranking in place.
+
+### Added — anchor suspensions in the registry (#971)
+
+- `suspend(domain, reason, suspended_until)` and `lift_suspension(domain)`, admin-only, and `suspension(domain)` to read the one in force. Reasons are `StaleToml`, `Sep31Down` and `AdminHold`. It ends at `suspended_until` by the ledger's clock, not by storage TTL, and existing records are untouched.
+- `AnchorRegistry.getSuspension()` decodes it. The deployed registry needs an upgrade first; until then it answers `null` and `pnpm preflight:registry` reports `registry.suspension` as missing without blocking attestations.
+
+### Added — testanchor callback finding (#949)
+
+- `pnpm record:callbacks` opens SEP-6 and SEP-24 deposits on SDF's test anchor and records every callback exactly as received. Run on 2026-12-17, none arrived: `docs/testanchor-callbacks.md`.
+
+### Added — receipts privacy proposal (#957)
+
+- `docs/receipts-privacy.md` classifies every SEP-6, SEP-24 and SEP-31 transaction field and proposes publishing a hash commitment on chain, never the body.
+
+### Added — receipts guide for anchors (#959)
+
+- `docs/receipts-for-anchors.md`: how an anchor enables callback signing, publishes `SIGNING_KEY` and rotates it, with the Anchor Platform settings for each step.
+
 ### Added — signed receipt types and schema (#842)
 
 - `@corridor/receipts` defines the shared `Receipt` type and Zod schema, including provenance, SEP status values and decimal-string `Money` amounts.
