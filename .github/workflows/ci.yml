@@ -91,6 +91,19 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
+      # web/ renders corridor data and the state list generated from the
+      # manifests and the engine. Fail fast when the committed copy has drifted.
+      - name: Check web/lib/generated is up to date
+        run: |
+          pnpm gen:web-data
+          if [ -n "$(git status --porcelain web/lib/generated)" ]; then
+            git diff web/lib/generated
+            echo "::error::web/lib/generated is stale. Run 'pnpm gen:web-data' and commit the result."
+            exit 1
+          fi
+      # Fast route-to-OpenAPI drift check before full build and coverage.
+      - name: Validate OpenAPI spec against service routes
+        run: pnpm exec vitest run tests/openapi.test.ts
       # Every library package builds to dist/ with type declarations, passes publint and
       # are-the-types-wrong, and the built output works from a plain Node ESM script.
       - run: pnpm build
@@ -110,15 +123,6 @@ jobs:
           path: coverage/lcov.info
           retention-days: 14
           if-no-files-found: ignore
-      # web/ renders corridor data and the state list generated from the
-      # manifests and the engine. Fail when the committed copy has drifted.
-      - name: Check web/lib/generated is up to date
-        run: |
-          pnpm gen:web-data
-          git diff --exit-code web/lib/generated || {
-            echo "::error::web/lib/generated is stale. Run 'pnpm gen:web-data' and commit the result."
-            exit 1
-          }
 
   # Flaky-test quarantine (tests/helpers/quarantine.ts). Runs only the blocks
   # tagged with quarantine(), each retried up to 3 times. Non-blocking by

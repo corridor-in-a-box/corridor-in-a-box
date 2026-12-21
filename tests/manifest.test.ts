@@ -3,6 +3,9 @@ import {
   liveness,
   loadCorridor,
   parseCorridor,
+  parseCorridorYaml,
+  extractManifestIssues,
+  suggestTopLevelKey,
   LIVENESS_LABEL,
   hashCorridor,
   manifestHash,
@@ -974,6 +977,108 @@ describe("limits", () => {
       expect(changedEndpoint.ok).toBe(true);
       if (changedEndpoint.ok) {
         expect(hashCorridor(changedEndpoint.value)).not.toBe(baseHash);
+      }
+    });
+  });
+
+  describe("YAML typo and line/field error hints (#1014)", () => {
+    it("suggests closest top-level key or dotted path for common typos", () => {
+      expect(suggestTopLevelKey("settlment")).toBe("settlement");
+      expect(suggestTopLevelKey("recieve")).toBe("dest");
+      expect(suggestTopLevelKey("quote_url")).toBe("dest.endpoints.quote_server");
+      expect(suggestTopLevelKey("complaince")).toBe("compliance");
+      expect(suggestTopLevelKey("completely_unrelated_key_xyz")).toBeUndefined();
+    });
+
+    it("rejects unknown top-level typo keys with did-you-mean hints and preserves ZodError cause", () => {
+      const { settlement: _s, ...withoutSettlement } = valid;
+      const r = parseCorridor({
+        ...withoutSettlement,
+        settlment: { network: "public", asset_issuer: "GISSUER" },
+      });
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error.code).toBe("MANIFEST_INVALID");
+        expect(r.error.message).toContain('settlment: unknown top-level key "settlment"');
+        expect(r.error.message).toContain('did you mean "settlement"?');
+        expect(r.error.cause).toMatchObject({ name: "ZodError" });
+        const issues = extractManifestIssues(
+          r.error.cause as Parameters<typeof extractManifestIssues>[0],
+        );
+        expect(
+          issues.some((i) => i.path === "settlment" && i.suggestion === "settlement"),
+        ).toBe(true);
+      }
+    });
+
+    it("gives actionable hints for misplaced keys like recieve and quote_url", () => {
+      const r = parseCorridor({
+        ...valid,
+        recieve: { name: "D" },
+        quote_url: "https://d.example/sep38",
+      });
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error.code).toBe("MANIFEST_INVALID");
+        expect(r.error.message).toContain('did you mean "dest"?');
+        expect(r.error.message).toContain('did you mean "dest.endpoints.quote_server"?');
+      }
+    });
+
+    it("lists allowed top-level keys when an unknown key has no close match", () => {
+      const r = parseCorridor({ ...valid, zzzz_custom_flag: true });
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error.message).toContain('unknown top-level key "zzzz_custom_flag"');
+        expect(r.error.message).toContain("allowed:");
+        expect(r.error.message).toContain("settlement");
+      }
+    });
+
+    it("includes YAML line numbers and dotted paths for invalid YAML manifests", () => {
+      const yamlText = [
+        "id: sample",
+        "source:",
+        "  name: S",
+        "  asset: USDC",
+        "dest:",
+        "  protocol: sep31",
+        "  name: D",
+        "  asset: iso4217:ARS",
+        "  endpoints:",
+        "    home_domain: d.example",
+        "fx:",
+        "  path:",
+        "    - ARS",
+        "  who_holds_risk: receiving_anchor",
+        "compliance:",
+        "  source_jurisdiction: AR",
+        "  dest_jurisdiction: AR",
+        "settlment:",
+        "  network: public",
+        "  asset_issuer: GISSUER",
+        "recovery: {}",
+      ].join("\n");
+
+      const r = parseCorridorYaml(yamlText);
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error.code).toBe("MANIFEST_INVALID");
+        expect(r.error.message).toContain("fx.path (line 12):");
+        expect(r.error.message).toContain(
+          'settlment (line 18): unknown top-level key "settlment" — did you mean "settlement"?',
+        );
+        expect(r.error.cause).toMatchObject({ name: "ZodError" });
+      }
+    });
+
+    it("includes line and column info on YAML syntax errors while preserving cause", () => {
+      const r = parseCorridorYaml("id: ok\nsource: [unterminated\n");
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error.code).toBe("MANIFEST_INVALID");
+        expect(r.error.message).toMatch(/line \d+/);
+        expect(r.error.cause).toBeInstanceOf(Error);
       }
     });
   });

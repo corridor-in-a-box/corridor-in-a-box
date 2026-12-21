@@ -45,4 +45,12 @@ describe("workflow action pins", () => {
     ].join("\n");
     expect(unpinned(usesReferences("x.yml", text)).map((r) => r.line)).toEqual([1, 2, 3]);
   });
+
+  it("runs fast generated web-data drift and OpenAPI route validation checks in ci.yml (#1058)", () => {
+    const ci = readFileSync(join(WORKFLOWS_DIR, "ci.yml"), "utf8");
+    expect(ci).toContain("pnpm gen:web-data");
+    expect(ci).toContain("web/lib/generated");
+    expect(ci).toContain("vitest run tests/openapi.test.ts");
+    expect(unpinned(usesReferences("ci.yml", ci))).toEqual([]);
+  });
 });
