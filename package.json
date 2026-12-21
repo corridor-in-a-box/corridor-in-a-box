@@ -48,6 +48,7 @@
     "prepare:distribution": "tsx examples/prepare-reference-distribution.ts",
     "record:reference-run": "tsx scripts/record-reference-run.ts",
     "probe:anchor": "tsx examples/probe-anchor.ts",
+    "record:callbacks": "tsx examples/record-callbacks.ts",
     "probe:sweep": "tsx examples/sweep-anchors.ts",
     "registry:read": "tsx examples/read-registry.ts",
     "registry:staleness": "tsx examples/check-staleness.ts",
