@@ -7,6 +7,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — design note on how the fair rate is worked out (#916)
+
+- `docs/receipts-fair-rate.md`: the promised, delivered and fair amounts, the all-in cost in
+  World Bank terms, a worked example and the caveats. Nothing is built yet.
+
+### Added — receipts guide for businesses and wallets (#960)
+
+- `docs/receipts-integration.md`: configuration, endpoints, CLI commands and the meaning of each
+  provenance, marking what exists today and which open issue adds the rest.
+
 ### Added — threat model for signed receipts (#956)
 
 - `docs/threat-model.md` section 3.6 covers forgery, key compromise, replay, griefing and oracle manipulation for receipts, each marked mitigated, open or accepted.
@@ -14,6 +24,30 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 ### Changed — fail-fast CI web-data drift and OpenAPI route check (#1058)
 
 - `.github/workflows/ci.yml` runs the `web/lib/generated` drift check (including untracked files via `git status --porcelain`) and `vitest run tests/openapi.test.ts` immediately after `pnpm typecheck`, keeping all GitHub Actions SHA-pinned (`tests/workflow-pins.test.ts`).
+
+### Added — Playwright E2E dashboard regression suite (#1051)
+
+- `web/e2e/dashboard.spec.ts` exercises `/`, `/corridors/[id]`, `/rates`, `/payments`, and `ThemeToggle` dark/light persistence at desktop (`1280×800`) and mobile (`390×844`) viewports offline with zero console/page errors and zero horizontal overflow, and `web/playwright.config.ts` clears `RATE_SUMMARIES_URL` for deterministic offline webServer runs.
+
+### Added — accessible empty and error states on `/rates` (#1044)
+
+- `web/app/rates/page.tsx` and `web/components/RateHistoryChart.tsx` share `resolveRateAvailabilityState` (`web/lib/rates.ts`) to present dedicated `role="status"` empty/unconfigured guidance and retryable `role="alert"` error states without rendering simulated placeholder rates.
+
+### Added — probe CSV and Markdown summary export formatters (#1015)
+
+- `@corridor/probe` exports `formatProbeReportCsv` (with RFC 4180 quoting and spreadsheet formula-injection neutralization for `=`, `+`, `-`, `@`) and `formatProbeReportMarkdown` (compact GFM summary table with receive assets and safe cell escaping).
+
+### Added — manifest YAML typo and line/field error hints (#1014)
+
+- `@corridor/manifest` formats validation errors with dotted field paths, YAML line numbers when parsed from YAML text/files, and did-you-mean suggestions for unknown top-level keys (`settlment`, `recieve`, `quote_url`, etc.) while preserving the structured `ZodError` on `error.cause`.
+
+### Added — dynamic Horizon `/fee_stats` p75 base fee estimation (#1006)
+
+- `@corridor/stellar` queries Horizon `/fee_stats` (`fee_charged.p75`, falling back to `max_fee.p75`) via `resolveDynamicBaseFeeStroops` before building settlement transactions in `StellarSettlementSubmitter` and `StellarClaimableBalanceStrategy`, clamping fees between `100` and configurable `maxFeeStroops` (default `100_000`) and falling back to the configured static fee on errors or timeouts.
+
+### Added — `corridor keys check` CLI command (#937)
+
+- `@corridor/cli` adds `corridor keys check <domain>` to compare an anchor's `stellar.toml` `SIGNING_KEY` against the ed25519 key bound for that domain on the Soroban receipts contract (`key_for`), reporting `match`, `mismatch`, `not-bound`, `toml-error`, or `chain-error`.
 
 ### Added — scoped API keys (#1026)
 

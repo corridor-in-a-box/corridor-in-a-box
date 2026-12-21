@@ -8,6 +8,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { createService } from "@corridor/service";
+import { matchApiKey, parseApiKeys } from "../packages/service/src/api-keys";
 import { createMockAdapter } from "@corridor/adapter-kit";
 import { StaticRouteResolver } from "@corridor/router";
 import { loadCorridor, type Corridor } from "@corridor/manifest";
@@ -523,6 +524,77 @@ describe("SEP-31 open", () => {
     expect(res.ok).toBe(true);
     const txCall = stub.calls.find((c) => c.url.includes("/sep31/transactions"));
     expect(txCall?.body).toMatchObject({ receiver_id: "anchor-cust-42", amount: "99.50" });
+  });
+});
+
+describe("timing-safe multi-key rotation (#1024)", () => {
+  it("accepts both primary and secondary keys from comma-separated string or array", () => {
+    const fromCsv = parseApiKeys("acme:k1:primary-secret-111,acme:k2:secondary-secret-222");
+    expect(fromCsv).toBeDefined();
+    if (!fromCsv) return;
+
+    const m1 = matchApiKey(fromCsv, "primary-secret-111", Date.now());
+    const m2 = matchApiKey(fromCsv, "secondary-secret-222", Date.now());
+    expect(m1.ok).toBe(true);
+    expect(m2.ok).toBe(true);
+    if (m1.ok && m2.ok) {
+      expect(m1.keyId).toBe("k1");
+      expect(m2.keyId).toBe("k2");
+      expect(m1.owner).toBe(m2.owner);
+    }
+
+    const fromArray = parseApiKeys(["bare-primary-key", "bare-secondary-key"]);
+    expect(fromArray).toBeDefined();
+    if (!fromArray) return;
+    expect(matchApiKey(fromArray, "bare-primary-key", Date.now()).ok).toBe(true);
+    expect(matchApiKey(fromArray, "bare-secondary-key", Date.now()).ok).toBe(true);
+  });
+
+  it("rejects wrong-length keys, empty/missing keys, and never echoes rejected keys in HTTP responses", async () => {
+    const keys = parseApiKeys("acme:k1:secret-primary-abcdef,acme:k2:secret-secondary-123456");
+    expect(keys).toBeDefined();
+    if (!keys) return;
+
+    const shortKey = "short";
+    const longKey = "secret-primary-abcdef-with-extra-trailing-bytes-999999";
+
+    expect(matchApiKey(keys, shortKey, Date.now())).toEqual({ ok: false, reason: "unknown" });
+    expect(matchApiKey(keys, longKey, Date.now())).toEqual({ ok: false, reason: "unknown" });
+    expect(matchApiKey(keys, "", Date.now())).toEqual({ ok: false, reason: "unknown" });
+    expect(matchApiKey(keys, undefined, Date.now())).toEqual({ ok: false, reason: "unknown" });
+
+    const app = createService({
+      corridors: new Map([[CORRIDOR.id, CORRIDOR]]),
+      apiKeys: keys,
+      deps: {
+        resolver: new StaticRouteResolver(() => createMockAdapter(), {
+          trustManifestWithoutAttestation: true,
+        }),
+        idempotency: new InMemoryIdempotencyStore(),
+        submitter: recordingSubmitter().submitter,
+        trustManifestWithoutAttestation: true,
+        unsafeSkipPreSettleGate: true,
+      },
+    });
+
+    const missingRes = await app.route({
+      method: "POST",
+      path: "/payments",
+      headers: {},
+      body: intent(),
+    });
+    expect(missingRes.status).toBe(401);
+
+    const wrongLenRes = await app.route({
+      method: "POST",
+      path: "/payments",
+      headers: { authorization: `Bearer ${longKey}` },
+      body: intent(),
+    });
+    expect(wrongLenRes.status).toBe(401);
+    const bodyText = JSON.stringify(wrongLenRes.body);
+    expect(bodyText).not.toContain(longKey);
+    expect(bodyText).not.toContain("secret-primary-abcdef");
   });
 });
 
