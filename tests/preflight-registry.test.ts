@@ -190,6 +190,16 @@ describe("preflightRegistry (#584)", () => {
     expect(r.error).toContain("Attestations still run without the receive limits");
   });
 
+  it("reports a registry without suspensions as behind but not blocking", async () => {
+    const { server } = stub({
+      registryFns: REGISTRY_FUNCTIONS.filter((f) => f !== "suspension"),
+    });
+    const r = await run(server);
+    expect(r).toMatchObject({ ok: false, blocking: false });
+    expect(r.missingFunctions).toEqual(["registry.suspension"]);
+    expect(r.error).toContain("Attestations still run. ");
+  });
+
   it("blocks when a core write function is missing", async () => {
     const { server } = stub({ attesterFns: ["attest", "registry", "admin", "upgrade"] });
     const r = await run(server);

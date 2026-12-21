@@ -1,0 +1,122 @@
+# Design note: how the fair rate is worked out
+
+- **Status**: Proposed. This note describes how the fair rate on a receipt will be
+  worked out. None of it is built yet: the reference price client (#907), the
+  calculation (#909, #910) and the caveats (#912, #913) are still open issues. The
+  numbers below are a worked example, not output from the code.
+- **Issue**: [#916](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/916)
+- **Design reference**: [RFC 0005 §6, the fair rate](rfcs/0005-signed-receipts.md#6-the-fair-rate)
+
+## What the fair rate is
+
+A receipt shows three numbers for one transfer:
+
+- **Promised**: what the receiving anchor said the recipient would get, taken from
+  the quote before the money moved.
+- **Delivered**: what the anchor says the recipient got, taken from its signed
+  status update after the transfer.
+- **Fair**: what the recipient would have got at a public reference exchange rate,
+  read at the time the transfer completed.
+
+The fair rate is that public reference rate. It is not a price anyone offered. It
+is a yardstick: an outside reading that lets someone who was not part of the
+transfer see how far the delivered amount sits from the market rate of the day.
+
+## Where the reference rate comes from
+
+The first source is the fiat exchange rate feed of
+[Reflector](https://reflector.network/docs), a price oracle on Stellar. Every
+reading on a receipt records three things, so anyone can look it up again:
+
+- the **source** (for example, Reflector's fiat feed);
+- the **ledger** the price was read at;
+- the **time** of that ledger.
+
+Which currencies the feed covers, how many decimals it uses, how long it keeps old
+prices, and whether testnet has a fiat feed at all are recorded separately before
+any code depends on them (#908).
+
+## How the numbers are worked out
+
+The cost figure follows the method of the World Bank's
+[Remittance Prices Worldwide](https://www.worldbank.org/en/topic/financialinclusion/brief/remittance-prices-worldwide),
+so a receipt can be compared with the figures regulators and researchers already
+use. In that method, the total cost of sending money is the fee plus the exchange
+rate margin, both as a share of the amount sent:
+
+- **Fee**: what the sender paid in fees, divided by the amount sent.
+- **Exchange rate margin**: how far the rate the recipient got sits below the
+  reference rate, divided by the reference rate.
+- **Total cost**: fee plus exchange rate margin.
+
+Issue #910 implements this and cites the World Bank's method document next to the
+code. If that document defines a step differently from this summary, the document
+wins and this note is corrected.
+
+All amounts are decimal strings, as everywhere else in the project. Nothing is
+worked out with floating-point numbers.
+
+## A worked example
+
+A business sends 200.00 USDC to a recipient who is paid in Argentine pesos (ARS).
+
+| What                                     | Value                 |
+| ---------------------------------------- | --------------------- |
+| Amount sent                              | 200.00 USDC           |
+| Fee                                      | 3.00 USDC             |
+| Converted after the fee                  | 197.00 USDC           |
+| Promised in the quote                    | 262,500.00 ARS        |
+| Delivered, from the anchor's signed body | 262,010.00 ARS        |
+| Rate the recipient got                   | 1 USDC = 1,330.00 ARS |
+| Reference rate at completion             | 1 USDC = 1,350.00 ARS |
+| Fair amount (197.00 × 1,350.00)          | 265,950.00 ARS        |
+
+From these:
+
+- **Delivered against promised**: 490.00 ARS less than the quote said, about
+  0.19% short.
+- **Fee**: 3.00 ÷ 200.00 = **1.50%**.
+- **Exchange rate margin**: (1,350.00 − 1,330.00) ÷ 1,350.00 = **1.48%**.
+- **Total cost**: 1.50% + 1.48% = **2.98%**.
+
+The receipt would show the three amounts (262,500.00, 262,010.00 and
+265,950.00 ARS), the 2.98% total cost, and the source, ledger and time of the
+1,350.00 reading.
+
+## What the fair rate does not tell you
+
+Read the fair rate as context, not as a verdict.
+
+- **It is not proof of overcharging.** A gap between delivered and fair includes
+  the anchor's costs, its risk and the time it takes to settle. The project never
+  calls an anchor's price unfair on the oracle reading alone (RFC 0005, D7).
+- **An official rate can understate the real one.** For currencies with a
+  parallel market, an official mid-market rate can be well below what a recipient
+  could get elsewhere. Then a large margin may still be a good deal for the
+  recipient. These currencies carry a caveat on the receipt (#913).
+- **No reading means no number.** When there is no reference price for a currency
+  or network, the receipt says "no reference". It never fills the gap with a guess
+  (#912).
+- **A reading is a moment.** The price is read at one ledger. Prices move, and a
+  transfer that took hours may have been quoted at a different market rate than
+  the one at completion. The recorded ledger and time show exactly which moment
+  was used.
+- **The oracle can be wrong.** A stale or manipulated oracle price gives a wrong
+  fair rate. Recording the source and time makes such a reading checkable, which
+  is why no decision is ever made on the oracle alone.
+- **Delivered is only as strong as its provenance.** The delivered amount comes
+  from the receipt. If the receipt is `unsigned` rather than `anchor-signed`, the
+  delivered figure is the sender's word, not the anchor's.
+
+## Open issues this note depends on
+
+| Issue | What it settles                                           |
+| ----- | --------------------------------------------------------- |
+| #907  | Reading a fiat price from Reflector                       |
+| #908  | Which feeds exist, their decimals, retention and testnet  |
+| #909  | Promised, delivered and fair as one decimal-safe function |
+| #910  | Total cost in World Bank terms, with the method cited     |
+| #911  | Storing the reading's source, ledger and time             |
+| #912  | "No reference" when no price is available                 |
+| #913  | The parallel-market caveat per currency                   |
+| #914  | Edge-case tests: zero fee, negative margin, missing price |

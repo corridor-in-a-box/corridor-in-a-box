@@ -27,14 +27,21 @@ function isDisallowedIPv4(host: string): boolean {
 
 function isDisallowedHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, ""); // strip IPv6 [] brackets
-  if (host === "localhost") return true;
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
   if (isDisallowedIPv4(host)) return true;
-  // IPv6 loopback / link-local / unique-local, and IPv4-mapped forms.
-  if (host === "::1") return true;
+  // IPv6 loopback / unspecified / link-local / unique-local, and IPv4-mapped forms.
+  if (host === "::1" || host === "::") return true;
   if (host.startsWith("fe80:") || host.startsWith("fe80::")) return true;
   if (/^f[cd][0-9a-f]{2}:/.test(host)) return true; // fc00::/7
-  const mapped = host.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-  if (mapped && isDisallowedIPv4(mapped[1])) return true;
+  const mappedDotted = host.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (mappedDotted && isDisallowedIPv4(mappedDotted[1]!)) return true;
+  const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1]!, 16);
+    const lo = parseInt(mappedHex[2]!, 16);
+    const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    if (isDisallowedIPv4(ipv4)) return true;
+  }
   return false;
 }
 
