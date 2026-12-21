@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { AlertTriangle, ArrowLeft, ArrowRight, Link2 } from "lucide-react";
+import { stringify as stringifyYaml } from "yaml";
 import { AnchorCard } from "@/components/AnchorCard";
 import { CopyButton } from "@/components/CopyButton";
 import { LivenessBadge } from "@/components/LivenessBadge";
@@ -72,7 +73,7 @@ export default async function CorridorPage({ params }: { params: Promise<{ id: s
   );
   const domain = corridor.dest.endpoints.home_domain;
   const attestation = attestations.anchors.find((a) => a.domain === domain);
-  const manifestYaml = formatYaml(corridor);
+  const manifestYaml = stringifyYaml(corridor);
 
   return (
     <div className="flex flex-col gap-10">
@@ -291,7 +292,8 @@ export default async function CorridorPage({ params }: { params: Promise<{ id: s
         <Card className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-secondary-text">
-              Inspect or copy the corridor manifest configuration as YAML.
+              Parsed manifest re-serialised as YAML (schema defaults filled in, original comments
+              not preserved).
             </p>
             <div className="inline-flex items-center gap-1.5 text-xs font-medium text-secondary-text">
               <span>Copy YAML</span>
@@ -300,7 +302,7 @@ export default async function CorridorPage({ params }: { params: Promise<{ id: s
           </div>
           <details className="group rounded-lg border border-border bg-bg-subtle">
             <summary className="cursor-pointer select-none px-4 py-2.5 text-sm font-medium text-primary-text">
-              View manifest YAML ({corridor.id}.corridor.yaml)
+              View parsed manifest YAML ({corridor.id}.corridor.yaml)
             </summary>
             <div className="border-t border-border p-3">
               <pre className="max-w-full overflow-x-auto font-mono text-xs leading-relaxed text-primary-text">
@@ -312,51 +314,6 @@ export default async function CorridorPage({ params }: { params: Promise<{ id: s
       </section>
     </div>
   );
-}
-
-function formatYamlScalar(value: unknown): string {
-  if (value === null) return "null";
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  const s = String(value);
-  if (s === "" || /[:#\n\r\t{}[\],&*?|<>=!%@`"'\\]/.test(s) || /^\s|\s$/.test(s)) {
-    return JSON.stringify(s);
-  }
-  return s;
-}
-
-function formatYaml(value: unknown, indent = 0): string {
-  const pad = " ".repeat(indent);
-  if (Array.isArray(value)) {
-    if (value.length === 0) return "[]";
-    return value
-      .map((item) => {
-        if (item !== null && typeof item === "object") {
-          const nested = formatYaml(item, indent + 2).trimStart();
-          return `${pad}- ${nested}`;
-        }
-        return `${pad}- ${formatYamlScalar(item)}`;
-      })
-      .join("\n");
-  }
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>).filter(
-      ([, v]) => v !== undefined,
-    );
-    if (entries.length === 0) return "{}";
-    return entries
-      .map(([k, v]) => {
-        if (v !== null && typeof v === "object") {
-          const isEmpty = Array.isArray(v)
-            ? v.length === 0
-            : Object.values(v as Record<string, unknown>).every((x) => x === undefined);
-          if (isEmpty) return `${pad}${k}: ${Array.isArray(v) ? "[]" : "{}"}`;
-          return `${pad}${k}:\n${formatYaml(v, indent + 2)}`;
-        }
-        return `${pad}${k}: ${formatYamlScalar(v)}`;
-      })
-      .join("\n");
-  }
-  return `${pad}${formatYamlScalar(value)}`;
 }
 
 function SectionHeading({

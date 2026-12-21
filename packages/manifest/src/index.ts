@@ -11,7 +11,7 @@
 import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import {
   ok,
   fail,
@@ -654,7 +654,7 @@ export function parseCorridorYaml(text: string): ParseCorridorOutcome {
   return parseCorridor(raw);
 }
 
-export { parseYaml };
+export { parseYaml, stringifyYaml };
 
 function formatZodError(e: z.ZodError): string {
   return e.issues.map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`).join("; ");
