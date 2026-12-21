@@ -1748,7 +1748,7 @@ describe("Retry-After header awareness for HTTP 429 and 503 (#997)", () => {
         id: "q-1",
         sourceAmount: { asset: "USDC", amount: "100" },
         destAmount: { asset: "iso4217:ARS", amount: "100000" },
-        rate: "1000",
+        price: "1000",
         expiresAt: Date.now() + 60_000,
         firm: true,
       },
