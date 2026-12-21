@@ -7,18 +7,24 @@ import {
   BASE_FEE,
   FeeBumpTransaction,
   Keypair,
+  MuxedAccount,
   Networks,
   NotFoundError,
   Operation,
+  StrKey,
   Transaction,
   TransactionBuilder,
   TransactionFailedError,
 } from "@stellar/stellar-sdk";
 import {
   AccountInspector,
+  DEFAULT_MAX_FEE_STROOPS,
+  MIN_BASE_FEE_STROOPS,
   balanceCheck,
+  classifyDestinationAddress,
   destinationCheck,
   createChainVerifier,
+  resolveDynamicBaseFeeStroops,
   verifySettlementFacts,
   LocalKeypairSigner,
   StellarClaimableBalanceStrategy,
@@ -1934,6 +1940,123 @@ describe("destinationCheck gate check (chain.destination)", () => {
     const result = await destinationCheck(mockInspector(facts), SIGNER).run(destContext());
     expect(result.passed).toBe(true);
   });
+
+  describe("StrKey address classification (G..., M..., C..., W...)", () => {
+    const validG = Keypair.random().publicKey();
+    const validM = new MuxedAccount(new Account(validG, "0"), "42").accountId();
+    const validC = StrKey.encodeContract(Buffer.alloc(32, 0x11));
+    const validW = StrKey.encodeMuxedContract(
+      Buffer.concat([Buffer.alloc(32, 0x22), Buffer.alloc(8, 0x07)]),
+    );
+
+    const corruptChecksum = (addr: string): string => {
+      const last = addr[addr.length - 1];
+      const replacement = last === "A" ? "B" : "A";
+      return `${addr.slice(0, -1)}${replacement}`;
+    };
+
+    it("classifies valid G..., M..., C..., and W... addresses accurately", () => {
+      expect(classifyDestinationAddress(validG)).toEqual({
+        kind: "ed25519_account",
+        horizonSupported: true,
+        baseAccount: validG,
+      });
+      expect(classifyDestinationAddress(validM)).toEqual({
+        kind: "muxed_account",
+        horizonSupported: true,
+        baseAccount: validG,
+      });
+      expect(classifyDestinationAddress(validC)).toMatchObject({
+        kind: "contract",
+        horizonSupported: false,
+      });
+      expect(classifyDestinationAddress(validW)).toMatchObject({
+        kind: "muxed_contract",
+        horizonSupported: false,
+      });
+    });
+
+    it("rejects invalid G..., M..., C..., W..., and malformed strings without throwing", () => {
+      for (const bad of [
+        corruptChecksum(validG),
+        corruptChecksum(validM),
+        corruptChecksum(validC),
+        corruptChecksum(validW),
+        "GSHORT",
+        "MSHORT",
+        "CSHORT",
+        "WSHORT",
+        "not-a-stellar-address",
+        "",
+      ]) {
+        const res = classifyDestinationAddress(bad);
+        expect(res.kind).toBe("invalid");
+        expect(res.horizonSupported).toBe(false);
+        expect(res.reason).toBeTruthy();
+      }
+    });
+
+    it("accepts a valid M... muxed account and inspects its base G... account on Horizon", async () => {
+      const seen: string[] = [];
+      const inspector = {
+        account: async (id: string) => {
+          seen.push(id);
+          return { ok: true as const, value: destFacts([usdcTrustline(true)], id) };
+        },
+      };
+      const result = await destinationCheck(inspector, SIGNER).run(
+        destContext({ destination: validM }),
+      );
+      expect(result.passed).toBe(true);
+      expect(seen).toEqual([validG]);
+    });
+
+    it("rejects C... contract and W... muxed contract destinations with explicit errors before touching Horizon", async () => {
+      const inspector = {
+        account: async () => {
+          throw new Error("must not query Horizon for unsupported destination types");
+        },
+      };
+
+      const contractRes = await destinationCheck(inspector, SIGNER).run(
+        destContext({ destination: validC }),
+      );
+      expect(contractRes.passed).toBe(false);
+      expect(contractRes.code).toBe("PRESETTLE_DESTINATION_UNSAFE");
+      expect(contractRes.detail).toContain("contract");
+      expect(contractRes.detail).toContain("classic Horizon");
+
+      const muxedContractRes = await destinationCheck(inspector, SIGNER).run(
+        destContext({ destination: validW }),
+      );
+      expect(muxedContractRes.passed).toBe(false);
+      expect(muxedContractRes.code).toBe("PRESETTLE_DESTINATION_UNSAFE");
+      expect(muxedContractRes.detail).toContain("muxed_contract");
+      expect(muxedContractRes.detail).toContain("W...");
+      expect(muxedContractRes.detail).toContain("classic Horizon");
+    });
+
+    it("rejects corrupted StrKey checksums cleanly before touching Horizon", async () => {
+      const inspector = {
+        account: async () => {
+          throw new Error("must not query Horizon for invalid StrKey");
+        },
+      };
+      for (const bad of [
+        corruptChecksum(validG),
+        corruptChecksum(validM),
+        corruptChecksum(validC),
+        corruptChecksum(validW),
+      ]) {
+        const res = await destinationCheck(inspector, SIGNER).run(
+          destContext({ destination: bad }),
+        );
+        expect(res.passed).toBe(false);
+        expect(res.code).toBe("PRESETTLE_DESTINATION_UNSAFE");
+        expect(res.detail).toContain("address:");
+      }
+    });
+  });
 });
 
 describe("settlement on-chain verification", () => {
@@ -2302,5 +2425,198 @@ describe("StellarPathPaymentStrategy", () => {
     expect(verifySettlementFacts(facts({ source_amount: "11" }), req).ok).toBe(false);
     expect(verifySettlementFacts(facts({ asset_code: "USDC" }), req).ok).toBe(false);
     expect(verifySettlementFacts(facts({ source_asset_code: "EURC" }), req).ok).toBe(false);
+  });
+});
+
+describe("dynamic Horizon /fee_stats p75 base fee estimation (#1006)", () => {
+  it("uses fee_charged.p75 during normal and surge conditions, clamped to [100, maxFeeStroops]", async () => {
+    // Normal traffic below minimum -> clamped up to 100 stroops
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "100",
+        fetchFeeStats: async () => ({ fee_charged: { p75: "50" } }),
+      }),
+    ).toBe(String(MIN_BASE_FEE_STROOPS));
+
+    // Normal traffic at 100 stroops
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "100",
+        fetchFeeStats: async () => ({ fee_charged: { p75: "100" } }),
+      }),
+    ).toBe("100");
+
+    // Surge pricing at 5000 stroops
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "100",
+        fetchFeeStats: async () => ({ fee_charged: { p75: "5000" } }),
+      }),
+    ).toBe("5000");
+
+    // Extreme surge above default cap (100_000) -> clamped to default cap
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "100",
+        fetchFeeStats: async () => ({ fee_charged: { p75: "250000" } }),
+      }),
+    ).toBe(String(DEFAULT_MAX_FEE_STROOPS));
+
+    // Custom cap respected
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "100",
+        maxFeeStroops: 2_500,
+        fetchFeeStats: async () => ({ fee_charged: { p75: "9000" } }),
+      }),
+    ).toBe("2500");
+
+    // Falls back to max_fee.p75 when fee_charged.p75 is absent
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "100",
+        fetchFeeStats: async () => ({ max_fee: { p75: "750" } }),
+      }),
+    ).toBe("750");
+  });
+
+  it("falls back gracefully to configured static fee on fetch error, timeout, or invalid payload", async () => {
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "250",
+        fetchFeeStats: async () => {
+          throw new Error("HTTP 503");
+        },
+      }),
+    ).toBe("250");
+
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "250",
+        fetchFeeStats: async () => {
+          throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+        },
+      }),
+    ).toBe("250");
+
+    expect(
+      await resolveDynamicBaseFeeStroops({
+        staticFeeStroops: "250",
+        fetchFeeStats: async () => ({ fee_charged: { p75: "not-a-number" } }),
+      }),
+    ).toBe("250");
+  });
+
+  it("applies the dynamic p75 fee when building a StellarSettlementSubmitter transaction", async () => {
+    const sender = Keypair.random();
+    const submitted: Transaction[] = [];
+    const fakeServer = {
+      loadAccount: vi.fn(async () => new Account(sender.publicKey(), "10")),
+      submitTransaction: vi.fn(async (tx: Transaction) => {
+        submitted.push(tx);
+        return { hash: Buffer.from(tx.hash()).toString("hex") };
+      }),
+      transactions: vi.fn(() => ({
+        transaction: () => ({
+          call: async () => ({ successful: true, ledger_attr: 123, fee_charged: "4200" }),
+        }),
+      })),
+    };
+
+    const submitter = new StellarSettlementSubmitter({
+      signerSecret: sender.secret(),
+      horizonUrl: "https://horizon-testnet.stellar.org",
+      horizonServer: fakeServer as unknown as Horizon.Server,
+      maxFeeStroops: 50_000,
+      fetchFeeStats: async () => ({ fee_charged: { p75: "4200" } }),
+    });
+
+    const res = await submitter.submit(testRequest());
+    expect(res.ok).toBe(true);
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]?.fee).toBe("4200");
+  });
+});
+
+describe("checkSettlementReadiness pre-flight check (#1007)", () => {
+  const baseSource = {
+    subentry_count: 1,
+    num_sponsoring: 0,
+    num_sponsored: 0,
+    balances: [
+      { asset_type: "native", balance: "10.0000000" },
+      {
+        asset_type: "credit_alphanum4",
+        asset_code: "USDC",
+        asset_issuer: ISSUER,
+        balance: "100.0000000",
+      },
+    ],
+  };
+
+  const baseDest = {
+    subentry_count: 1,
+    num_sponsoring: 0,
+    num_sponsored: 0,
+    balances: [
+      { asset_type: "native", balance: "5.0000000" },
+      {
+        asset_type: "credit_alphanum4",
+        asset_code: "USDC",
+        asset_issuer: ISSUER,
+        balance: "50.0000000",
+        limit: "100.0000000",
+        is_authorized: true,
+      },
+    ],
+  };
+
+  it("returns ok when sender balance, XLM reserve, and destination trustline/limit are sufficient", async () => {
+    const { checkSettlementReadiness } = await import("@corridor/stellar");
+    const res = checkSettlementReadiness({
+      source: baseSource,
+      destination: baseDest,
+      asset: { code: "USDC", issuer: ISSUER },
+      amount: "25.0000000",
+    });
+    expect(res).toEqual({
+      ok: true,
+      availableBalance: "100",
+      requiredReserve: "1.5",
+    });
+  });
+
+  it("detects op_underfunded, op_no_trust, and op_line_full before submission", async () => {
+    const { checkSettlementReadiness } = await import("@corridor/stellar");
+
+    // op_underfunded (insufficient USDC)
+    const underfunded = checkSettlementReadiness({
+      source: baseSource,
+      destination: baseDest,
+      asset: { code: "USDC", issuer: ISSUER },
+      amount: "150.0000000",
+    });
+    expect(underfunded.ok).toBe(false);
+    expect(underfunded.reason).toBe("op_underfunded");
+
+    // op_no_trust (missing USDC trustline on destination)
+    const noTrust = checkSettlementReadiness({
+      source: baseSource,
+      destination: { ...baseDest, balances: [{ asset_type: "native", balance: "5.0000000" }] },
+      asset: { code: "USDC", issuer: ISSUER },
+      amount: "10.0000000",
+    });
+    expect(noTrust.ok).toBe(false);
+    expect(noTrust.reason).toBe("op_no_trust");
+
+    // op_line_full (50 + 60 > 100 limit)
+    const lineFull = checkSettlementReadiness({
+      source: baseSource,
+      destination: baseDest,
+      asset: { code: "USDC", issuer: ISSUER },
+      amount: "60.0000000",
+    });
+    expect(lineFull.ok).toBe(false);
+    expect(lineFull.reason).toBe("op_line_full");
   });
 });

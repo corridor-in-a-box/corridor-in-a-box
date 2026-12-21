@@ -140,9 +140,38 @@ export function renderSweepJson(results: readonly ProbeResult[]): string {
 /**
  * Escape text for a GFM table cell. Backslashes go first: a detail containing `\|`
  * would otherwise turn our added escape into a literal backslash plus a live pipe.
+ * Newlines are collapsed to spaces so multi-line errors cannot break table rows.
  */
 function escapeTableCell(text: string): string {
-  return text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
+  return text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+}
+
+const CSV_FORMULA_PREFIX = /^[ \t\r\n]*[=+\-@\t\r]/;
+
+/**
+ * Escape a single CSV cell per RFC 4180 while neutralizing spreadsheet formula
+ * injection characters (`=`, `+`, `-`, `@`, tab, CR) by prefixing with `'`.
+ */
+function escapeCsvCell(value: string): string {
+  const safe = CSV_FORMULA_PREFIX.test(value) ? `'${value}` : value;
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+/**
+ * Format failed probes and their failure details into plain text (no Markdown escaping).
+ */
+function formatFailedProbesPlain(result: ProbeResult): string {
+  const failedOutcomes = result.outcomes.filter((o) => !o.passed);
+  if (failedOutcomes.length === 0) {
+    const unpassed = decodeProbes(result.probesRun).filter(
+      (p) => !decodeProbes(result.probesPassed).includes(p),
+    );
+    return unpassed.length > 0 ? unpassed.join(", ") : "";
+  }
+  return failedOutcomes.map((o) => `${o.probe}: ${o.detail}`).join("; ");
 }
 
 /**
@@ -195,6 +224,83 @@ export function renderSweepMarkdown(
 }
 
 export const buildSweepMarkdown = renderSweepMarkdown;
+
+const CSV_HEADERS = [
+  "domain",
+  "timestamp",
+  "seps",
+  "probes_run",
+  "probes_passed",
+  "probes_failed",
+  "receive_assets",
+  "usable_sep31",
+  "toml_hash",
+  "toml_failure_reason",
+  "failed_details",
+] as const;
+
+/**
+ * Format probe results as an RFC 4180 CSV export suitable for spreadsheets.
+ * Values beginning with formula triggers (`=`, `+`, `-`, `@`, tab, CR) are
+ * prefixed with `'` to prevent CSV formula injection.
+ */
+export function formatProbeReportCsv(
+  results: readonly ProbeResult[],
+  options: SweepReportOptions = {},
+): string {
+  const entries = buildSweepReport(results, options);
+  const lines: string[] = [CSV_HEADERS.join(",")];
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const result = results[i];
+    const row = [
+      entry.domain,
+      entry.timestamp,
+      entry.seps.map((n) => `SEP-${n}`).join("; "),
+      entry.probesRun.join("; "),
+      entry.probesPassed.join("; "),
+      entry.probesFailed.join("; "),
+      entry.receiveAssets.join("; "),
+      entry.usableSep31OffRamp,
+      entry.tomlHash,
+      entry.tomlFailureReason ?? "",
+      formatFailedProbesPlain(result),
+    ];
+    lines.push(row.map(escapeCsvCell).join(","));
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Format probe results as a compact GitHub-Flavored Markdown summary table
+ * suitable for embedding in issues, pull requests, and weekly audit notes.
+ */
+export function formatProbeReportMarkdown(results: readonly ProbeResult[]): string {
+  const lines: string[] = [
+    "| Domain | SEPs | Passed Probes | Failed Probes | Receive Assets | Usable SEP-31 |",
+    "| --- | --- | --- | --- | --- | --- |",
+  ];
+
+  for (const r of results) {
+    const seps = decodeSeps(r.seps)
+      .map((n) => `SEP-${n}`)
+      .join(", ");
+    const passed = decodeProbes(r.probesPassed).join(", ");
+    const failed = formatFailedProbesDetail(r);
+    const assets = extractReceiveAssets(r)
+      .map((a) => escapeTableCell(a))
+      .join(", ");
+    const usable = isUsableSep31(r) ? "yes" : "no";
+
+    lines.push(
+      `| ${escapeTableCell(r.domain)} | ${seps || "none"} | ${passed || "none"} | ${failed} | ${assets || "none"} | ${usable} |`,
+    );
+  }
+
+  return `${lines.join("\n")}\n`;
+}
 
 export interface ParsedSweepArgs {
   readonly domains: readonly string[];

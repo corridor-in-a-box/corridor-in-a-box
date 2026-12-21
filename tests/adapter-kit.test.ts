@@ -514,3 +514,96 @@ describe("createMockSourceAdapter", () => {
     expect(legacy.name).toBeUndefined();
   });
 });
+
+describe("SEP-12 NEEDS_INFO & REJECTED field-level error parsing (#995)", () => {
+  it("parses ACCEPTED, PROCESSING, NEEDS_INFO, and REJECTED without leaking customer PII", async () => {
+    const { parseSep12CustomerStatus } = await import("../packages/adapter-kit/src/sep12");
+
+    const accepted = parseSep12CustomerStatus({ status: "ACCEPTED" });
+    expect(accepted.ok).toBe(true);
+    if (accepted.ok) expect(accepted.value.status).toBe("ACCEPTED");
+
+    const processing = parseSep12CustomerStatus({ status: "PROCESSING" });
+    expect(processing.ok).toBe(true);
+    if (processing.ok) expect(processing.value.status).toBe("PROCESSING");
+
+    const needsInfo = parseSep12CustomerStatus({
+      status: "NEEDS_INFO",
+      fields: {
+        first_name: { type: "string", description: "Given name" },
+        id_number: { type: "string", optional: false },
+      },
+      provided_fields: {
+        email_address: { status: "ACCEPTED", value: "alice.secret@example.com" },
+      },
+    });
+    expect(needsInfo.ok).toBe(true);
+    if (needsInfo.ok) {
+      expect(needsInfo.value.missingFields.map((f) => f.name)).toEqual([
+        "first_name",
+        "id_number",
+      ]);
+      expect(needsInfo.value.providedFields).toEqual([
+        { name: "email_address", status: "ACCEPTED" },
+      ]);
+      expect(JSON.stringify(needsInfo.value)).not.toContain("alice.secret@example.com");
+    }
+
+    const rejected = parseSep12CustomerStatus({
+      status: "REJECTED",
+      provided_fields: {
+        photo_id_front: {
+          status: "REJECTED",
+          error: "document expired",
+          value: "SENSITIVE_PASSPORT_12345",
+        },
+      },
+    });
+    expect(rejected.ok).toBe(true);
+    if (rejected.ok) {
+      expect(rejected.value.summary).toContain("photo_id_front");
+      expect(JSON.stringify(rejected.value)).not.toContain("SENSITIVE_PASSPORT_12345");
+    }
+  });
+});
+
+describe("SEP-12 binary KYC document upload & MIME/size guards (#1001)", () => {
+  it("builds multipart/form-data for allowed MIME types and rejects disallowed MIME or >5MB payloads", async () => {
+    const { SEP12_MAX_ATTACHMENT_BYTES, buildSep12MultipartBody, validateSep12Attachment } =
+      await import("../packages/adapter-kit/src/sep12");
+
+    const okForm = buildSep12MultipartBody({ first_name: "Ada", last_name: "Lovelace" }, [
+      {
+        field: "photo_id_front",
+        filename: "id.png",
+        contentType: "image/png",
+        data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      },
+    ]);
+    expect(okForm.ok).toBe(true);
+    if (okForm.ok) {
+      expect(okForm.value.get("first_name")).toBe("Ada");
+      expect(okForm.value.get("photo_id_front")).toBeInstanceOf(Blob);
+    }
+
+    const badMime = validateSep12Attachment({
+      field: "photo_id_front",
+      filename: "script.exe",
+      contentType: "application/x-msdownload",
+      data: new Uint8Array([1, 2, 3]),
+    });
+    expect(badMime.ok).toBe(false);
+    if (!badMime.ok) expect(badMime.error.message).toContain("unsupported MIME type");
+
+    const oversized = buildSep12MultipartBody({}, [
+      {
+        field: "proof_of_liveness",
+        filename: "huge.pdf",
+        contentType: "application/pdf",
+        data: new Uint8Array(SEP12_MAX_ATTACHMENT_BYTES + 1),
+      },
+    ]);
+    expect(oversized.ok).toBe(false);
+    if (!oversized.ok) expect(oversized.error.message).toContain("exceeds maximum size");
+  });
+});

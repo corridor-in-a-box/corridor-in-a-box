@@ -489,3 +489,133 @@ describe("service over HTTP: malformed input and unexpected failures", () => {
     expect(healthy.status).toBe(200);
   });
 });
+
+describe("X-Request-Id propagation and correlation echo (#1022)", () => {
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+  it("echoes valid X-Request-Id, generates UUIDv4 when missing, and replaces malformed/control-char values", async () => {
+    const { createService, resolveRequestId } = await import("@corridor/service");
+    const { createMockAdapter } = await import("@corridor/adapter-kit");
+    const { StaticRouteResolver } = await import("@corridor/router");
+    const { InMemoryIdempotencyStore, createMockSubmitter } = await import("@corridor/engine");
+
+    const svc = createService({
+      corridors: new Map(),
+      deps: {
+        resolver: new StaticRouteResolver(() => createMockAdapter(), {
+          trustManifestWithoutAttestation: true,
+        }),
+        idempotency: new InMemoryIdempotencyStore(),
+        submitter: createMockSubmitter(),
+        trustManifestWithoutAttestation: true,
+        unsafeSkipPreSettleGate: true,
+      },
+    });
+
+    // Valid incoming header (case-insensitive) is echoed back.
+    const echoed = await svc.route({
+      method: "GET",
+      path: "/healthz",
+      headers: { "X-Request-Id": "req-trace_123.abc" },
+    });
+    expect(echoed.status).toBe(200);
+    expect(echoed.headers?.["x-request-id"]).toBe("req-trace_123.abc");
+
+    // Missing header generates a UUIDv4.
+    const generated = await svc.route({ method: "GET", path: "/healthz" });
+    expect(generated.headers?.["x-request-id"]).toMatch(UUID_RE);
+
+    // Malformed control chars, CRLF injection, or >128 chars are replaced with UUIDv4.
+    for (const bad of [
+      "bad\r\nX-Injected: true",
+      "bad\0null",
+      "bad\x1bescape",
+      "a".repeat(129),
+    ]) {
+      const res = await svc.route({
+        method: "GET",
+        path: "/healthz",
+        headers: { "x-request-id": bad },
+      });
+      expect(res.headers?.["x-request-id"]).toMatch(UUID_RE);
+      expect(res.headers?.["x-request-id"]).not.toBe(bad);
+      expect(resolveRequestId(bad)).toMatch(UUID_RE);
+    }
+  });
+});
+
+describe("/healthz vs /readyz Postgres & Redis checks (#1023)", () => {
+  it("keeps /healthz 200 while /readyz reports 503 with component status when Postgres or Redis fails", async () => {
+    const { createService, postgresCheck, redisCheck } = await import("@corridor/service");
+    const { createMockAdapter } = await import("@corridor/adapter-kit");
+    const { StaticRouteResolver } = await import("@corridor/router");
+    const { InMemoryIdempotencyStore, createMockSubmitter } = await import("@corridor/engine");
+
+    let pgUp = true;
+    let redisUp = true;
+
+    const svc = createService({
+      corridors: new Map(),
+      readinessChecks: [
+        postgresCheck({
+          async query() {
+            if (!pgUp) throw new Error("pg connection refused");
+            return { rows: [{ "?column?": 1 }] };
+          },
+        }),
+        redisCheck({
+          async ping() {
+            if (!redisUp) throw new Error("redis timeout");
+            return "PONG";
+          },
+        }),
+      ],
+      deps: {
+        resolver: new StaticRouteResolver(() => createMockAdapter(), {
+          trustManifestWithoutAttestation: true,
+        }),
+        idempotency: new InMemoryIdempotencyStore(),
+        submitter: createMockSubmitter(),
+        trustManifestWithoutAttestation: true,
+        unsafeSkipPreSettleGate: true,
+      },
+    });
+
+    const healthy = await svc.route({ method: "GET", path: "/readyz" });
+    expect(healthy.status).toBe(200);
+    expect(healthy.body).toEqual({
+      status: "ok",
+      checks: [
+        { name: "postgres", ok: true },
+        { name: "redis", ok: true },
+      ],
+    });
+
+    pgUp = false;
+    const live = await svc.route({ method: "GET", path: "/healthz" });
+    expect(live.status).toBe(200);
+    expect(live.body).toEqual({ status: "ok" });
+
+    const degraded = await svc.route({ method: "GET", path: "/readyz" });
+    expect(degraded.status).toBe(503);
+    expect(degraded.body).toEqual({
+      status: "degraded",
+      checks: [
+        { name: "postgres", ok: false },
+        { name: "redis", ok: true },
+      ],
+    });
+
+    pgUp = true;
+    redisUp = false;
+    const redisDown = await svc.route({ method: "GET", path: "/readyz" });
+    expect(redisDown.status).toBe(503);
+    expect(redisDown.body).toEqual({
+      status: "degraded",
+      checks: [
+        { name: "postgres", ok: true },
+        { name: "redis", ok: false },
+      ],
+    });
+  });
+});
