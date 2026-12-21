@@ -328,6 +328,24 @@ The push needs the workflow token to be allowed to write to the branch it runs
 on. If branch protection on `main` blocks that, allow `github-actions[bot]` or
 move the record to an unprotected data branch and read it from there.
 
+### `pnpm verify:hashes` — re-check every published hash
+
+Re-reads every transaction hash in the root and `docs/` Markdown,
+`contracts/deployments.json` and the JSON under `docs/` and `web/lib/generated/`
+from Horizon. CI's `published-hashes` job runs it on every PR and push to `main`.
+It exits 1 when a hash is missing, is cut off, or could not be checked after
+retries.
+
+- In Markdown, link the transaction (stellar.expert or Horizon) or write `tx` or
+  `transaction` before the hash on the same line. A bare hash is read as testnet;
+  one with no label is listed as not checked.
+- In JSON, the fields read are `txHash`, `txHashes`, `stellarTxHash`,
+  `stellarTransactionId` and their snake_case forms. An entry is testnet unless it
+  sits under a `public` key or beside `"network": "public"`.
+- `could not be checked` means Horizon did not answer: re-run the job.
+- If every testnet hash is missing at once, testnet was reset. Those claims can no
+  longer be verified, so replace them with a fresh run or remove them.
+
 ### `pnpm verify:crash-resume` — kill the service after settle
 
 ```bash
@@ -560,6 +578,21 @@ duplicate.
 never scheduled or on pull requests), with the same repository secrets as the
 reference corridor job: `CORRIDOR_SIGNER_SECRET` (a funded testnet account used
 only for this) and `REFERENCE_DISTRIBUTION_SECRET`.
+
+### `corridor doctor` — checking a machine's setup
+
+Run `pnpm cli doctor` after filling in the environment, and `pnpm cli doctor --live`
+before a first payment. It is read-only and exits 1 if any line says FAIL.
+
+- **WARN** is a variable left unset that only some commands need, such as
+  `CORRIDOR_SIGNER_SECRET` on a machine that never pays.
+- It checks the environment of the process. `.env.local` is not loaded for you:
+  in bash, `set -a; . ./.env.local; set +a` first.
+- `--live` expects testnet. Add `--network public` for a mainnet setup; an
+  endpoint that serves the other network is a FAIL.
+
+This is not `scripts/reference-anchor.sh doctor`, which checks the self-hosted
+reference anchor.
 
 ### `corridor canary --write` — recording the proof it earns
 
@@ -928,6 +961,26 @@ read a run once it is moved, so upgrade them together.
 If you embed `createService` yourself, call `store.reassignOwner(from, to)` for each
 entry of `ownerRewrites(apiKeys)` at start-up.
 
+### Limiting what an API key can do
+
+Add a scope to the end of an entry, after the `:notAfter` if there is one:
+`acme:dashboard:SECRET:read`, `acme:checkout:SECRET:1830297600:pay`.
+
+| Scope   | Allows                                                              |
+| ------- | ------------------------------------------------------------------- |
+| `read`  | `GET /payments` and `GET /payments/:key`                            |
+| `pay`   | the same, plus `POST /payments` and `POST /routes`                  |
+| `admin` | everything, including any operator route added to the service later |
+
+A key with no scope is `admin`, as every key was before scopes, and so is a bare
+key. Give dashboards and monitoring bots a `read` key with the tenant whose runs
+they should see. A request the scope does not allow answers `403` with the
+`requiredScope`, and logs `corridor.service.forbidden` with the key id. A
+misspelt scope stops the service at start-up.
+
+Scopes cover the HTTP API only. `corridor breaker reset` runs against the database,
+so whoever holds `DATABASE_URL` can still reset a breaker.
+
 ### The route-option secret and `ROUTE_OPTION_INVALID`
 
 A client can send the route the sender chose as a signed `routeOption` on
@@ -951,6 +1004,43 @@ Any failed check returns `ROUTE_OPTION_INVALID` with a `reason`, and no run star
 To rotate the secret, set the new value and restart. Options signed with the old key
 then fail with `INVALID_SIGNATURE`. They are short-lived, so a rotation only affects
 senders who were mid-checkout.
+
+### Payment-status webhooks
+
+A wallet backend can be told when its payments change state instead of polling
+`GET /payments/:key`. Set `CORRIDOR_WEBHOOK_URL` and `CORRIDOR_WEBHOOK_SECRET` for
+`pnpm serve` (`webhook: { url, secret }` in `createService`). The service then POSTs one
+event when a payment it started reaches `settled`, `completed`, `held` or `failed`
+(`payment.settled`, `payment.completed`, `payment.held`, `payment.failed`). The full
+shape is the `paymentStatus` webhook in `packages/service/openapi.yaml`.
+
+- **Target URL.** It must pass the same SSRF check the probes use (`isSafeUrl`): public
+  `https://` only, with no `localhost`, RFC 1918, link-local or cloud-metadata hosts.
+  Startup fails otherwise. Redirects are never followed. Like the probes, this checks the
+  hostname, not what it resolves to at connect time.
+- **Signature.** `X-Corridor-Signature: v1=<hex>` is HMAC-SHA256 of
+  `<X-Corridor-Timestamp>.<raw body>` under the secret. Each attempt is signed afresh, so a
+  late retry still passes a freshness check. Receivers should verify against the raw bytes,
+  compare in constant time and reject a timestamp more than 5 minutes off.
+  `verifyWebhookSignature` from `@corridor/service` does all three.
+- **Retries.** A timeout (10 s), a network error, `408`, `425`, `429` or `5xx` is retried
+  after 1 s, 2 s, 4 s and so on, capped at 60 s, for six attempts in all. A numeric
+  `Retry-After` is honoured within the cap. Any other answer ends delivery.
+- **Idempotency.** `eventId` is derived from the payment's idempotency key, run version and
+  event type, so every retry of one event carries the same id. Dedupe on it.
+- **What is sent.** The idempotency key, corridor, state, run version, the API key's tenant,
+  the settlement hash and, for `failed` and `held`, the redacted reason. Nothing about the
+  sender, the recipient or the amount.
+- **Limits.** Deliveries are queued in memory, at most 1000 at a time; past that, new events
+  are dropped and logged as `corridor.webhook.dropped`. A restart loses what was pending.
+  `GET /payments/:key` stays the source of truth, so a receiver that misses an event can
+  always catch up. A delivery that gives up is logged as `corridor.webhook.failed`, with
+  the target's host but never its path.
+- **Never on the money path.** The engine hands each event over without waiting, and a
+  receiver that is down, slow or broken cannot change or delay a payment.
+
+To rotate the secret, give the receiver both values (it may accept either), restart the
+service with the new one, then drop the old one from the receiver.
 
 ## 4. Database migrations
 
@@ -1348,12 +1438,12 @@ every current SEP and probe bit set. It prints one line and exits 1 when anythin
 
 The nightly `attest-anchors` workflow runs it before `pnpm attest`:
 
-| Preflight finds                                       | Submit step | Run   |
-| ----------------------------------------------------- | ----------- | ----- |
-| nothing behind                                        | runs        | green |
-| only the receive functions (`NON_BLOCKING_FUNCTIONS`) | runs        | red   |
-| a rejected bit or any other missing function          | skipped     | red   |
-| an answer it cannot interpret (RPC down, ...)         | skipped     | red   |
+| Preflight finds                               | Submit step | Run   |
+| --------------------------------------------- | ----------- | ----- |
+| nothing behind                                | runs        | green |
+| only functions in `NON_BLOCKING_FUNCTIONS`    | runs        | red   |
+| a rejected bit or any other missing function  | skipped     | red   |
+| an answer it cannot interpret (RPC down, ...) | skipped     | red   |
 
 ### Upgrading
 

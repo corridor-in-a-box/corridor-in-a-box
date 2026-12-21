@@ -25,9 +25,13 @@ function plannerSection(): string {
   return next === -1 ? rest : rest.slice(0, next);
 }
 
+function withoutLinkDefinitions(text: string): string {
+  return text.replace(/^\[#\d+\]: \S+$/gm, "");
+}
+
 const planner = plannerSection();
 /** The same text without the link definitions, which must not count as uses of themselves. */
-const prose = planner.replace(/^\[#\d+\]: \S+$/gm, "");
+const prose = withoutLinkDefinitions(planner);
 
 interface ThreatRow {
   readonly threat: string;
@@ -106,8 +110,12 @@ describe("threat model: the route planner", () => {
         `https://github.com/corridor-in-a-box/corridor-in-a-box/issues/${n}`,
       );
     }
+    // Other sections define links too, so a definition counts as used anywhere in the file.
+    const usedInDoc = new Set(
+      [...withoutLinkDefinitions(doc).matchAll(ISSUE_REFERENCE)].map((m) => m[1]!),
+    );
     for (const n of defined.keys()) {
-      expect(used.has(n), `[#${n}] is defined but never used`).toBe(true);
+      expect(usedInDoc.has(n), `[#${n}] is defined but never used`).toBe(true);
     }
   });
 
@@ -143,6 +151,7 @@ describe("threat model: the route planner", () => {
       "3.3 Service ↔ Client",
       "3.4 Planner ↔ Price Sources, Route Options and Lane Checks",
       "3.5 Attester ↔ Registry Contract",
+      "3.6 Signed Receipts ↔ Callbacks, Receipts Contract and Reference Rate",
     ]);
     // The introduction, the actors and the diagram all know about it.
     expect(doc).toContain("(section 3.4)");

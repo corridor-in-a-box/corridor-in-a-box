@@ -1,6 +1,7 @@
 // Drives the engine end to end against the scriptable mock anchor
 // (examples/mock-anchor): no network, no Stellar payment, no containers.
 
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
 import { Sep10Client } from "@corridor/adapter-kit";
@@ -22,7 +23,7 @@ import {
   type Scenario,
 } from "../examples/mock-anchor/server";
 
-const MANIFEST = new URL("../corridors/mock.corridor.yaml", import.meta.url).pathname;
+const MANIFEST = fileURLToPath(new URL("../corridors/mock.corridor.yaml", import.meta.url));
 
 let anchor: MockAnchor;
 
@@ -257,4 +258,92 @@ describe("mock anchor: execute() through the scenarios", () => {
       if (!r.ok) expect(r.error.code).toBe("RECONCILE_MISMATCH");
     },
   );
+});
+
+describe("mock anchor: opt-in /_admin/faults chaos endpoints", () => {
+  it("returns 404 for /_admin/faults when disabled by default", async () => {
+    const res = await fetch(`${anchor.url}/_admin/faults`);
+    expect(res.status).toBe(404);
+  });
+
+  it("supports http503Burst, latencyMs, stuckPendingReceiver, and reset when enabled", async () => {
+    const chaos = await startMockAnchor({ enableFaults: true });
+    try {
+      const initial = await fetch(`${chaos.url}/_admin/faults`).then((r) => r.json());
+      expect(initial).toEqual({
+        latencyMs: 0,
+        http503Burst: 0,
+        stuckPendingReceiver: false,
+      });
+
+      // Invalid values return 400.
+      const bad = await fetch(`${chaos.url}/_admin/faults`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ http503Burst: -1 }),
+      });
+      expect(bad.status).toBe(400);
+
+      // Inject 2 HTTP 503 responses.
+      const setBurst = await fetch(`${chaos.url}/_admin/faults`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ http503Burst: 2 }),
+      });
+      expect(setBurst.status).toBe(200);
+
+      expect((await fetch(`${chaos.url}/sep31/info`)).status).toBe(503);
+      expect((await fetch(`${chaos.url}/sep31/info`)).status).toBe(503);
+      expect((await fetch(`${chaos.url}/sep31/info`)).status).toBe(200);
+
+      // Inject latency.
+      await fetch(`${chaos.url}/_admin/faults`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ latencyMs: 40 }),
+      });
+      const t0 = Date.now();
+      expect((await fetch(`${chaos.url}/sep31/info`)).status).toBe(200);
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(30);
+
+      // Stuck pending_receiver mode.
+      await fetch(`${chaos.url}/_admin/faults`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ latencyMs: 0, stuckPendingReceiver: true }),
+      });
+      const openRes = await fetch(`${chaos.url}/sep31/transactions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ amount: "10", receiver_id: "r1" }),
+      });
+      const opened = (await openRes.json()) as { id: string };
+      chaos.markReceived(opened.id);
+
+      const poll1 = (await fetch(`${chaos.url}/sep31/transactions/${opened.id}`).then((r) =>
+        r.json(),
+      )) as { transaction: { status: string } };
+      const poll2 = (await fetch(`${chaos.url}/sep31/transactions/${opened.id}`).then((r) =>
+        r.json(),
+      )) as { transaction: { status: string } };
+      expect(poll1.transaction.status).toBe("pending_receiver");
+      expect(poll2.transaction.status).toBe("pending_receiver");
+
+      // Reset clears all faults and lets transaction complete.
+      const resetRes = await fetch(`${chaos.url}/_admin/faults`, { method: "DELETE" });
+      expect(resetRes.status).toBe(200);
+      expect(await resetRes.json()).toEqual({
+        latencyMs: 0,
+        http503Burst: 0,
+        stuckPendingReceiver: false,
+      });
+
+      const poll3 = (await fetch(`${chaos.url}/sep31/transactions/${opened.id}`).then((r) =>
+        r.json(),
+      )) as { transaction: { status: string } };
+      expect(poll3.transaction.status).toBe("completed");
+    } finally {
+      await chaos.close();
+    }
+  });
 });

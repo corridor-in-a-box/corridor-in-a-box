@@ -12,9 +12,113 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `@corridor/engine` takes an optional `ReceiptSink` on `EngineDeps.receipts`, injected like
   `Metrics`, with `noopReceiptSink` as the default and `InMemoryReceiptSink` for tests.
 
+### Added — `POST /routes/compare` (#1030)
+
+- `@corridor/service` answers `POST /routes/compare`: send `sourceAsset`, `amount`, `destinationCountry` and `destinationCurrency` (validated with Zod) and get every matching corridor side by side: ranked `options` with the price label, what the recipient gets, the anchor's stated fee (null when it stated none) and an estimated arrival, and `rejected` routes with the reason each was ruled out. Same planner, `pay` scope and rate limit as `POST /routes`; documented in `openapi.yaml`.
+- The estimated arrival is the median payout time of at least five of this business's own timed, successful runs on that anchor in the last 30 days, read from the new optional `durationMs` on `ReliabilityRun` (`@corridor/router`). Without them it is null.
+
+### Added — signed payment-status webhooks (#1031)
+
+- `@corridor/service` can push `payment.settled`, `payment.completed`, `payment.held` and `payment.failed` to one URL (`webhook` in `createService`, or `CORRIDOR_WEBHOOK_URL` and `CORRIDOR_WEBHOOK_SECRET` for `pnpm serve`). Each POST is signed with HMAC-SHA256 over `<timestamp>.<body>` in `X-Corridor-Signature`, carries an `eventId` that stays the same across retries, and is retried with bounded exponential backoff. The URL must pass the probes' SSRF check (public `https://` only), and redirects are never followed. `verifyWebhookSignature` checks a delivery on the receiving side.
+- `@corridor/engine`: a new optional `paymentEvents` port (`PaymentStatusSink`) reports those four transitions. It is best-effort and never changes or delays a payment.
+
+### Added — `corridor doctor` (#1033)
+
+- `corridor doctor` prints a PASS / WARN / FAIL checklist of the Node version, the manifests and the environment, never a secret's value, and exits 1 on any FAIL. `--live` also contacts Horizon and Soroban RPC, checking each serves `--network` (default testnet), and Postgres when `DATABASE_URL` is set.
+- An empty `HORIZON_URL`, `SOROBAN_RPC_URL` or `STELLAR_NETWORK_PASSPHRASE` now counts as unset for `corridor canary`.
+
+### Added — published hashes are re-checked (#954)
+
+- `pnpm verify:hashes` re-reads every transaction hash in the docs, `contracts/deployments.json` and the published run history from Horizon. The `published-hashes` CI job runs it and fails on a hash that is missing, cut off or could not be checked.
+
+### Added — design note on how the fair rate is worked out (#916)
+
+- `docs/receipts-fair-rate.md`: the promised, delivered and fair amounts, the all-in cost in
+  World Bank terms, a worked example and the caveats. Nothing is built yet.
+
+### Added — receipts guide for businesses and wallets (#960)
+
+- `docs/receipts-integration.md`: configuration, endpoints, CLI commands and the meaning of each
+  provenance, marking what exists today and which open issue adds the rest.
+
+### Added — threat model for signed receipts (#956)
+
+- `docs/threat-model.md` section 3.6 covers forgery, key compromise, replay, griefing and oracle manipulation for receipts, each marked mitigated, open or accepted.
+
+### Added — root `AGENTS.md` and `pnpm verify:all` script (#1061)
+
+- Added root `AGENTS.md` (package map, workspace/web/contract verification commands, and repository rules complementing `web/AGENTS.md`) and `pnpm verify:all` in root `package.json` to run lint, typecheck, unit tests, and an offline manifest check in one command.
+
+### Added — end-to-end third-party adapter integration tutorial (#1059)
+
+- Expanded `docs/adapters.md` with a step-by-step walkthrough from `scripts/create-adapter.ts` through manifest declaration, `AnchorAdapter` implementation (`examples/adapters/http-stub/adapter.ts`), `@corridor/adapter-kit` conformance (`packages/adapter-kit/src/conformance.ts`), and engine wiring, linked from `README.md`, `docs/README.md`, and `examples/adapters/http-stub/README.md`.
+
+### Changed — fail-fast CI web-data drift and OpenAPI route check (#1058)
+
+- `.github/workflows/ci.yml` runs the `web/lib/generated` drift check (including untracked files via `git status --porcelain`) and `vitest run tests/openapi.test.ts` immediately after `pnpm typecheck`, keeping all GitHub Actions SHA-pinned (`tests/workflow-pins.test.ts`).
+
+### Added — Playwright E2E dashboard regression suite (#1051)
+
+- `web/e2e/dashboard.spec.ts` exercises `/`, `/corridors/[id]`, `/rates`, `/payments`, and `ThemeToggle` dark/light persistence at desktop (`1280×800`) and mobile (`390×844`) viewports offline with zero console/page errors and zero horizontal overflow, and `web/playwright.config.ts` clears `RATE_SUMMARIES_URL` for deterministic offline webServer runs.
+
+### Added — accessible empty and error states on `/rates` (#1044)
+
+- `web/app/rates/page.tsx` and `web/components/RateHistoryChart.tsx` share `resolveRateAvailabilityState` (`web/lib/rates.ts`) to present dedicated `role="status"` empty/unconfigured guidance and retryable `role="alert"` error states without rendering simulated placeholder rates.
+
+### Added — probe CSV and Markdown summary export formatters (#1015)
+
+- `@corridor/probe` exports `formatProbeReportCsv` (with RFC 4180 quoting and spreadsheet formula-injection neutralization for `=`, `+`, `-`, `@`) and `formatProbeReportMarkdown` (compact GFM summary table with receive assets and safe cell escaping).
+
+### Added — manifest YAML typo and line/field error hints (#1014)
+
+- `@corridor/manifest` formats validation errors with dotted field paths, YAML line numbers when parsed from YAML text/files, and did-you-mean suggestions for unknown top-level keys (`settlment`, `recieve`, `quote_url`, etc.) while preserving the structured `ZodError` on `error.cause`.
+
+### Added — dynamic Horizon `/fee_stats` p75 base fee estimation (#1006)
+
+- `@corridor/stellar` queries Horizon `/fee_stats` (`fee_charged.p75`, falling back to `max_fee.p75`) via `resolveDynamicBaseFeeStroops` before building settlement transactions in `StellarSettlementSubmitter` and `StellarClaimableBalanceStrategy`, clamping fees between `100` and configurable `maxFeeStroops` (default `100_000`) and falling back to the configured static fee on errors or timeouts.
+
+### Added — `corridor keys check` CLI command (#937)
+
+- `@corridor/cli` adds `corridor keys check <domain>` to compare an anchor's `stellar.toml` `SIGNING_KEY` against the ed25519 key bound for that domain on the Soroban receipts contract (`key_for`), reporting `match`, `mismatch`, `not-bound`, `toml-error`, or `chain-error`.
+
+### Added — scoped API keys (#1026)
+
+- An entry in `CORRIDOR_API_KEYS` can end in `:read`, `:pay` or `:admin` (`scope` on an `ApiKey`). A `read` key can only use the GET routes, `pay` adds `POST /payments` and `POST /routes`, and any other write needs `admin`. A request over the key's scope answers 403 with the `requiredScope`. Keys without a scope stay `admin`.
+
+### Added — `corridor diff` (#1040)
+
+- `corridor diff <old.yaml> <new.yaml>` lists what changed between two manifests as `security-critical`, `pricing/limits` or `metadata`, and exits 3 when anything security-critical did.
+
+### Added — route plan replay (#991)
+
+- `replayRoutePlan(snapshot)` in `@corridor/router/testing` runs `planRoutes()` offline on recorded inputs and reports the winner diff and each offer's score breakdown. Two snapshots in `tests/fixtures/route-plans/` hold the current ranking in place.
+
+### Added — anchor suspensions in the registry (#971)
+
+- `suspend(domain, reason, suspended_until)` and `lift_suspension(domain)`, admin-only, and `suspension(domain)` to read the one in force. Reasons are `StaleToml`, `Sep31Down` and `AdminHold`. It ends at `suspended_until` by the ledger's clock, not by storage TTL, and existing records are untouched.
+- `AnchorRegistry.getSuspension()` decodes it. The deployed registry needs an upgrade first; until then it answers `null` and `pnpm preflight:registry` reports `registry.suspension` as missing without blocking attestations.
+
+### Added — testanchor callback finding (#949)
+
+- `pnpm record:callbacks` opens SEP-6 and SEP-24 deposits on SDF's test anchor and records every callback exactly as received. Run on 2026-12-17, none arrived: `docs/testanchor-callbacks.md`.
+
+### Added — receipts privacy proposal (#957)
+
+- `docs/receipts-privacy.md` classifies every SEP-6, SEP-24 and SEP-31 transaction field and proposes publishing a hash commitment on chain, never the body.
+
+### Added — receipts guide for anchors (#959)
+
+- `docs/receipts-for-anchors.md`: how an anchor enables callback signing, publishes `SIGNING_KEY` and rotates it, with the Anchor Platform settings for each step.
+
 ### Added — signed receipt types and schema (#842)
 
 - `@corridor/receipts` defines the shared `Receipt` type and Zod schema, including provenance, SEP status values and decimal-string `Money` amounts.
+
+### Added — anchor signing key resolver (#846)
+
+- `@corridor/receipts` exports `AnchorKeyResolver`, which reads an anchor's `SIGNING_KEY` from its `stellar.toml` and keeps it for `ttlMs` (default 15 minutes), so a receipt callback does not cost a fetch. Concurrent lookups for one domain share one request, and the toml is read with the same domain and URL checks as `@corridor/probe`.
+- When a refresh sees a different key, the old one is returned as `previous` for `rotationWindowMs` (default 24 hours, provisional until the receipts SEP draft, #838, fixes the rotation rules).
+- Lookups return an `Outcome` and fail closed: an unreadable or invalid toml reports `FETCH_FAILED`, `BAD_TOML`, `NO_SIGNING_KEY` or `BAD_SIGNING_KEY`, even when an expired key is cached, and failures are not cached.
 
 ### Added — ed25519 receipt signature verification (#845)
 

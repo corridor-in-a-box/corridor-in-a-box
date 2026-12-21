@@ -285,6 +285,15 @@ async function main(): Promise<void> {
   // HMAC key for signed routeOption payloads on POST /payments. Unset, a submitted
   // routeOption is refused with ROUTE_OPTION_INVALID (reason UNCONFIGURED).
   const routeOptionSecret = process.env.CORRIDOR_ROUTE_OPTION_SECRET?.trim() || undefined;
+  // Signed payment-status webhooks (#1031). Both or neither: a URL without a
+  // secret would send events nobody can verify.
+  const webhookUrl = process.env.CORRIDOR_WEBHOOK_URL?.trim() || undefined;
+  const webhookSecret = process.env.CORRIDOR_WEBHOOK_SECRET?.trim() || undefined;
+  if (Boolean(webhookUrl) !== Boolean(webhookSecret)) {
+    throw new Error(
+      "set CORRIDOR_WEBHOOK_URL and CORRIDOR_WEBHOOK_SECRET together, or neither",
+    );
+  }
 
   const service = createService({
     corridors,
@@ -297,6 +306,9 @@ async function main(): Promise<void> {
         }
       : undefined,
     ...(routeOptionSecret ? { routeOptionSecret } : {}),
+    ...(webhookUrl && webhookSecret
+      ? { webhook: { url: webhookUrl, secret: webhookSecret } }
+      : {}),
     metricsText: () => metrics.render(),
     // Wire the idempotency store check so /readyz reports store reachability.
     // PostgresIdempotencyStore has ping(); InMemoryIdempotencyStore does not —
@@ -313,6 +325,7 @@ async function main(): Promise<void> {
     console.log(`  horizon:   ${horizonUrl}`);
     console.log(`  resolver:  ${resolverLabel}`);
     console.log(`  auth:      ${apiKeys ? "API key required" : "none (dev)"}`);
+    console.log(`  webhooks:  ${webhookUrl ? new URL(webhookUrl).host : "off"}`);
     console.log(`  metrics:   GET /metrics\n`);
   });
 

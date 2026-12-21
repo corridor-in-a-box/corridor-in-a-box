@@ -19,12 +19,16 @@
 // attributes. A span per verb is a follow-up.
 
 import {
+  SpanStatusCode,
   context as otelContext,
+  trace,
   type Attributes,
   type Context,
   type Counter,
   type Histogram,
   type Meter,
+  type Span,
+  type Tracer,
 } from "@opentelemetry/api";
 import { SeverityNumber, type Logger as OtelLogsLogger } from "@opentelemetry/api-logs";
 import type { LogFields, Logger, LogLevel, MetricTags, Metrics } from "@corridor/engine";
@@ -119,4 +123,70 @@ export function otelLogger(logger: OtelLogsLogger, options: OtelLoggerOptions = 
     },
   });
   return build({});
+}
+
+/** Standardized OpenTelemetry semantic attribute names for corridor spans. */
+export const CORRIDOR_ATTRS = {
+  CORRIDOR_ID: "corridor.id",
+  CORRIDOR_STATE: "corridor.state",
+  ANCHOR_DOMAIN: "anchor.domain",
+} as const;
+
+export type CorridorAttrKey = (typeof CORRIDOR_ATTRS)[keyof typeof CORRIDOR_ATTRS];
+
+export interface CorridorSpanAttributes {
+  readonly corridorId?: string;
+  readonly corridorState?: string;
+  readonly anchorDomain?: string;
+  readonly [CORRIDOR_ATTRS.CORRIDOR_ID]?: string;
+  readonly [CORRIDOR_ATTRS.CORRIDOR_STATE]?: string;
+  readonly [CORRIDOR_ATTRS.ANCHOR_DOMAIN]?: string;
+  readonly [key: string]: AttributeValue | undefined;
+}
+
+function buildCorridorAttributes(attrs: CorridorSpanAttributes): Attributes {
+  const out: Attributes = {};
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === undefined) continue;
+    if (key === "corridorId") {
+      out[CORRIDOR_ATTRS.CORRIDOR_ID] = value;
+    } else if (key === "corridorState") {
+      out[CORRIDOR_ATTRS.CORRIDOR_STATE] = value;
+    } else if (key === "anchorDomain") {
+      out[CORRIDOR_ATTRS.ANCHOR_DOMAIN] = value;
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/**
+ * Run `fn` inside an active OpenTelemetry span tagged with standardized
+ * corridor attributes (`corridor.id`, `corridor.state`, `anchor.domain`).
+ *
+ * Records exception + ERROR status when `fn` throws and always rethrows
+ * without swallowing the error.
+ */
+export async function withCorridorSpan<T>(
+  name: string,
+  attrs: CorridorSpanAttributes,
+  fn: (span: Span) => Promise<T> | T,
+  tracer: Tracer = trace.getTracer("@corridor/otel"),
+): Promise<T> {
+  const attributes = buildCorridorAttributes(attrs);
+  return tracer.startActiveSpan(name, { attributes }, async (span) => {
+    try {
+      const result = await fn(span);
+      span.setStatus({ code: SpanStatusCode.OK });
+      return result;
+    } catch (err: unknown) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      span.recordException(error);
+      span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+      throw err;
+    } finally {
+      span.end();
+    }
+  });
 }
