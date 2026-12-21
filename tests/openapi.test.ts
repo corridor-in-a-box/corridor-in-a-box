@@ -487,3 +487,13 @@ describe("openapi.yaml: GET /payments", () => {
     check(res, "/payments", "get");
   });
 });
+
+describe("OpenAPI /healthz and /readyz documentation (#1023)", () => {
+  it("documents /healthz (200) and /readyz (200 and 503)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const raw = readFileSync("packages/service/openapi.yaml", "utf8");
+    expect(raw).toContain("/healthz:");
+    expect(raw).toContain("/readyz:");
+    expect(raw).toContain('"503"');
+  });
+});

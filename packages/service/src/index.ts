@@ -190,6 +190,36 @@ export function storeCheck(store: { ping(): Promise<void> }, name = "store"): Re
   return { name, check: () => store.ping() };
 }
 
+/**
+ * Build a `ReadinessCheck` for a Postgres pool (`SELECT 1`).
+ */
+export function postgresCheck(
+  pool: { query(sql: string): Promise<unknown> },
+  name = "postgres",
+): ReadinessCheck {
+  return {
+    name,
+    async check() {
+      await pool.query("SELECT 1");
+    },
+  };
+}
+
+/**
+ * Build a `ReadinessCheck` for a Redis rate limiter (or any client with `ping()`).
+ */
+export function redisCheck(
+  redis: { ping(): Promise<unknown> },
+  name = "redis",
+): ReadinessCheck {
+  return {
+    name,
+    async check() {
+      await redis.ping();
+    },
+  };
+}
+
 export interface RouteResponse {
   status: number;
   body: unknown;
@@ -240,7 +270,7 @@ const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 const TRACEPARENT_PATTERN = /^[0-9a-fA-F]{2}-[0-9a-fA-F]{32}-[0-9a-fA-F]{16}-[0-9a-fA-F]{2}$/;
 
 /** Echo a well-formed inbound id, or mint a fresh one. Never throws. */
-const resolveRequestId = (inbound: string | undefined): string =>
+export const resolveRequestId = (inbound: string | undefined): string =>
   inbound && REQUEST_ID_PATTERN.test(inbound) ? inbound : crypto.randomUUID();
 
 /** Pass a well-formed traceparent through; drop anything else. */
@@ -264,7 +294,11 @@ const requestHeaders = (ctx: RequestContext): Record<string, string> => ({
  */
 const contextOf = (req: RouteRequest): RequestContext => {
   const headers = req.headers ?? {};
-  const requestId = resolveRequestId(req.requestId ?? headers["x-request-id"]);
+  const inboundId =
+    req.requestId ??
+    headers["x-request-id"] ??
+    Object.entries(headers).find(([k]) => k.toLowerCase() === "x-request-id")?.[1];
+  const requestId = resolveRequestId(inboundId);
   const traceparent = resolveTraceparent(req.traceparent ?? headers["traceparent"]);
   return { requestId, ...(traceparent ? { traceparent } : {}) };
 };

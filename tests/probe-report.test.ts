@@ -10,6 +10,8 @@ import {
   buildSweepReport,
   buildSweepReportEntry,
   extractReceiveAssets,
+  formatProbeReportCsv,
+  formatProbeReportMarkdown,
   isUsableSep31,
   parseSweepArgs,
   probeBit,
@@ -276,6 +278,113 @@ describe("pure report builders (@corridor/probe/report)", () => {
       expect(buildSweepMarkdown(fixtures, options)).toBe(
         renderSweepMarkdown(fixtures, options),
       );
+    });
+  });
+
+  describe("formatProbeReportCsv and formatProbeReportMarkdown (#1015)", () => {
+    it("exports deterministic CSV rows with header and decoded fields", () => {
+      const csv = formatProbeReportCsv(fixtures, { timestamp: "2026-10-17T15:00:00.000Z" });
+      expect(csv).toBe(
+        [
+          "domain,timestamp,seps,probes_run,probes_passed,probes_failed,receive_assets,usable_sep31,toml_hash,toml_failure_reason,failed_details",
+          `cowrie.exchange,2026-10-17T15:00:00.000Z,SEP-1; SEP-10; SEP-31,toml_fetch; sep10_auth; sep31_info,toml_fetch; sep10_auth; sep31_info,,NGNT; USDC,yes,${COWRIE_FIXTURE.tomlHash},,`,
+          `testanchor.stellar.org,2026-10-17T15:00:00.000Z,SEP-1; SEP-10; SEP-12; SEP-31; SEP-38,toml_fetch; sep10_auth; sep31_info,toml_fetch; sep10_auth,sep31_info,,no,${TESTANCHOR_FIXTURE.tomlHash},,sep31_info: receive list is EMPTY — advertises SEP-31 but accepts nothing`,
+          `broken.example.com,2026-10-17T15:00:00.000Z,,toml_fetch,,toml_fetch,,no,${"0".repeat(64)},http_404,toml_fetch: fetch failed HTTP 404`,
+          "",
+        ].join("\n"),
+      );
+    });
+
+    it("neutralizes CSV formula injection triggers (=, +, -, @) and quotes commas/quotes/newlines", () => {
+      const malicious: ProbeResult[] = [
+        {
+          domain: "=cmd|' /C calc'!A0",
+          seps: sepBit(31),
+          probesRun: probeBit("toml_fetch"),
+          probesPassed: 0,
+          tomlHash: "0".repeat(64),
+          receiveAssets: ["+USDC", "-NGN", "@EUR"],
+          outcomes: [
+            {
+              probe: "toml_fetch",
+              passed: false,
+              detail: '  =HYPERLINK("https://evil.example","click")\nline2',
+            },
+          ],
+        },
+        {
+          domain: "+1+1",
+          seps: 0,
+          probesRun: probeBit("toml_fetch"),
+          probesPassed: 0,
+          tomlHash: "0".repeat(64),
+          outcomes: [{ probe: "toml_fetch", passed: false, detail: "-2+3, @SUM(A1:A2)" }],
+        },
+        {
+          domain: "-evil.example",
+          seps: 0,
+          probesRun: probeBit("toml_fetch"),
+          probesPassed: 0,
+          tomlHash: "0".repeat(64),
+          outcomes: [{ probe: "toml_fetch", passed: false, detail: "@cmd" }],
+        },
+        {
+          domain: "@anchor.example",
+          seps: 0,
+          probesRun: probeBit("toml_fetch"),
+          probesPassed: 0,
+          tomlHash: "0".repeat(64),
+          outcomes: [{ probe: "toml_fetch", passed: false, detail: "plain" }],
+        },
+      ];
+
+      const csv = formatProbeReportCsv(malicious, { timestamp: "2026-10-17T15:00:00.000Z" });
+      expect(csv).toContain("'=cmd|' /C calc'!A0,");
+      expect(csv).toContain("'+USDC; -NGN; @EUR,");
+      expect(csv).toContain('""https://evil.example""');
+      expect(csv).toContain("\n'+1+1,");
+      expect(csv).toContain("\n'-evil.example,");
+      expect(csv).toContain("\n'@anchor.example,");
+      expect(csv).toContain(
+        '"\'toml_fetch: -2+3, @SUM(A1:A2)"'.replace("'toml_fetch", "toml_fetch"),
+      );
+    });
+
+    it("renders a compact Markdown summary table with receive assets and escaped cells", () => {
+      const md = formatProbeReportMarkdown(fixtures);
+      expect(md).toBe(
+        [
+          "| Domain | SEPs | Passed Probes | Failed Probes | Receive Assets | Usable SEP-31 |",
+          "| --- | --- | --- | --- | --- | --- |",
+          "| cowrie.exchange | SEP-1, SEP-10, SEP-31 | toml_fetch, sep10_auth, sep31_info | none | NGNT, USDC | yes |",
+          "| testanchor.stellar.org | SEP-1, SEP-10, SEP-12, SEP-31, SEP-38 | toml_fetch, sep10_auth | sep31_info: receive list is EMPTY — advertises SEP-31 but accepts nothing | none | no |",
+          "| broken.example.com | none | none | toml_fetch: fetch failed HTTP 404 | none | no |",
+          "",
+        ].join("\n"),
+      );
+    });
+
+    it("escapes pipes, backslashes, and newlines in Markdown table cells", () => {
+      const tricky: ProbeResult = {
+        domain: "a|b.example",
+        seps: 0,
+        probesRun: probeBit("toml_fetch"),
+        probesPassed: 0,
+        tomlHash: "0".repeat(64),
+        receiveAssets: ["USD|C"],
+        outcomes: [{ probe: "toml_fetch", passed: false, detail: "line1\nline2 | C:\\dir" }],
+      };
+      const md = formatProbeReportMarkdown([tricky]);
+      expect(md).toContain(
+        "| a\\|b.example | none | none | toml_fetch: line1 line2 \\| C:\\\\dir | USD\\|C | no |",
+      );
+    });
+
+    it("handles empty result arrays cleanly for both CSV and Markdown", () => {
+      const csv = formatProbeReportCsv([], { timestamp: "2026-10-17T15:00:00.000Z" });
+      expect(csv.trim().split("\n")).toHaveLength(1);
+      const md = formatProbeReportMarkdown([]);
+      expect(md.trim().split("\n")).toHaveLength(2);
     });
   });
 

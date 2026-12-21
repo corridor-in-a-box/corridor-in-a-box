@@ -44,6 +44,288 @@ Run `pnpm install` afterwards so the workspace picks the new package up.
 
 ---
 
+## End-to-end third-party adapter tutorial
+
+This walkthrough takes you from zero to a conformance-passing `AnchorAdapter` for a non-Stellar payout rail or proprietary mobile-money API, using the same patterns as [`examples/adapters/http-stub/adapter.ts`](../examples/adapters/http-stub/adapter.ts) and [`packages/adapter-kit/src/conformance.ts`](../packages/adapter-kit/src/conformance.ts).
+
+### Step 1 — Scaffold the adapter package
+
+Run `scripts/create-adapter.ts` via the workspace script:
+
+```sh
+pnpm create:adapter --id my-mobile-money
+pnpm install
+```
+
+`scripts/create-adapter.ts` enforces `^[a-z0-9-]+$` on `--id` (matching the manifest `custom:<id>` protocol rule) and generates `packages/adapter-my-mobile-money/` with:
+
+- `package.json` wired to `@corridor/adapter-kit`, `@corridor/manifest`, and `@corridor/types`
+- `src/index.ts` containing a fail-closed skeleton class implementing `AnchorAdapter`
+- `src/adapter.test.ts` invoking `runConformance` from `@corridor/adapter-kit`
+- `README.md` checklist
+
+### Step 2 — Declare a `custom:<id>` corridor manifest
+
+Create a `*.corridor.yaml` file (see [`examples/adapters/http-stub/stub.corridor.yaml`](../examples/adapters/http-stub/stub.corridor.yaml)) declaring your bespoke protocol, base URL, quote source, and compliance method:
+
+```yaml
+id: usdc-xyz-mobile-money
+source:
+  name: Treasury
+  asset: USDC
+  protocol: prefunded
+dest:
+  protocol: custom:my-mobile-money
+  name: Example Mobile Money
+  asset: iso4217:XYZ
+  endpoints:
+    home_domain: partner.example
+    base_url: https://partner.example
+    endpoints_verified_at: "2026-12-18"
+fx:
+  path: ["USDC", "XYZ"]
+  quote_source: native
+  who_holds_risk: receiving_anchor
+  quote_ttl_seconds: 60
+  min_quote_remaining_seconds: 45
+compliance:
+  source_jurisdiction: US
+  dest_jurisdiction: NG
+  method: bespoke
+settlement:
+  bridge_asset: USDC
+  network: testnet
+  asset_issuer: GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF
+recovery:
+  max_retries: 3
+  timeout_seconds: 900
+  rollback: hold
+```
+
+Validate the manifest offline before writing adapter code:
+
+```sh
+pnpm cli plan path/to/your.corridor.yaml
+```
+
+### Step 3 — Implement the `AnchorAdapter` verbs
+
+Follow the structure in [`examples/adapters/http-stub/adapter.ts`](../examples/adapters/http-stub/adapter.ts). Every method returns `Promise<Outcome<T>>` using `ok(...)` / `fail(...)` from `@corridor/types` and never throws:
+
+```ts
+import type {
+  AdapterCapabilities,
+  AnchorAdapter,
+  DepositInstructions,
+  KycResult,
+  OpenTransaction,
+  Quote,
+  RefundRef,
+  TransactionStatus,
+} from "@corridor/adapter-kit";
+import type { Corridor } from "@corridor/manifest";
+import { fail, ok, type Money, type Outcome, type PaymentIntent } from "@corridor/types";
+
+export interface MyMobileMoneyOptions {
+  readonly baseUrl: string;
+  readonly apiKey: string;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export class MyMobileMoneyAdapter implements AnchorAdapter {
+  readonly name = "my-mobile-money";
+  private readonly baseUrl: string;
+  private readonly apiKey: string;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(opts: MyMobileMoneyOptions) {
+    this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
+    this.apiKey = opts.apiKey;
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+  }
+
+  capabilities(): AdapterCapabilities {
+    return {
+      protocol: "custom:my-mobile-money",
+      quotes: ["native"],
+      kyc: "bespoke",
+      settlement: ["stellar_payment"],
+      refunds: "none",
+      callbacks: false,
+    };
+  }
+
+  async requestQuote(intent: PaymentIntent, corridor: Corridor): Promise<Outcome<Quote>> {
+    try {
+      const res = await this.fetchImpl(`${this.baseUrl}/v1/quotes`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${this.apiKey}`,
+        },
+        body: JSON.stringify({
+          sell_amount: intent.sourceAmount.amount,
+          buy_asset: corridor.dest.asset,
+        }),
+      });
+      if (!res.ok) {
+        return fail("QUOTE_UNAVAILABLE", `${this.name}: quote HTTP ${res.status}`, {
+          retryable: res.status >= 500,
+        });
+      }
+      const body = (await res.json()) as Record<string, unknown>;
+      const expiresAt =
+        typeof body.expires_at === "string" ? Date.parse(body.expires_at) : Number.NaN;
+      if (
+        typeof body.quote_id !== "string" ||
+        typeof body.price !== "string" ||
+        typeof body.sell_amount !== "string" ||
+        typeof body.buy_amount !== "string" ||
+        !Number.isFinite(expiresAt) ||
+        expiresAt <= Date.now()
+      ) {
+        return fail("QUOTE_UNAVAILABLE", `${this.name}: malformed or expired quote`);
+      }
+      return ok({
+        id: body.quote_id,
+        price: body.price,
+        expiresAt,
+        sourceAmount: { asset: intent.sourceAmount.asset, amount: body.sell_amount },
+        destAmount: { asset: corridor.dest.asset, amount: body.buy_amount },
+        firm: true,
+      });
+    } catch (cause) {
+      return fail("QUOTE_UNAVAILABLE", `${this.name}: quote request failed`, {
+        retryable: true,
+        cause,
+      });
+    }
+  }
+
+  async ensureCompliance(
+    intent: PaymentIntent,
+    _corridor: Corridor,
+  ): Promise<Outcome<KycResult>> {
+    // Map partner status onto "accepted" | "pending" | "rejected"; fail closed on unknown values.
+    if (!intent.recipient.id) {
+      return fail("KYC_REQUIRED", `${this.name}: recipient id is required`);
+    }
+    return ok({ status: "accepted", customerId: intent.recipient.id });
+  }
+
+  async openTransaction(
+    intent: PaymentIntent,
+    quote: Quote,
+    _corridor: Corridor,
+  ): Promise<Outcome<OpenTransaction>> {
+    const instructions: DepositInstructions = {
+      kind: "stellar_payment",
+      to: "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+      memo: intent.idempotencyKey.slice(0, 28),
+      memoType: "text",
+    };
+    return ok({
+      transactionId: `ord_${quote.id}`,
+      instructions,
+      amountIn: quote.sourceAmount,
+      amountOut: quote.destAmount,
+    });
+  }
+
+  async getTransaction(transactionId: string): Promise<Outcome<TransactionStatus>> {
+    // Query your partner API and return a failure Outcome for unknown IDs (never throw).
+    if (!transactionId.startsWith("ord_")) {
+      return fail("ANCHOR_UNAVAILABLE", `${this.name}: unknown transaction ${transactionId}`);
+    }
+    return ok({ transactionId, status: "completed", settled: true });
+  }
+
+  async requestRefund(
+    _transactionId: string,
+    _amount: Money,
+    _reason: string,
+  ): Promise<Outcome<RefundRef>> {
+    return fail("REFUND_UNSUPPORTED", `${this.name}: partner API does not expose refunds`);
+  }
+}
+```
+
+Key checks from [`examples/adapters/http-stub/adapter.ts`](../examples/adapters/http-stub/adapter.ts):
+
+- **Verify manifest binding** before calling the partner (`bespokeBaseUrl(corridor) === this.baseUrl`) so a mismatched manifest fails closed with `MANIFEST_INVALID`.
+- **Keep money as decimal strings** (`Money.amount`, `Quote.price`) — never floating-point `number`s.
+- **Classify unknown IDs and malformed responses as `fail(...)`** — `runConformance` explicitly tests `getTransaction` with a nonexistent ID and expects an `Err` `Outcome`, never an exception.
+
+### Step 4 — Pass `@corridor/adapter-kit` conformance
+
+Run [`packages/adapter-kit/src/conformance.ts`](../packages/adapter-kit/src/conformance.ts) against an in-process stub of your partner API (see `tests/http-stub-adapter.test.ts`):
+
+```ts
+import {
+  runConformance,
+  type ConformanceContext,
+  type ConformanceOptions,
+  type ConformanceReport,
+} from "@corridor/adapter-kit";
+
+const ctx: ConformanceContext = { intent, corridor };
+const opts: ConformanceOptions = { allowNetworkWrites: true };
+const report: ConformanceReport = await runConformance(adapter, ctx, opts);
+
+if (!report.passed) {
+  const failures = report.results.filter((r) => !r.passed);
+  throw new Error(failures.map((f) => `${f.name}: ${f.detail}`).join("\n"));
+}
+```
+
+`runConformance` runs five probes (plus `openTransaction` when `allowNetworkWrites: true`):
+
+1. `capabilities well-formed` — checks `protocol`, `quotes`, `kyc`, `settlement`, `refunds`, and `callbacks`.
+2. `quote returns an Outcome` — verifies `requestQuote` returns an `Outcome` with a future `expiresAt` (or an expected failure when `quotes` includes `"none"`).
+3. `compliance returns a known status` — checks `status` is `"accepted" | "pending" | "rejected"`.
+4. `getTransaction rejects unknown id cleanly` — verifies unknown IDs return `ok: false` without throwing.
+5. `malformed corridor fails closed` — passes an empty/broken corridor and verifies no verb throws.
+6. `openTransaction returns matching settlement kind` (when `allowNetworkWrites: true`) — verifies `instructions.kind` is declared in `capabilities().settlement`.
+
+### Step 5 — Wire into `@corridor/engine` and run end-to-end
+
+Plug your adapter into `StaticRouteResolver` and `execute()` exactly as [`examples/run-stub-adapter.ts`](../examples/run-stub-adapter.ts) does:
+
+```ts
+import { loadCorridor } from "@corridor/manifest";
+import { StaticRouteResolver } from "@corridor/router";
+import {
+  InMemoryAuditLog,
+  InMemoryIdempotencyStore,
+  createMockSubmitter,
+  defaultSep31Gate,
+  execute,
+} from "@corridor/engine";
+
+const loaded = loadCorridor("path/to/your.corridor.yaml");
+if (!loaded.ok) throw new Error(loaded.error.message);
+
+const outcome = await execute(intent, loaded.value, {
+  resolver: new StaticRouteResolver(() => myAdapter, {
+    trustManifestWithoutAttestation: true,
+  }),
+  submitter: createMockSubmitter(),
+  idempotency: new InMemoryIdempotencyStore(),
+  audit: new InMemoryAuditLog(),
+  trustManifestWithoutAttestation: true,
+  gate: defaultSep31Gate(),
+});
+```
+
+Verify the reference worked example and its conformance suite locally:
+
+```sh
+pnpm example:stub
+pnpm exec vitest run tests/http-stub-adapter.test.ts
+```
+
+---
+
 ## The `AnchorAdapter` contract
 
 Every adapter implements the `AnchorAdapter` interface defined in `packages/adapter-kit/src/index.ts`:
@@ -81,7 +363,7 @@ export interface AdapterCapabilities {
   readonly protocol: string;
   readonly quotes: readonly ("sep38_firm" | "sep38_indicative" | "native" | "none")[];
   readonly kyc: "sep12" | "sep6_fields" | "bespoke" | "none";
-  readonly settlement: readonly string[];
+  readonly settlement: readonly DepositInstructions["kind"][];
   readonly refunds: "request" | "report_only" | "none";
   readonly callbacks: boolean;
 }

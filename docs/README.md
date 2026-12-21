@@ -9,7 +9,7 @@ operational runbooks for `corridor-in-a-box`.
 | :------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------ |
 | **[Route planner guide](route-planner.md)**                                     | How a route is chosen: the planner steps, the three price labels, ranking and fallback rules, route types, and custom planners. |
 | **[RouteResolver modules](route-resolver.md)**                                  | The routing seam in code: interface contract, deploy-time module loading, and test conformance.                                 |
-| **[Adapters](adapters.md)**                                                     | Building and verifying anchor adapters (`AnchorAdapter`) for SEP-31, SEP-6, and bespoke APIs.                                   |
+| **[Adapters](adapters.md)**                                                     | End-to-end third-party adapter integration tutorial and `AnchorAdapter` contract for SEP-31, SEP-6, and bespoke APIs.           |
 | **[Operations runbook](operations.md)**                                         | Deploying, monitoring, Prometheus metrics, circuit breakers, and key rotation.                                                  |
 | **[Threat model](threat-model.md)**                                             | Security architecture, boundaries, assets, threat actors, and mitigations.                                                      |
 | **[Testanchor callbacks](testanchor-callbacks.md)**                             | Dated finding: SDF's test anchor sends no callbacks to a client it has not registered.                                          |
@@ -25,6 +25,8 @@ operational runbooks for `corridor-in-a-box`.
 | **[Claimable balance settlement spike](claimable-balance-settlement-spike.md)** | Technical analysis of conditional settlement via Stellar claimable balances.                                                    |
 | **[Custody](custody.md)**                                                       | Who holds the money at each step of a payment; the project never holds funds or a key that can move them.                       |
 | **[Rate history](rate-history.md)**                                             | Rate sources, collection cadence, daily summaries and the minimum-data rule behind `estimated` prices.                          |
+| **[Fair rate on receipts](receipts-fair-rate.md)**                              | Design note: promised, delivered and fair amounts on a receipt, all-in cost, a worked example and caveats.                      |
+| **[Receipts integration](receipts-integration.md)**                             | Design: turning on signed transfer receipts as a business or wallet, and what each provenance means.                            |
 | **[Public lane records](lane-records.md)**                                      | Design note: publishing which receivers accept which senders, how consent is proved, and why it waits.                          |
 | **[Pilot readiness](pilot-readiness.md)**                                       | Checklist for a licensed sending partner before and during the first real payments.                                             |
 | **[Fork the send app](send-app-fork-guide.md)**                                 | Starter guide for a business putting its own face on the testnet send app.                                                      |
