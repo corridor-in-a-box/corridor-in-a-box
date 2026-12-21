@@ -50,7 +50,11 @@ export function tomlHashCheck(options: TomlHashCheckOptions): GateCheck {
 
       let attestedHash: string;
       try {
-        attestedHash = await options.registry.tomlHash(domain);
+        // Hex pins are case-insensitive and may carry surrounding whitespace
+        // from registry storage; normalize before validating/comparing so an
+        // uppercase pin matches the lowercase live digest. The TOML content
+        // itself is hashed byte-for-byte (no line-ending normalization).
+        attestedHash = (await options.registry.tomlHash(domain)).trim().toLowerCase();
       } catch {
         return result(startedAt, false, "attestation hash lookup failed");
       }
