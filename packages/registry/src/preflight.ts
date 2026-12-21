@@ -94,6 +94,13 @@ export type PreflightServer = Pick<
   "simulateTransaction" | "getContractWasmByContractId"
 >;
 
+export interface PreflightHealthSnapshot {
+  readonly liveUntilLedger?: number;
+  readonly currentLedger?: number;
+  readonly activeAttesters?: number;
+  readonly requiredQuorum?: number;
+}
+
 export interface PreflightOptions {
   /** A key of `contracts/deployments.json`; defaults to `testnet`. */
   network?: string;
@@ -108,6 +115,12 @@ export interface PreflightOptions {
   networkPassphrase?: string;
   deploymentsPath?: string;
   server?: PreflightServer;
+  /** Minimum remaining contract instance TTL in days (default 30). */
+  minTtlDays?: number;
+  /** Minimum required active attesters for quorum validation. */
+  requiredQuorum?: number;
+  /** Optional hook supplying on-chain TTL & quorum snapshot (used in tests and custom runners). */
+  readHealth?: () => Promise<PreflightHealthSnapshot>;
 }
 
 export interface PreflightResult {
@@ -124,6 +137,8 @@ export interface PreflightResult {
   missingProbes: string[];
   /** `contract.function` names the clients call but the deployed wasm lacks. */
   missingFunctions: string[];
+  /** Optional TTL and quorum health check items when read from chain. */
+  checks?: PreflightHealthCheckItem[];
   /**
    * Whether attesting now would fail per anchor (a rejected bit, a missing core
    * function, or a check that could not complete). False when `ok`, or when only
@@ -347,6 +362,48 @@ export async function preflightRegistry(
         result.missingProbes.push("(combination of current bits)");
       }
     }
+
+    // 3. Optional on-chain TTL & quorum health checks (#1038).
+    const checks: PreflightHealthCheckItem[] = [];
+    let snapshot: PreflightHealthSnapshot | undefined;
+    if (options.readHealth) {
+      snapshot = await options.readHealth();
+    } else if (
+      typeof (rpcServer as { getLatestLedger?: unknown }).getLatestLedger === "function" &&
+      typeof (rpcServer as { getLedgerEntries?: unknown }).getLedgerEntries === "function"
+    ) {
+      try {
+        const fullRpc = rpcServer as Pick<rpc.Server, "getLatestLedger" | "getLedgerEntries">;
+        const latest = await withRetry(() => fullRpc.getLatestLedger(), attempts, delay);
+        const entries = await withRetry(
+          () => fullRpc.getLedgerEntries(registry.getFootprint()),
+          attempts,
+          delay,
+        );
+        const liveUntil = entries.entries[0]?.liveUntilLedgerSeq;
+        if (typeof liveUntil === "number") {
+          snapshot = { liveUntilLedger: liveUntil, currentLedger: latest.sequence };
+        }
+      } catch {
+        // Keep preflight resilient when RPC omits optional ledger-entry TTL metadata.
+      }
+    }
+    if (snapshot) {
+      if (snapshot.liveUntilLedger !== undefined && snapshot.currentLedger !== undefined) {
+        checks.push(
+          checkContractTtl(
+            snapshot.liveUntilLedger,
+            snapshot.currentLedger,
+            options.minTtlDays ?? DEFAULT_MIN_TTL_DAYS,
+          ),
+        );
+      }
+      const requiredQuorum = snapshot.requiredQuorum ?? options.requiredQuorum;
+      if (snapshot.activeAttesters !== undefined && requiredQuorum !== undefined) {
+        checks.push(checkQuorumHealth(snapshot.activeAttesters, requiredQuorum));
+      }
+    }
+    if (checks.length > 0) result.checks = checks;
   } catch (e) {
     return {
       ...result,
@@ -366,10 +423,15 @@ export async function preflightRegistry(
   if (result.missingFunctions.length > 0) {
     behind.push(`missing functions ${result.missingFunctions.join(", ")}`);
   }
+  const failedChecks = (result.checks ?? []).filter((c) => !c.passed);
+  if (failedChecks.length > 0) {
+    behind.push(...failedChecks.map((c) => c.detail));
+  }
   if (behind.length === 0) return { ...result, ok: true, blocking: false };
   const blocking =
     result.missingSeps.length > 0 ||
     result.missingProbes.length > 0 ||
+    failedChecks.length > 0 ||
     result.missingFunctions.some((f) => !NON_BLOCKING_FUNCTIONS.includes(f));
   return {
     ...result,
