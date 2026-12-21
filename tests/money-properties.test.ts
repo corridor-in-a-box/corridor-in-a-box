@@ -249,3 +249,66 @@ describe("money properties", () => {
     expect(accepted + refused).toBeGreaterThan(0);
   });
 });
+
+describe("currency rounding & zero/negative guard fuzz properties (#1055)", () => {
+  it("preserves non-negativity, canonical formatting, no -0, and distributivity bounds across extreme amounts", async () => {
+    const { addAmounts, applyPrice, compareAmounts, isSettleableAmount, subAmounts } =
+      await import("@corridor/types");
+    const { forAll, int, pick, seedFromEnv } = await import("./helpers/seeded");
+
+    const seed = seedFromEnv(1055);
+    const extremes = ["0.0000001", "0.01", "1", "100.25", "999999999.9999999"] as const;
+
+    await forAll(
+      seed,
+      200,
+      (r) => {
+        const a =
+          int(r, 4) === 0
+            ? pick(r, extremes)
+            : `${int(r, 100_000)}.${String(int(r, 10_000_000)).padStart(7, "0")}`;
+        const b =
+          int(r, 4) === 0
+            ? pick(r, extremes)
+            : `${int(r, 100_000)}.${String(int(r, 10_000_000)).padStart(7, "0")}`;
+        const rate = `${int(r, 2000) + 1}.${String(int(r, 10_000)).padStart(4, "0")}`;
+        return { a, b, rate };
+      },
+      ({ a, b, rate }) => {
+        // Zero and negative guards on settleable amounts.
+        expect(isSettleableAmount("0")).toBe(false);
+        expect(isSettleableAmount("-0")).toBe(false);
+        expect(isSettleableAmount("-0.0000001")).toBe(false);
+
+        const sum = addAmounts(a, b);
+        expect(sum.ok).toBe(true);
+        if (!sum.ok) return;
+
+        // Canonical formatting: never "-0", never negative for non-negative inputs.
+        expect(sum.value.startsWith("-")).toBe(false);
+        expect(sum.value).not.toBe("-0");
+
+        const pSum = applyPrice(sum.value, rate);
+        const pA = applyPrice(a, rate);
+        const pB = applyPrice(b, rate);
+        expect(pSum.ok && pA.ok && pB.ok).toBe(true);
+        if (!pSum.ok || !pA.ok || !pB.ok) return;
+
+        expect(pSum.value.startsWith("-")).toBe(false);
+        expect(pSum.value).not.toBe("-0");
+
+        // Distributivity bound: |(a + b) * rate - (a * rate + b * rate)| <= 0.0000002
+        const sumParts = addAmounts(pA.value, pB.value);
+        expect(sumParts.ok).toBe(true);
+        if (!sumParts.ok) return;
+        const diff = subAmounts(pSum.value, sumParts.value);
+        expect(diff.ok).toBe(true);
+        if (!diff.ok) return;
+        const absDiff = diff.value.startsWith("-") ? diff.value.slice(1) : diff.value;
+        const within = compareAmounts(absDiff, "0.0000002");
+        expect(within.ok).toBe(true);
+        if (within.ok) expect(within.value).toBeLessThanOrEqual(0);
+      },
+    );
+  });
+});

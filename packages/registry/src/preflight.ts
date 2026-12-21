@@ -55,6 +55,7 @@ export const REGISTRY_FUNCTIONS = [
   "get_receive",
   "receives_asset",
   "receive_limits",
+  "suspension",
   "domains",
   "staleness",
   "serves_sep31",
@@ -75,9 +76,9 @@ export const ATTESTER_FUNCTIONS = [
 ] as const;
 
 /**
- * Functions whose absence `pnpm attest` already survives: it skips the receive
- * limits for the run with one warning and still writes the bitmaps and metadata
- * (docs/registry-metadata.md). Missing only these, the contracts are behind but
+ * Functions whose absence `pnpm attest` already survives: it never calls
+ * `suspension`, and it skips the receive limits for the run with one warning and
+ * still writes the bitmaps and metadata (docs/registry-metadata.md). Missing only these, the contracts are behind but
  * the night's attestations can still land, so the preflight reports it without
  * blocking them.
  */
@@ -85,6 +86,7 @@ export const NON_BLOCKING_FUNCTIONS: readonly string[] = [
   "registry.put_receive",
   "registry.get_receive",
   "registry.receive_limits",
+  "registry.suspension",
   "attester.attest_receive",
 ];
 
@@ -93,6 +95,13 @@ export type PreflightServer = Pick<
   rpc.Server,
   "simulateTransaction" | "getContractWasmByContractId"
 >;
+
+export interface PreflightHealthSnapshot {
+  readonly liveUntilLedger?: number;
+  readonly currentLedger?: number;
+  readonly activeAttesters?: number;
+  readonly requiredQuorum?: number;
+}
 
 export interface PreflightOptions {
   /** A key of `contracts/deployments.json`; defaults to `testnet`. */
@@ -108,6 +117,12 @@ export interface PreflightOptions {
   networkPassphrase?: string;
   deploymentsPath?: string;
   server?: PreflightServer;
+  /** Minimum remaining contract instance TTL in days (default 30). */
+  minTtlDays?: number;
+  /** Minimum required active attesters for quorum validation. */
+  requiredQuorum?: number;
+  /** Optional hook supplying on-chain TTL & quorum snapshot (used in tests and custom runners). */
+  readHealth?: () => Promise<PreflightHealthSnapshot>;
 }
 
 export interface PreflightResult {
@@ -124,6 +139,8 @@ export interface PreflightResult {
   missingProbes: string[];
   /** `contract.function` names the clients call but the deployed wasm lacks. */
   missingFunctions: string[];
+  /** Optional TTL and quorum health check items when read from chain. */
+  checks?: PreflightHealthCheckItem[];
   /**
    * Whether attesting now would fail per anchor (a rejected bit, a missing core
    * function, or a check that could not complete). False when `ok`, or when only
@@ -347,6 +364,51 @@ export async function preflightRegistry(
         result.missingProbes.push("(combination of current bits)");
       }
     }
+
+    // 3. Optional on-chain TTL & quorum health checks (#1038).
+    const checks: PreflightHealthCheckItem[] = [];
+    let snapshot: PreflightHealthSnapshot | undefined;
+    if (options.readHealth) {
+      snapshot = await options.readHealth();
+    } else if (
+      typeof (rpcServer as { getLatestLedger?: unknown }).getLatestLedger === "function" &&
+      typeof (rpcServer as { getLedgerEntries?: unknown }).getLedgerEntries === "function"
+    ) {
+      try {
+        const fullRpc = rpcServer as unknown as Pick<
+          rpc.Server,
+          "getLatestLedger" | "getLedgerEntries"
+        >;
+        const latest = await withRetry(() => fullRpc.getLatestLedger(), attempts, delay);
+        const entries = await withRetry(
+          () => fullRpc.getLedgerEntries(registry.getFootprint()),
+          attempts,
+          delay,
+        );
+        const liveUntil = entries.entries[0]?.liveUntilLedgerSeq;
+        if (typeof liveUntil === "number") {
+          snapshot = { liveUntilLedger: liveUntil, currentLedger: latest.sequence };
+        }
+      } catch {
+        // Keep preflight resilient when RPC omits optional ledger-entry TTL metadata.
+      }
+    }
+    if (snapshot) {
+      if (snapshot.liveUntilLedger !== undefined && snapshot.currentLedger !== undefined) {
+        checks.push(
+          checkContractTtl(
+            snapshot.liveUntilLedger,
+            snapshot.currentLedger,
+            options.minTtlDays ?? DEFAULT_MIN_TTL_DAYS,
+          ),
+        );
+      }
+      const requiredQuorum = snapshot.requiredQuorum ?? options.requiredQuorum;
+      if (snapshot.activeAttesters !== undefined && requiredQuorum !== undefined) {
+        checks.push(checkQuorumHealth(snapshot.activeAttesters, requiredQuorum));
+      }
+    }
+    if (checks.length > 0) result.checks = checks;
   } catch (e) {
     return {
       ...result,
@@ -366,11 +428,17 @@ export async function preflightRegistry(
   if (result.missingFunctions.length > 0) {
     behind.push(`missing functions ${result.missingFunctions.join(", ")}`);
   }
+  const failedChecks = (result.checks ?? []).filter((c) => !c.passed);
+  if (failedChecks.length > 0) {
+    behind.push(...failedChecks.map((c) => c.detail));
+  }
   if (behind.length === 0) return { ...result, ok: true, blocking: false };
   const blocking =
     result.missingSeps.length > 0 ||
     result.missingProbes.length > 0 ||
+    failedChecks.length > 0 ||
     result.missingFunctions.some((f) => !NON_BLOCKING_FUNCTIONS.includes(f));
+  const noReceiveLimits = result.missingFunctions.some((f) => f.includes("receive"));
   return {
     ...result,
     blocking,
@@ -378,8 +446,74 @@ export async function preflightRegistry(
       `deployed contracts on ${network} are behind main: ${behind.join("; ")}. ` +
       (blocking
         ? "Attestations would be rejected, so none are submitted. "
-        : "Attestations still run without the receive limits. ") +
+        : `Attestations still run${noReceiveLimits ? " without the receive limits" : ""}. `) +
       `An admin must upgrade: pnpm upgrade:registry, then --contract attester ` +
       `(docs/operations.md, "Registry and attester upgrades").`,
   };
+}
+
+/** Approximate Stellar ledgers per day (~5s close time). */
+export const LEDGERS_PER_DAY = 17_280;
+/** Default minimum remaining contract instance TTL before promotion (days). */
+export const DEFAULT_MIN_TTL_DAYS = 30;
+
+export interface PreflightHealthCheckItem {
+  readonly name: string;
+  readonly passed: boolean;
+  readonly detail: string;
+}
+
+/**
+ * Verify that a deployed contract instance TTL has at least `minDays` remaining (#1038).
+ */
+export function checkContractTtl(
+  liveUntilLedger: number,
+  currentLedger: number,
+  minDays: number = DEFAULT_MIN_TTL_DAYS,
+): PreflightHealthCheckItem {
+  const remainingLedgers = Math.max(0, liveUntilLedger - currentLedger);
+  const remainingDays = Math.floor(remainingLedgers / LEDGERS_PER_DAY);
+  const passed = remainingDays >= minDays;
+  return {
+    name: "contract.ttl",
+    passed,
+    detail: passed
+      ? `contract TTL has ${remainingDays} days remaining (>= ${minDays}d required)`
+      : `contract TTL has only ${remainingDays} days remaining (< ${minDays}d required)`,
+  };
+}
+
+/**
+ * Verify that active attesters satisfy the configured registry quorum (#1038).
+ */
+export function checkQuorumHealth(
+  activeAttesters: number,
+  requiredQuorum: number,
+): PreflightHealthCheckItem {
+  const passed =
+    Number.isInteger(requiredQuorum) &&
+    requiredQuorum >= 1 &&
+    Number.isInteger(activeAttesters) &&
+    activeAttesters >= requiredQuorum;
+  return {
+    name: "registry.quorum",
+    passed,
+    detail: passed
+      ? `quorum satisfied: ${activeAttesters} active attesters >= ${requiredQuorum} required`
+      : `quorum unsatisfied: ${activeAttesters} active attesters < ${requiredQuorum} required`,
+  };
+}
+
+/**
+ * Format preflight health check items in either human-readable text or JSON (`--json`).
+ */
+export function formatPreflightHealthChecks(
+  checks: readonly PreflightHealthCheckItem[],
+  asJson = false,
+): string {
+  const ok = checks.every((c) => c.passed);
+  if (asJson) {
+    return JSON.stringify({ ok, checks }, null, 2);
+  }
+  return checks.map((c) => `${c.passed ? "✓" : "✗"} ${c.name}: ${c.detail}`).join("\n");
 }

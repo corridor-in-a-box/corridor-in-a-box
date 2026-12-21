@@ -81,6 +81,7 @@ export function createMockSep6Anchor(opts: MockSep6AnchorOptions = {}): MockSep6
   const calls: RecordedCall[] = [];
   let quoteCounter = 0;
   let txCounter = 0;
+  const txIdByRequest = new Map<string, string>();
 
   const knownTxs = new Map<
     string,
@@ -178,7 +179,24 @@ export function createMockSep6Anchor(opts: MockSep6AnchorOptions = {}): MockSep6
 
     // 5. SEP-6 `GET /withdraw-exchange`
     if (method === "GET" && pathname.endsWith("/withdraw-exchange")) {
+      const requestKey =
+        headers["idempotency-key"] ??
+        parsedUrl.searchParams.get("client_id") ??
+        parsedUrl.search;
+      const existingId = txIdByRequest.get(requestKey);
+      if (existingId) {
+        if (opts.omitAccountOnInitiate) {
+          return jsonResponse({ id: existingId });
+        }
+        return jsonResponse({
+          id: existingId,
+          account_id: anchorAccount,
+          memo,
+          memo_type: memoType,
+        });
+      }
       const id = `tx-sep6-${++txCounter}`;
+      txIdByRequest.set(requestKey, id);
       const amountIn = parsedUrl.searchParams.get("amount") ?? "5.00";
       const sourceAsset = parsedUrl.searchParams.get("source_asset") ?? "stellar:USDC:GISSUER";
       knownTxs.set(id, {

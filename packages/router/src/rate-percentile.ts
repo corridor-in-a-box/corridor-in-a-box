@@ -133,3 +133,101 @@ export function windowed<T>(
     return Number.isFinite(t) && t >= startMs && t <= nowMs;
   });
 }
+
+/** A historical rate entry: either a raw decimal string or a timestamped sample. */
+export type RateHistoryEntry =
+  | string
+  | {
+      readonly rate: string;
+      readonly timestampMs?: number;
+      readonly outlier?: boolean;
+    };
+
+export interface EvaluateRatePercentileOptions {
+  /** Reference epoch ms for the rolling window when samples carry timestamps (default `Date.now()`). */
+  readonly nowMs?: number;
+  /** Rolling window length in days for timestamped samples (default 7). */
+  readonly windowDays?: number;
+  /** Minimum usable samples required before flagging anomalies (default 5). */
+  readonly minSamples?: number;
+  /** Percentile threshold in [0, 100] below which a quote is flagged unusually poor (default 5). */
+  readonly poorThresholdPercentile?: number;
+}
+
+export interface RatePercentileEvaluation {
+  /** Percentile rank of `quoteRate` in [0, 100], or `null` when history has fewer than `minSamples` usable samples. */
+  readonly percentile: number | null;
+  /** True when history is sufficient and `quoteRate` falls below the poor-rate percentile threshold. */
+  readonly isUnusuallyPoor: boolean;
+}
+
+const DEFAULT_MIN_PERCENTILE_SAMPLES = 5;
+const DEFAULT_POOR_THRESHOLD_PERCENTILE = 5;
+const DEFAULT_ANOMALY_WINDOW_DAYS = 7;
+
+/**
+ * Evaluates where `quoteRate` sits relative to recent corridor rate history.
+ *
+ * Returns `{ percentile: null, isUnusuallyPoor: false }` when fewer than
+ * `minSamples` (default 5) usable samples exist so sparse history never emits
+ * noisy alerts. When sufficient history exists, flags `isUnusuallyPoor: true`
+ * whenever `quoteRate` falls below the 5th percentile (configurable via
+ * `poorThresholdPercentile`).
+ */
+export function evaluateRatePercentile(
+  quoteRate: string,
+  history: readonly RateHistoryEntry[],
+  options: EvaluateRatePercentileOptions = {},
+): RatePercentileEvaluation {
+  const quote = parse(quoteRate, "quoteRate");
+  const nowMs = options.nowMs ?? Date.now();
+  const windowDays = options.windowDays ?? DEFAULT_ANOMALY_WINDOW_DAYS;
+  const minSamples = options.minSamples ?? DEFAULT_MIN_PERCENTILE_SAMPLES;
+  const poorThreshold = options.poorThresholdPercentile ?? DEFAULT_POOR_THRESHOLD_PERCENTILE;
+
+  const startMs = assertWindow(nowMs, windowDays);
+  const usable: Parsed[] = [];
+
+  for (const entry of history) {
+    if (typeof entry === "string") {
+      try {
+        usable.push(parse(entry, "history"));
+      } catch {
+        // Ignore malformed historical entries.
+      }
+      continue;
+    }
+    if (entry.outlier) continue;
+    if (entry.timestampMs !== undefined) {
+      if (
+        !Number.isFinite(entry.timestampMs) ||
+        entry.timestampMs < startMs ||
+        entry.timestampMs > nowMs
+      ) {
+        continue;
+      }
+    }
+    try {
+      usable.push(parse(entry.rate, "history.rate"));
+    } catch {
+      // Ignore malformed historical entries.
+    }
+  }
+
+  if (usable.length < minSamples) {
+    return { percentile: null, isUnusuallyPoor: false };
+  }
+
+  let strictlyLess = 0;
+  for (const sample of usable) {
+    if (compareParsed(sample, quote) < 0) {
+      strictlyLess += 1;
+    }
+  }
+
+  const rankPct = (strictlyLess / usable.length) * 100;
+  return {
+    percentile: rankPct,
+    isUnusuallyPoor: rankPct < poorThreshold,
+  };
+}

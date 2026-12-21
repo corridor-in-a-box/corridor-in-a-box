@@ -10,6 +10,8 @@ import {
   buildSweepReport,
   buildSweepReportEntry,
   extractReceiveAssets,
+  formatProbeReportCsv,
+  formatProbeReportMarkdown,
   isUsableSep31,
   parseSweepArgs,
   probeBit,
@@ -279,6 +281,113 @@ describe("pure report builders (@corridor/probe/report)", () => {
     });
   });
 
+  describe("formatProbeReportCsv and formatProbeReportMarkdown (#1015)", () => {
+    it("exports deterministic CSV rows with header and decoded fields", () => {
+      const csv = formatProbeReportCsv(fixtures, { timestamp: "2026-10-17T15:00:00.000Z" });
+      expect(csv).toBe(
+        [
+          "domain,timestamp,seps,probes_run,probes_passed,probes_failed,receive_assets,usable_sep31,toml_hash,toml_failure_reason,failed_details",
+          `cowrie.exchange,2026-10-17T15:00:00.000Z,SEP-1; SEP-10; SEP-31,toml_fetch; sep10_auth; sep31_info,toml_fetch; sep10_auth; sep31_info,,NGNT; USDC,yes,${COWRIE_FIXTURE.tomlHash},,`,
+          `testanchor.stellar.org,2026-10-17T15:00:00.000Z,SEP-1; SEP-10; SEP-12; SEP-31; SEP-38,toml_fetch; sep10_auth; sep31_info,toml_fetch; sep10_auth,sep31_info,,no,${TESTANCHOR_FIXTURE.tomlHash},,sep31_info: receive list is EMPTY — advertises SEP-31 but accepts nothing`,
+          `broken.example.com,2026-10-17T15:00:00.000Z,,toml_fetch,,toml_fetch,,no,${"0".repeat(64)},http_404,toml_fetch: fetch failed HTTP 404`,
+          "",
+        ].join("\n"),
+      );
+    });
+
+    it("neutralizes CSV formula injection triggers (=, +, -, @) and quotes commas/quotes/newlines", () => {
+      const malicious: ProbeResult[] = [
+        {
+          domain: "=cmd|' /C calc'!A0",
+          seps: sepBit(31),
+          probesRun: probeBit("toml_fetch"),
+          probesPassed: 0,
+          tomlHash: "0".repeat(64),
+          receiveAssets: ["+USDC", "-NGN", "@EUR"],
+          outcomes: [
+            {
+              probe: "toml_fetch",
+              passed: false,
+              detail: '  =HYPERLINK("https://evil.example","click")\nline2',
+            },
+          ],
+        },
+        {
+          domain: "+1+1",
+          seps: 0,
+          probesRun: probeBit("toml_fetch"),
+          probesPassed: 0,
+          tomlHash: "0".repeat(64),
+          outcomes: [{ probe: "toml_fetch", passed: false, detail: "-2+3, @SUM(A1:A2)" }],
+        },
+        {
+          domain: "-evil.example",
+          seps: 0,
+          probesRun: probeBit("toml_fetch"),
+          probesPassed: 0,
+          tomlHash: "0".repeat(64),
+          outcomes: [{ probe: "toml_fetch", passed: false, detail: "@cmd" }],
+        },
+        {
+          domain: "@anchor.example",
+          seps: 0,
+          probesRun: probeBit("toml_fetch"),
+          probesPassed: 0,
+          tomlHash: "0".repeat(64),
+          outcomes: [{ probe: "toml_fetch", passed: false, detail: "plain" }],
+        },
+      ];
+
+      const csv = formatProbeReportCsv(malicious, { timestamp: "2026-10-17T15:00:00.000Z" });
+      expect(csv).toContain("'=cmd|' /C calc'!A0,");
+      expect(csv).toContain("'+USDC; -NGN; @EUR,");
+      expect(csv).toContain('""https://evil.example""');
+      expect(csv).toContain("\n'+1+1,");
+      expect(csv).toContain("\n'-evil.example,");
+      expect(csv).toContain("\n'@anchor.example,");
+      expect(csv).toContain(
+        '"\'toml_fetch: -2+3, @SUM(A1:A2)"'.replace("'toml_fetch", "toml_fetch"),
+      );
+    });
+
+    it("renders a compact Markdown summary table with receive assets and escaped cells", () => {
+      const md = formatProbeReportMarkdown(fixtures);
+      expect(md).toBe(
+        [
+          "| Domain | SEPs | Passed Probes | Failed Probes | Receive Assets | Usable SEP-31 |",
+          "| --- | --- | --- | --- | --- | --- |",
+          "| cowrie.exchange | SEP-1, SEP-10, SEP-31 | toml_fetch, sep10_auth, sep31_info | none | NGNT, USDC | yes |",
+          "| testanchor.stellar.org | SEP-1, SEP-10, SEP-12, SEP-31, SEP-38 | toml_fetch, sep10_auth | sep31_info: receive list is EMPTY — advertises SEP-31 but accepts nothing | none | no |",
+          "| broken.example.com | none | none | toml_fetch: fetch failed HTTP 404 | none | no |",
+          "",
+        ].join("\n"),
+      );
+    });
+
+    it("escapes pipes, backslashes, and newlines in Markdown table cells", () => {
+      const tricky: ProbeResult = {
+        domain: "a|b.example",
+        seps: 0,
+        probesRun: probeBit("toml_fetch"),
+        probesPassed: 0,
+        tomlHash: "0".repeat(64),
+        receiveAssets: ["USD|C"],
+        outcomes: [{ probe: "toml_fetch", passed: false, detail: "line1\nline2 | C:\\dir" }],
+      };
+      const md = formatProbeReportMarkdown([tricky]);
+      expect(md).toContain(
+        "| a\\|b.example | none | none | toml_fetch: line1 line2 \\| C:\\\\dir | USD\\|C | no |",
+      );
+    });
+
+    it("handles empty result arrays cleanly for both CSV and Markdown", () => {
+      const csv = formatProbeReportCsv([], { timestamp: "2026-10-17T15:00:00.000Z" });
+      expect(csv.trim().split("\n")).toHaveLength(1);
+      const md = formatProbeReportMarkdown([]);
+      expect(md.trim().split("\n")).toHaveLength(2);
+    });
+  });
+
   describe("parseSweepArgs", () => {
     it("parses --out and domains from argv", () => {
       const res = parseSweepArgs(["--out", "/tmp/sweep", "anchor1.com", "anchor2.com"]);
@@ -393,5 +502,114 @@ describe("pure report builders (@corridor/probe/report)", () => {
         rmSync(tempDir, { recursive: true, force: true });
       }
     });
+  });
+});
+
+describe("diffProbeReports regression alert engine (#1020)", () => {
+  it("classifies TOML hash drift, SEP-31 outage, asset changes, and recovery", async () => {
+    const { diffProbeReports } = await import("../packages/probe/src/report");
+
+    const prev = [
+      {
+        domain: "a.example",
+        tomlHash: "hash-v1",
+        signingKey: "GKEY1",
+        servesSep31: true,
+        receiveAssets: ["USDC", "NGN"],
+      },
+      {
+        domain: "b.example",
+        tomlHash: "hash-b",
+        servesSep31: false,
+        receiveAssets: ["USDC"],
+      },
+    ];
+
+    const curr = [
+      {
+        domain: "a.example",
+        tomlHash: "hash-v2",
+        signingKey: "GKEY1",
+        servesSep31: false,
+        receiveAssets: ["USDC"],
+      },
+      {
+        domain: "b.example",
+        tomlHash: "hash-b",
+        servesSep31: true,
+        receiveAssets: ["USDC", "EURC"],
+      },
+    ];
+
+    const diff = diffProbeReports(prev, curr);
+    expect(diff.hasRegressions).toBe(true);
+    expect(diff.breaking.map((c) => `${c.domain}:${c.field}`)).toEqual([
+      "a.example:tomlHash",
+      "a.example:usableSep31",
+    ]);
+    expect(diff.degraded.map((c) => `${c.domain}:${c.field}`)).toEqual([
+      "a.example:receiveAssets",
+    ]);
+    expect(diff.improved.map((c) => `${c.domain}:${c.field}`)).toEqual([
+      "b.example:usableSep31",
+      "b.example:receiveAssets",
+    ]);
+  });
+
+  it("compares real buildSweepReport output for usableSep31, seps, and missing anchors", async () => {
+    const { diffProbeReports } = await import("../packages/probe/src/report");
+    const prev = buildSweepReport(
+      [
+        {
+          domain: "a.example",
+          seps: sepBit(6) | sepBit(31),
+          probesRun: probeBit("toml_fetch") | probeBit("sep31_info"),
+          probesPassed: probeBit("toml_fetch") | probeBit("sep31_info"),
+          tomlHash: "hash-a",
+          outcomes: [
+            { probe: "toml_fetch", passed: true, detail: "ok" },
+            { probe: "sep31_info", passed: true, detail: "assets: USDC" },
+          ],
+        },
+        {
+          domain: "gone.example",
+          seps: sepBit(31),
+          probesRun: probeBit("toml_fetch"),
+          probesPassed: probeBit("toml_fetch"),
+          tomlHash: "hash-g",
+          outcomes: [{ probe: "toml_fetch", passed: true, detail: "ok" }],
+        },
+      ],
+      { timestamp: "2026-12-01T00:00:00.000Z" },
+    );
+
+    const curr = buildSweepReport(
+      [
+        {
+          domain: "a.example",
+          seps: sepBit(31),
+          probesRun: probeBit("toml_fetch") | probeBit("sep31_info"),
+          probesPassed: probeBit("toml_fetch"),
+          tomlHash: "hash-a",
+          outcomes: [
+            { probe: "toml_fetch", passed: true, detail: "ok" },
+            { probe: "sep31_info", passed: false, detail: "503" },
+          ],
+        },
+      ],
+      { timestamp: "2026-12-02T00:00:00.000Z" },
+    );
+
+    const diff = diffProbeReports(prev, curr);
+    expect(diff.hasRegressions).toBe(true);
+    expect(
+      diff.breaking.some((c) => c.domain === "a.example" && c.field === "usableSep31"),
+    ).toBe(true);
+    expect(
+      diff.breaking.some((c) => c.domain === "gone.example" && c.field === "domain"),
+    ).toBe(true);
+    expect(diff.degraded.some((c) => c.domain === "a.example" && c.field === "sep6")).toBe(
+      true,
+    );
   });
 });
