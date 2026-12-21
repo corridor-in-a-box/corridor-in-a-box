@@ -436,14 +436,71 @@ describe("diffProbeReports regression alert engine (#1020)", () => {
     expect(diff.hasRegressions).toBe(true);
     expect(diff.breaking.map((c) => `${c.domain}:${c.field}`)).toEqual([
       "a.example:tomlHash",
-      "a.example:servesSep31",
+      "a.example:usableSep31",
     ]);
     expect(diff.degraded.map((c) => `${c.domain}:${c.field}`)).toEqual([
       "a.example:receiveAssets",
     ]);
     expect(diff.improved.map((c) => `${c.domain}:${c.field}`)).toEqual([
-      "b.example:servesSep31",
+      "b.example:usableSep31",
       "b.example:receiveAssets",
     ]);
+  });
+
+  it("compares real buildSweepReport output for usableSep31, seps, and missing anchors", async () => {
+    const { diffProbeReports } = await import("../packages/probe/src/report");
+    const prev = buildSweepReport(
+      [
+        {
+          domain: "a.example",
+          seps: sepBit(6) | sepBit(31),
+          probesRun: probeBit("toml_fetch") | probeBit("sep31_info"),
+          probesPassed: probeBit("toml_fetch") | probeBit("sep31_info"),
+          tomlHash: "hash-a",
+          outcomes: [
+            { probe: "toml_fetch", passed: true, detail: "ok" },
+            { probe: "sep31_info", passed: true, detail: "assets: USDC" },
+          ],
+        },
+        {
+          domain: "gone.example",
+          seps: sepBit(31),
+          probesRun: probeBit("toml_fetch"),
+          probesPassed: probeBit("toml_fetch"),
+          tomlHash: "hash-g",
+          outcomes: [{ probe: "toml_fetch", passed: true, detail: "ok" }],
+        },
+      ],
+      { timestamp: "2026-12-01T00:00:00.000Z" },
+    );
+
+    const curr = buildSweepReport(
+      [
+        {
+          domain: "a.example",
+          seps: sepBit(31),
+          probesRun: probeBit("toml_fetch") | probeBit("sep31_info"),
+          probesPassed: probeBit("toml_fetch"),
+          tomlHash: "hash-a",
+          outcomes: [
+            { probe: "toml_fetch", passed: true, detail: "ok" },
+            { probe: "sep31_info", passed: false, detail: "503" },
+          ],
+        },
+      ],
+      { timestamp: "2026-12-02T00:00:00.000Z" },
+    );
+
+    const diff = diffProbeReports(prev, curr);
+    expect(diff.hasRegressions).toBe(true);
+    expect(
+      diff.breaking.some((c) => c.domain === "a.example" && c.field === "usableSep31"),
+    ).toBe(true);
+    expect(
+      diff.breaking.some((c) => c.domain === "gone.example" && c.field === "domain"),
+    ).toBe(true);
+    expect(diff.degraded.some((c) => c.domain === "a.example" && c.field === "sep6")).toBe(
+      true,
+    );
   });
 });

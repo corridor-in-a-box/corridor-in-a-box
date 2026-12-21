@@ -289,7 +289,9 @@ export interface ProbeSnapshotEntry {
   readonly domain: string;
   readonly tomlHash?: string;
   readonly signingKey?: string;
+  readonly usableSep31?: boolean;
   readonly servesSep31?: boolean;
+  readonly seps?: readonly SepNumber[];
   readonly servesSep6?: boolean;
   readonly receiveAssets?: readonly string[];
 }
@@ -310,27 +312,52 @@ export interface ProbeDiffSummary {
   readonly hasRegressions: boolean;
 }
 
+function effectiveSep31(entry: ProbeSnapshotEntry): boolean | undefined {
+  return entry.usableSep31 ?? entry.servesSep31;
+}
+
+function effectiveSep6(entry: ProbeSnapshotEntry): boolean | undefined {
+  if (entry.seps !== undefined) return entry.seps.includes(6);
+  return entry.servesSep6;
+}
+
 /**
  * Compare a previous fleet probe snapshot against the current snapshot and
  * classify changes into `breaking`, `degraded`, and `improved` (#1020).
+ * Accepts real `SweepReportEntry` snapshots from `buildSweepReport` directly.
  */
 export function diffProbeReports(
   previous: readonly ProbeSnapshotEntry[],
   current: readonly ProbeSnapshotEntry[],
 ): ProbeDiffSummary {
   const prevByDomain = new Map(previous.map((e) => [e.domain, e]));
+  const currDomains = new Set(current.map((e) => e.domain));
   const breaking: ProbeDiffChange[] = [];
   const degraded: ProbeDiffChange[] = [];
   const improved: ProbeDiffChange[] = [];
 
+  for (const prev of previous) {
+    if (!currDomains.has(prev.domain)) {
+      breaking.push({
+        severity: "breaking",
+        domain: prev.domain,
+        field: "domain",
+        previous: prev.domain,
+        current: undefined,
+        message: `${prev.domain}: anchor missing from current snapshot`,
+      });
+    }
+  }
+
   for (const curr of current) {
     const prev = prevByDomain.get(curr.domain);
+    const currSep31 = effectiveSep31(curr);
     if (!prev) {
-      if (curr.servesSep31) {
+      if (currSep31) {
         improved.push({
           severity: "improved",
           domain: curr.domain,
-          field: "servesSep31",
+          field: "usableSep31",
           previous: undefined,
           current: true,
           message: `${curr.domain}: new anchor serving SEP-31`,
@@ -361,40 +388,43 @@ export function diffProbeReports(
       });
     }
 
-    if (prev.servesSep31 === true && curr.servesSep31 === false) {
+    const prevSep31 = effectiveSep31(prev);
+    if (prevSep31 === true && currSep31 === false) {
       breaking.push({
         severity: "breaking",
         domain: curr.domain,
-        field: "servesSep31",
+        field: "usableSep31",
         previous: true,
         current: false,
         message: `${curr.domain}: SEP-31 endpoint went down`,
       });
-    } else if (prev.servesSep31 === false && curr.servesSep31 === true) {
+    } else if (prevSep31 === false && currSep31 === true) {
       improved.push({
         severity: "improved",
         domain: curr.domain,
-        field: "servesSep31",
+        field: "usableSep31",
         previous: false,
         current: true,
         message: `${curr.domain}: SEP-31 endpoint recovered`,
       });
     }
 
-    if (prev.servesSep6 === true && curr.servesSep6 === false) {
+    const prevSep6 = effectiveSep6(prev);
+    const currSep6 = effectiveSep6(curr);
+    if (prevSep6 === true && currSep6 === false) {
       degraded.push({
         severity: "degraded",
         domain: curr.domain,
-        field: "servesSep6",
+        field: "sep6",
         previous: true,
         current: false,
         message: `${curr.domain}: SEP-6 endpoint went down`,
       });
-    } else if (prev.servesSep6 === false && curr.servesSep6 === true) {
+    } else if (prevSep6 === false && currSep6 === true) {
       improved.push({
         severity: "improved",
         domain: curr.domain,
-        field: "servesSep6",
+        field: "sep6",
         previous: false,
         current: true,
         message: `${curr.domain}: SEP-6 endpoint recovered`,
