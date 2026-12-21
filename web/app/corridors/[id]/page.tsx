@@ -70,6 +70,7 @@ export default async function CorridorPage({ params }: { params: Promise<{ id: s
   const pair = corridorPair(corridor.source.asset, corridor.dest.asset);
   const rateHistory = buildRateHistory(
     rateSummaries.summaries.filter((s) => pairMatches(s.pair, pair)),
+    { days: 90 },
   );
   const domain = corridor.dest.endpoints.home_domain;
   const attestation = attestations.anchors.find((a) => a.domain === domain);

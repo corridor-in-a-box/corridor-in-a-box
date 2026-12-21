@@ -141,4 +141,31 @@ describe("rate history window slicing & summary stats (#1046)", () => {
       count: 4,
     });
   });
+
+  it("retains >30 days of samples when built with { days: 90 } so 90d differs from 30d", async () => {
+    const { buildRateHistory } = await import("../web/lib/rates");
+    const { sliceDatesByWindow } = await import("../web/lib/rate-summaries");
+    const base = Date.UTC(2026, 8, 1);
+    const summaries = Array.from({ length: 45 }, (_, i) => {
+      const date = new Date(base + i * 86_400_000).toISOString().slice(0, 10);
+      return {
+        date,
+        pair: "USDC/NGN",
+        source: "cowrie.exchange",
+        sampleCount: 10,
+        min: "1500",
+        p25: "1510",
+        median: "1520",
+        p75: "1530",
+        max: "1540",
+      };
+    });
+
+    const history = buildRateHistory(summaries, { days: 90 });
+    expect(history).toHaveLength(1);
+    expect(history[0]?.dates).toHaveLength(45);
+    expect(sliceDatesByWindow(history[0]!.dates, 90).dates).toHaveLength(45);
+    expect(sliceDatesByWindow(history[0]!.dates, 30).dates).toHaveLength(30);
+    expect(sliceDatesByWindow(history[0]!.dates, 7).dates).toHaveLength(7);
+  });
 });
