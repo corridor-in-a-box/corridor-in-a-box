@@ -201,9 +201,8 @@ export function ownerRewrites(keys: ApiKeys): OwnerRewrite[] {
  * or `admin`), or every entry is a bare key (the deprecated form). Returns `undefined` for an empty value. Errors name the entry
  * by position, never by content.
  */
-export function parseApiKeys(raw: string): ApiKeys | undefined {
-  const entries = raw
-    .split(",")
+export function parseApiKeys(raw: string | readonly string[]): ApiKeys | undefined {
+  const entries = (typeof raw === "string" ? raw.split(",") : [...raw])
     .map((entry) => entry.trim())
     .filter(Boolean);
   if (entries.length === 0) return undefined;

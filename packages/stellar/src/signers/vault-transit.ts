@@ -8,6 +8,10 @@ interface VaultTransitSignerOptions {
   keyName: string;
   /** Transit secrets-engine mount path. Defaults to `transit`. */
   mount?: string;
+  /** Pin a specific Vault Transit key version instead of the latest version (#1009). */
+  keyVersion?: number;
+  /** Expected Stellar `G...` public key; throws a mismatch error if Vault returns another key (#1009). */
+  expectedPublicKey?: string;
   /** Per-request timeout in milliseconds. Defaults to 10 000. */
   timeoutMs?: number;
 }
@@ -73,8 +77,22 @@ export class VaultTransitSigner implements ExternalSigner {
       .map(([version, value]) => ({ version: Number(version), value }))
       .filter(({ version }) => Number.isSafeInteger(version) && version > 0)
       .sort((a, b) => b.version - a.version);
-    const latest = versions[0]?.value;
-    const keyVersion = versions[0]?.version;
+
+    let chosen: { version: number; value: unknown } | undefined = versions[0];
+    if (options.keyVersion !== undefined) {
+      if (!Number.isSafeInteger(options.keyVersion) || options.keyVersion <= 0) {
+        throw new Error(`Invalid Vault Transit keyVersion: ${options.keyVersion}`);
+      }
+      chosen = versions.find((v) => v.version === options.keyVersion);
+      if (!chosen) {
+        throw new Error(
+          `Vault Transit key "${options.keyName}" does not contain version ${options.keyVersion}`,
+        );
+      }
+    }
+
+    const latest = chosen?.value;
+    const keyVersion = chosen?.version;
     if (
       keyVersion === undefined ||
       !latest ||
@@ -97,6 +115,11 @@ export class VaultTransitSigner implements ExternalSigner {
     }
 
     const publicKey = StrKey.encodeEd25519PublicKey(der.subarray(ed25519SpkiPrefix.length));
+    if (options.expectedPublicKey !== undefined && publicKey !== options.expectedPublicKey) {
+      throw new Error(
+        `Vault Transit public key mismatch: expected ${options.expectedPublicKey}, got ${publicKey} (keyVersion ${keyVersion})`,
+      );
+    }
     return new VaultTransitSigner(
       address,
       options.token,

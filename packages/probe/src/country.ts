@@ -23,8 +23,8 @@
 // tracks which table it is inside, and reads one key out of `[DOCUMENTATION]`.
 
 /**
- * Country names, alpha-3 codes and alpha-2 codes this probe will accept, mapped
- * to ISO-3166-1 alpha-2.
+ * Country names and aliases this probe will accept, mapped to ISO-3166-1
+ * alpha-2.
  *
  * An allowlist rather than a parser, and deliberately not the whole of ISO-3166.
  * A guess about which of two similarly-named jurisdictions an anchor meant is a
@@ -145,6 +145,7 @@ const TO_ALPHA2: Readonly<Record<string, string>> = Object.freeze({
   iran: "IR",
   israel: "IL",
   "united kingdom": "GB",
+  uk: "GB",
   britain: "GB",
   england: "GB",
   scotland: "GB",
@@ -376,7 +377,7 @@ function trimSpaceAndDashes(text: string): string {
  * Map one piece of an address to an ISO-3166-1 alpha-2 code, or `undefined` when
  * it is not a country this probe recognises.
  *
- * Accepts an alpha-2 code, an alpha-3 code, or a name in the allowlist. Rejects
+ * Accepts an alpha-2 code, an alpha-3 code, or an alias in the allowlist. Rejects
  * anything else rather than deciding it is probably a country: a two-letter token
  * that is not a code ("Lagos, La") must not become a jurisdiction.
  */
@@ -390,7 +391,7 @@ export function toAlpha2(raw: string): string | undefined {
 
   const key = normaliseTail(cleaned);
   if (key.length === 2 && ALPHA2.has(key.toUpperCase())) return key.toUpperCase();
-  return TO_ALPHA2[key];
+  return Object.hasOwn(TO_ALPHA2, key) ? TO_ALPHA2[key] : undefined;
 }
 
 /**
