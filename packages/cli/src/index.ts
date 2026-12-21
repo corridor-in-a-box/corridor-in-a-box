@@ -235,7 +235,7 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
-  let file = argv[1];
+  let file: string | undefined = argv[1];
   let json = false;
   let strict = false;
   let planArgs: Extract<PlanArgs, { ok: true }> | undefined;
