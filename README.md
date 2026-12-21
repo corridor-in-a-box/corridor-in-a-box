@@ -46,10 +46,13 @@ corepack enable && pnpm install
 pnpm lint               # eslint + prettier
 pnpm typecheck          # whole monorepo, one tsc pass
 pnpm test               # vitest: engine, manifest, money, sep31, stellar, …
+pnpm verify:all         # single-command check: lint + typecheck + test + manifest plan
 pnpm example            # run a payment end-to-end (mocked anchor + settle)
 pnpm example:plan-and-pay   # quote three mock anchors, rank them, pay the best one
 pnpm mock:anchor        # scriptable local SEP-1/10/12/31/38 anchor (stall, KYC reject, refund, …): the quickest full corridor
+pnpm cli doctor --live  # check Node, manifests, env vars, Horizon, RPC and Postgres
 pnpm cli plan corridors/reference.corridor.yaml   # offline pre-flight / liveness check
+pnpm cli diff old.corridor.yaml new.corridor.yaml # what changed; exits 3 if security-critical
 pnpm cli routes --amount 100 --to NGN --country NG # what the planner would offer, and why; sends nothing
 CORRIDOR_SIGNER_SECRET=S… pnpm cli canary corridors/reference.corridor.yaml \
   --amount 1.00 --dry-run                          # real anchor up to the pre-settle gate, no payment
@@ -58,7 +61,7 @@ CORRIDOR_SIGNER_SECRET=S… pnpm cli canary corridors/reference.corridor.yaml \
 just check                # the three lines above as one; `just ci` runs CI's whole gate, `just --list` shows the rest
 ```
 
-See [CONTRIBUTING](./CONTRIBUTING.md), [SECURITY](./SECURITY.md), and the
+See [CONTRIBUTING](./CONTRIBUTING.md), [AGENTS.md](./AGENTS.md), [SECURITY](./SECURITY.md), and the
 [ROADMAP](./ROADMAP.md) for how to get involved and where this is headed.
 
 `pnpm example` walks a payment through every state and proves idempotency:
@@ -115,7 +118,7 @@ Three boundaries do the work:
    YAML file, not a code change.
 2. **engine ↔ adapters** — the engine knows only the `AnchorAdapter` interface.
    Standards-compliant anchors share one adapter; bespoke exchange/OTC desks
-   implement the same interface (see [docs/adapters.md](./docs/adapters.md)).
+   implement the same interface (see the [end-to-end third-party adapter tutorial](./docs/adapters.md#end-to-end-third-party-adapter-tutorial)).
    Proprietary implementations could be maintained separately; none is included
    in this repo.
 3. **router seam** — the open repo ships the `RouteResolver` interface plus two

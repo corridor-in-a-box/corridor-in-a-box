@@ -147,3 +147,57 @@ describe("contracts/anchors.json fleet", () => {
     ).toThrow(/added/);
   });
 });
+
+describe("probeFleet concurrency limiter & per-host politeness (#1016)", () => {
+  it("caps peak active probes to concurrency and preserves deterministic input order", async () => {
+    const { probeFleet } = await import("../packages/probe/src/fleet");
+    const domains = [
+      "a.example",
+      "b.example",
+      "c.example",
+      "d.example",
+      "e.example",
+      "f.example",
+    ];
+    let active = 0;
+    let peak = 0;
+
+    const results = await probeFleet(domains, {
+      concurrency: 2,
+      probe: async (domain) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        // Reverse delay so later domains finish faster than earlier ones.
+        const delayMs = (domains.length - domains.indexOf(domain)) * 5;
+        await new Promise((r) => setTimeout(r, delayMs));
+        active -= 1;
+        return `probed:${domain}`;
+      },
+    });
+
+    expect(peak).toBeLessThanOrEqual(2);
+    expect(peak).toBeGreaterThan(0);
+    expect(results).toEqual(domains.map((d) => `probed:${d}`));
+  });
+
+  it("enforces perHostDelayMs politeness delay between consecutive probes to the same host", async () => {
+    const { probeFleet } = await import("../packages/probe/src/fleet");
+    let clock = 1000;
+    const sleeps: number[] = [];
+
+    const results = await probeFleet(["same.example", "same.example", "same.example"], {
+      concurrency: 3,
+      perHostDelayMs: 50,
+      now: () => clock,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+      },
+      probe: async (domain) => `${domain}@${clock}`,
+    });
+
+    expect(sleeps).toEqual([50, 50]);
+    expect(results).toHaveLength(3);
+    expect(clock).toBe(1100);
+  });
+});

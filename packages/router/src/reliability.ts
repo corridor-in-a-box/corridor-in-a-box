@@ -23,6 +23,13 @@ export interface ReliabilityRun {
   /** Epoch milliseconds, matching the engine's other timestamps. */
   readonly at: number;
   readonly outcome: ReliabilityRunOutcome;
+  /**
+   * How long a successful run took from start to payout, in ms, when the store
+   * records it. Optional; reliability ignores it. POST /routes/compare reports
+   * the median of these as an option's estimated arrival, and nothing when no
+   * run reports one.
+   */
+  readonly durationMs?: number;
 }
 
 /**

@@ -36,8 +36,9 @@ export default defineConfig({
         command: `pnpm build && pnpm start --port ${PORT}`,
         // Serves /send/a11y-fixture, the send app with its route planner, field
         // loader and sender wired to fetches the spec answers. Without this the
-        // page is a 404, as it is on every deployment.
-        env: { SEND_A11Y_FIXTURE: "1" },
+        // page is a 404, as it is on every deployment. Clearing RATE_SUMMARIES_URL
+        // keeps offline dashboard specs deterministic without external network calls.
+        env: { SEND_A11Y_FIXTURE: "1", RATE_SUMMARIES_URL: "" },
         url: baseURL,
         // Reuse a server already on the port: iterating on one spec locally should
         // not pay for a Next build every time. A reused server needs

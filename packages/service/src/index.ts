@@ -1,9 +1,10 @@
 // @corridor/service — a thin HTTP layer over the engine. The engine is a
 // library; this turns it into a service with the things a real endpoint needs:
 // JSON in/out, sensible HTTP status mapping, optional API-key auth, a simple
-// in-memory rate limiter, and a request id that comes back on the response and
-// goes into every log line and audit entry the request produced. Zero runtime
-// dependencies — Node's built-in http.
+// in-memory rate limiter, optional signed payment-status webhooks, and a
+// request id that comes back on the response and goes into every log line and
+// audit entry the request produced. Node's built-in http; the one third-party
+// runtime dependency is Zod, which validates the POST /routes/compare body.
 //
 // The core is a pure `route()` you can unit-test without binding a socket;
 // `server()` is a thin node:http adapter around it.
@@ -24,6 +25,7 @@ import {
   type EngineDeps,
   type ExecuteOptions,
   type ListQuery,
+  type PaymentStatusSink,
   type StoredRun,
 } from "@corridor/engine";
 import {
@@ -38,13 +40,16 @@ import {
   err,
   isSettleableAmount,
   ok,
+  redactSecrets,
   type CorridorErrorCode,
   type Outcome,
   type PartyRef,
   type PaymentIntent,
 } from "@corridor/types";
 import {
+  compareRoutes,
   parseChosenRouteOption,
+  parseCompareRoutesBody,
   signRouteOption,
   verifyRouteOption,
   type ChosenRouteOption,
@@ -57,13 +62,50 @@ import {
   isOwnedBy,
   keyDigest,
   matchApiKey,
+  scopeAllows,
   type ApiKeyMatch,
+  type ApiKeyScope,
   type ApiKeys,
 } from "./api-keys";
+import { WebhookDispatcher, type WebhookOptions } from "./webhooks";
 
 export { signRouteOption, verifyRouteOption };
+export {
+  DEFAULT_WEBHOOK_TOLERANCE_SECONDS,
+  WEBHOOK_EVENT_ID_HEADER,
+  WEBHOOK_SIGNATURE_HEADER,
+  WEBHOOK_TIMESTAMP_HEADER,
+  WebhookDispatcher,
+  signWebhookPayload,
+  verifyWebhookSignature,
+  webhookBackoffMs,
+  webhookEventId,
+  webhookOptionsProblem,
+  webhookPayload,
+} from "./webhooks";
+export type {
+  VerifyWebhookInput,
+  WebhookDeliveryResult,
+  WebhookOptions,
+  WebhookPayload,
+} from "./webhooks";
+export {
+  MIN_ARRIVAL_RUNS,
+  compareRoutes,
+  compareRoutesBodySchema,
+  estimateArrival,
+  parseCompareRoutesBody,
+} from "./route-option";
+export type {
+  CompareBodyProblem,
+  CompareRoutesBody,
+  ComparedRouteOption,
+  EstimatedArrival,
+  RejectedRoute,
+  RouteComparison,
+} from "./route-option";
 export { keyDigest, ownerRewrites, parseApiKeys } from "./api-keys";
-export type { ApiKey, ApiKeys, OwnerRewrite } from "./api-keys";
+export type { ApiKey, ApiKeyScope, ApiKeys, OwnerRewrite } from "./api-keys";
 export { planRoutes };
 export type {
   DroppedRoute,
@@ -97,6 +139,13 @@ export interface RateLimitOptions {
 export interface RateLimiter {
   /** Consume one unit for `key`. Return false to reject (429). */
   take(key: string): boolean | Promise<boolean>;
+  /** Optional extended check returning `RateLimit-*` headers alongside allow/deny. */
+  check?(key: string):
+    | { readonly allowed: boolean; readonly headers: Readonly<Record<string, string>> }
+    | Promise<{
+        readonly allowed: boolean;
+        readonly headers: Readonly<Record<string, string>>;
+      }>;
 }
 
 /**
@@ -117,8 +166,8 @@ export interface ServiceOptions {
   deps: EngineDeps;
   /**
    * If set, requests must carry `Authorization: Bearer <key>` with a known,
-   * unexpired key. Give a `Map` of key id to `{secret, tenant, notAfter?}` so
-   * keys can be rotated; a bare `Set` of secrets still works but is deprecated.
+   * unexpired key. Give a `Map` of key id to `{secret, tenant, notAfter?,
+   * scope?}` so keys can be rotated and limited; a bare `Set` of secrets still works but is deprecated.
    * The map is read on every request, so deleting an entry revokes it at once.
    */
   apiKeys?: ApiKeys;
@@ -167,6 +216,15 @@ export interface ServiceOptions {
    * never offers an anchor nobody has vouched for. See `RoutePlanningOptions`.
    */
   routePlanning?: RoutePlanningOptions;
+  /**
+   * Push payment-status events (`payment.settled`, `payment.completed`,
+   * `payment.held`, `payment.failed`) to one URL as HMAC-SHA256-signed POSTs,
+   * retried with bounded exponential backoff (#1031). The URL must pass the same
+   * SSRF check the probes use (`isSafeUrl`): public `https://` only.
+   * `createService` throws when it does not, like it does for bad API keys.
+   * Events from payments started through this service only.
+   */
+  webhook?: WebhookOptions;
 }
 
 /** Default cap on a buffered request body. A payment intent is well under 1 KiB. */
@@ -185,6 +243,36 @@ const DEFAULT_READINESS_TIMEOUT_MS = 5_000;
  */
 export function storeCheck(store: { ping(): Promise<void> }, name = "store"): ReadinessCheck {
   return { name, check: () => store.ping() };
+}
+
+/**
+ * Build a `ReadinessCheck` for a Postgres pool (`SELECT 1`).
+ */
+export function postgresCheck(
+  pool: { query(sql: string): Promise<unknown> },
+  name = "postgres",
+): ReadinessCheck {
+  return {
+    name,
+    async check() {
+      await pool.query("SELECT 1");
+    },
+  };
+}
+
+/**
+ * Build a `ReadinessCheck` for a Redis rate limiter (or any client with `ping()`).
+ */
+export function redisCheck(
+  redis: { ping(): Promise<unknown> },
+  name = "redis",
+): ReadinessCheck {
+  return {
+    name,
+    async check() {
+      await redis.ping();
+    },
+  };
 }
 
 export interface RouteResponse {
@@ -237,7 +325,7 @@ const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 const TRACEPARENT_PATTERN = /^[0-9a-fA-F]{2}-[0-9a-fA-F]{32}-[0-9a-fA-F]{16}-[0-9a-fA-F]{2}$/;
 
 /** Echo a well-formed inbound id, or mint a fresh one. Never throws. */
-const resolveRequestId = (inbound: string | undefined): string =>
+export const resolveRequestId = (inbound: string | undefined): string =>
   inbound && REQUEST_ID_PATTERN.test(inbound) ? inbound : crypto.randomUUID();
 
 /** Pass a well-formed traceparent through; drop anything else. */
@@ -248,11 +336,13 @@ const resolveTraceparent = (inbound: string | undefined): string | undefined =>
 interface RequestContext {
   readonly requestId: string;
   readonly traceparent?: string;
+  rateLimitHeaders?: Readonly<Record<string, string>>;
 }
 
 const requestHeaders = (ctx: RequestContext): Record<string, string> => ({
   "x-request-id": ctx.requestId,
   ...(ctx.traceparent ? { traceparent: ctx.traceparent } : {}),
+  ...(ctx.rateLimitHeaders ?? {}),
 });
 
 /**
@@ -261,7 +351,11 @@ const requestHeaders = (ctx: RequestContext): Record<string, string> => ({
  */
 const contextOf = (req: RouteRequest): RequestContext => {
   const headers = req.headers ?? {};
-  const requestId = resolveRequestId(req.requestId ?? headers["x-request-id"]);
+  const inboundId =
+    req.requestId ??
+    headers["x-request-id"] ??
+    Object.entries(headers).find(([k]) => k.toLowerCase() === "x-request-id")?.[1];
+  const requestId = resolveRequestId(inboundId);
   const traceparent = resolveTraceparent(req.traceparent ?? headers["traceparent"]);
   return { requestId, ...(traceparent ? { traceparent } : {}) };
 };
@@ -734,6 +828,30 @@ export interface Service {
   drain(): Promise<void>;
   /** Idempotency keys of the `execute()` calls still running right now. */
   inFlightKeys(): string[];
+  /**
+   * Resolves once every queued webhook delivery has been made or given up on.
+   * Resolves at once when `webhook` is not configured. Retries can take up to
+   * `maxAttempts` × `maxDelayMs`, so bound any wait on it at shutdown.
+   */
+  drainWebhooks(): Promise<void>;
+}
+
+/**
+ * The scope a request needs. Any write not named here needs `admin`, so a new
+ * operator route (a breaker reset, say) is closed to `read` and `pay` keys by default.
+ */
+function requiredScope(method: string, path: string): ApiKeyScope {
+  if (method === "GET") return "read";
+  // Planning makes anchors issue firm quotes in our name, so it is part of paying.
+  if (
+    method === "POST" &&
+    (path === "/payments" || path === "/routes" || path === "/routes/compare")
+  ) {
+    return "pay";
+  }
+  // Authorised by the anchor's signature, not by what the key may do.
+  if (method === "POST" && path.startsWith("/callbacks/")) return "read";
+  return "admin";
 }
 
 export function createService(options: ServiceOptions): Service {
@@ -743,6 +861,17 @@ export function createService(options: ServiceOptions): Service {
     (options.rateLimit ? new TokenBucket(options.rateLimit, now) : undefined);
   const cbVerifier = new CallbackVerifier();
   if (options.apiKeys) assertApiKeys(options.apiKeys);
+  const webhooks = options.webhook
+    ? new WebhookDispatcher({
+        ...(options.deps.logger && { logger: options.deps.logger }),
+        ...options.webhook,
+      })
+    : undefined;
+  // The engine reports transitions to `paymentEvents`; keep any sink the caller
+  // already passed and add the webhook one beside it.
+  const engineDeps: EngineDeps = webhooks
+    ? { ...options.deps, paymentEvents: teeSinks(options.deps.paymentEvents, webhooks) }
+    : options.deps;
   const readinessTimeoutMs = options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
 
   // --- draining state --------------------------------------------------
@@ -849,8 +978,17 @@ export function createService(options: ServiceOptions): Service {
     // wrong key cost the attacker nothing. An unrecognised bearer keys to the
     // caller's IP bucket (see clientKey), so guessing is now rate-limited per
     // client while legitimate keyed traffic keeps its own bucket.
-    if (limiter && !(await limiter.take(clientKey(req)))) {
-      return { status: 429, body: { error: "rate_limited" } };
+    if (limiter) {
+      const key = clientKey(req);
+      if (typeof limiter.check === "function") {
+        const decision = await limiter.check(key);
+        ctx.rateLimitHeaders = decision.headers;
+        if (!decision.allowed) {
+          return { status: 429, body: { error: "rate_limited" } };
+        }
+      } else if (!(await limiter.take(key))) {
+        return { status: 429, body: { error: "rate_limited" } };
+      }
     }
 
     // --- auth ---
@@ -872,6 +1010,16 @@ export function createService(options: ServiceOptions): Service {
           tenant: match.tenant,
           requestId: ctx.requestId,
         });
+      }
+      const required = requiredScope(req.method, path);
+      if (!scopeAllows(match.scope, required)) {
+        options.deps.logger?.log("warn", "corridor.service.forbidden", {
+          keyId: match.keyId,
+          scope: match.scope,
+          requiredScope: required,
+          requestId: ctx.requestId,
+        });
+        return { status: 403, body: { error: "forbidden", requiredScope: required } };
       }
       caller = match;
     }
@@ -973,7 +1121,7 @@ export function createService(options: ServiceOptions): Service {
       // must not be able to claim another tenant's runs by asking.
       // The request id travels with it: every log line and audit entry the run
       // produces is stamped with the same id this response echoes.
-      const p = execute(paymentIntent, corridor, options.deps, {
+      const p = execute(paymentIntent, corridor, engineDeps, {
         ...(caller ? { owner: caller.owner, ownerAliases: caller.ownerAliases } : {}),
         requestId: ctx.requestId,
         ...(ctx.traceparent ? { traceparent: ctx.traceparent } : {}),
@@ -986,7 +1134,7 @@ export function createService(options: ServiceOptions): Service {
       }
       return {
         status: STATUS_BY_CODE[result.error.code] ?? 500,
-        body: { error: result.error.code, message: result.error.message },
+        body: { error: result.error.code, message: redactSecrets(result.error.message) },
       };
     }
 
@@ -1041,6 +1189,65 @@ export function createService(options: ServiceOptions): Service {
         },
       );
       return { status: 200, body: plan };
+    }
+
+    // --- POST /routes/compare ---
+    // The same planner as POST /routes, for wallets and treasury apps: a body
+    // named in currency and country terms (validated with Zod), and an answer
+    // that lays every matching corridor side by side, the offered ones ranked
+    // with fees and an arrival estimate, the rest with the reason they were
+    // ruled out. Same auth (pay scope) and rate limit as /routes (#1030).
+    if (req.method === "POST" && path === "/routes/compare") {
+      if (draining) {
+        return { status: 503, body: { error: "draining" } };
+      }
+      if (!options.routePlanning) {
+        return {
+          status: 501,
+          body: {
+            error: "ROUTE_PLANNING_UNCONFIGURED",
+            message: "route planning is not configured on this service",
+          },
+        };
+      }
+      const parsed = parseCompareRoutesBody(req.body);
+      if (!parsed.ok) {
+        if (parsed.error.kind === "amount") {
+          return {
+            status: 422,
+            body: {
+              error: "AMOUNT_INVALID",
+              field: "amount",
+              message: "amount must be a positive decimal",
+            },
+          };
+        }
+        return {
+          status: 400,
+          body: {
+            error: "invalid route request",
+            field: parsed.error.field,
+            reason: parsed.error.reason,
+          },
+        };
+      }
+      const plan = await planRoutes(
+        parsed.value,
+        [...options.corridors.values()],
+        options.routePlanning,
+        {
+          ...(options.deps.health ? { health: options.deps.health } : {}),
+          ...(options.deps.unprovenMaxAmount !== undefined
+            ? { unprovenMaxAmount: options.deps.unprovenMaxAmount }
+            : {}),
+          now,
+        },
+      );
+      const body = await compareRoutes(parsed.value, plan, {
+        ...(options.routePlanning.runs ? { runs: options.routePlanning.runs } : {}),
+        now: now(),
+      });
+      return { status: 200, body };
     }
 
     // --- POST /callbacks/sep31/:corridorId ---
@@ -1268,7 +1475,31 @@ export function createService(options: ServiceOptions): Service {
     });
   }
 
-  return { route, server, drain, inFlightKeys: () => [...inFlight.keys()] };
+  return {
+    route,
+    server,
+    drain,
+    inFlightKeys: () => [...inFlight.keys()],
+    drainWebhooks: () => webhooks?.drain() ?? Promise.resolve(),
+  };
+}
+
+/** One sink that hands every event to both, so a configured webhook never displaces the caller's own sink. */
+function teeSinks(
+  first: PaymentStatusSink | undefined,
+  second: PaymentStatusSink,
+): PaymentStatusSink {
+  if (!first) return second;
+  return {
+    async notify(event) {
+      const results = await Promise.allSettled([
+        Promise.resolve().then(() => first.notify(event)),
+        Promise.resolve().then(() => second.notify(event)),
+      ]);
+      const failed = results.find((r) => r.status === "rejected");
+      if (failed) throw (failed as PromiseRejectedResult).reason;
+    },
+  };
 }
 
 /** Extract a bearer token from an Authorization header, if present. */
@@ -1489,9 +1720,14 @@ export class CallbackVerifier {
 
 export {
   RedisTokenBucket,
+  RedisSlidingWindowLimiter,
   TOKEN_BUCKET_LUA,
+  SLIDING_WINDOW_LUA,
+  rateLimitHeaders,
   type RedisLike,
   type RedisTokenBucketOptions,
+  type SlidingWindowOptions,
+  type RateLimitDecision,
 } from "./redis-rate-limiter";
 
 export const PROBLEM_JSON_CONTENT_TYPE = "application/problem+json";
@@ -1517,9 +1753,8 @@ export function formatProblemDetails(params: {
   readonly requestId?: string;
   readonly type?: string;
 }): RouteResponse {
-  const slug = params.code.toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
   const body: ProblemDetails = {
-    type: params.type ?? `https://corridor-in-a-box.org/errors/${slug}`,
+    type: params.type ?? "about:blank",
     title: params.title,
     status: params.status,
     ...(params.detail ? { detail: params.detail } : {}),

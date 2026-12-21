@@ -2,10 +2,15 @@
 
 export {
   execute,
+  resumeStuckRuns,
   type DryRunReport,
   type EngineDeps,
   type ExecuteOptions,
+  type ResumeStuckRunsOptions,
   type RunResult,
+  type StuckRunAction,
+  type StuckRunSweepReport,
+  type StuckRunSweepResult,
 } from "./run";
 export { ALL_STATES, canTransition, isTerminal, TERMINAL, type CorridorState } from "./state";
 export {
@@ -150,6 +155,10 @@ export {
   type SettlementStrategy,
   type SettlementStrategyContext,
   type DepositInstructionsKind,
+  paymentStatusEventType,
+  type PaymentStatusEvent,
+  type PaymentStatusEventType,
+  type PaymentStatusSink,
 } from "./ports";
 export {
   quote,

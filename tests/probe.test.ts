@@ -1107,3 +1107,43 @@ describe("probeAnchor User-Agent (#663)", () => {
     }
   });
 });
+
+describe("url-safety SSRF protection (#1012)", () => {
+  it("blocks IPv4 private/loopback/metadata, IPv6 loopback/link-local/ULA/mapped, and non-HTTPS URLs", async () => {
+    const { isSafeUrl } = await import("../packages/probe/src/url-safety");
+    const blocked = [
+      "https://127.0.0.1/sep31",
+      "https://10.0.0.1/sep31",
+      "https://172.16.0.1/sep31",
+      "https://192.168.1.10/sep31",
+      "https://169.254.169.254/latest/meta-data/",
+      "https://0.0.0.0/sep31",
+      "https://localhost/sep31",
+      "https://internal.localhost/sep31",
+      "https://[::1]/sep31",
+      "https://[::]/sep31",
+      "https://[fe80::1]/sep31",
+      "https://[fc00::1]/sep31",
+      "https://[fd12:3456::1]/sep31",
+      "https://[::ffff:127.0.0.1]/sep31",
+      "https://[::ffff:169.254.169.254]/latest/meta-data/",
+      "http://testanchor.stellar.org/sep31",
+      "file:///etc/passwd",
+      "not-a-url",
+    ];
+    for (const url of blocked) {
+      expect(isSafeUrl(url), `expected blocked: ${url}`).toBe(false);
+    }
+  });
+
+  it("allows standard HTTPS public domains", async () => {
+    const { isSafeUrl } = await import("../packages/probe/src/url-safety");
+    for (const url of [
+      "https://testanchor.stellar.org/sep31",
+      "https://anchor.example.com:8443/sep38",
+      "https://api.cowrie.exchange/.well-known/stellar.toml",
+    ]) {
+      expect(isSafeUrl(url), `expected allowed: ${url}`).toBe(true);
+    }
+  });
+});

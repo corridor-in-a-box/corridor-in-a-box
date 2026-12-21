@@ -1563,3 +1563,226 @@ fn metadata_stored_before_the_receive_list_existed_still_reads() {
         .client
         .receives_asset(&d, &String::from_str(&f.env, "KES")));
 }
+
+// ─── suspensions ─────────────────────────────────────────────────────────────
+//
+// A fourth key, written by the admin. Same upgrade rule as the receive list:
+// nothing stored before it existed may change shape or stop reading, and a
+// missing key means "not suspended".
+
+const NOW: u64 = 1_800_000_000;
+
+/// An attested domain, with the ledger clock at `NOW`.
+fn suspendable() -> (Fixture, String) {
+    let f = setup();
+    f.env.ledger().set_timestamp(NOW);
+    let d = domain(&f.env);
+    put(&f, &d);
+    (f, d)
+}
+
+#[test]
+fn suspension_reason_codes_are_fixed() {
+    // Spelled out: these numbers are on chain and in events.
+    assert_eq!(SuspensionReason::StaleToml as u32, 1);
+    assert_eq!(SuspensionReason::Sep31Down as u32, 2);
+    assert_eq!(SuspensionReason::AdminHold as u32, 3);
+}
+
+#[test]
+fn stores_and_reads_back_a_suspension() {
+    let (f, d) = suspendable();
+    f.env.ledger().set_sequence_number(4_000);
+
+    f.client
+        .suspend(&d, &SuspensionReason::AdminHold, &(NOW + 3_600));
+
+    assert_eq!(
+        f.client.suspension(&d),
+        Some(Suspension {
+            domain: d,
+            reason: SuspensionReason::AdminHold,
+            suspended_until: NOW + 3_600,
+            suspended_ledger: 4_000,
+        })
+    );
+}
+
+#[test]
+fn a_suspension_ends_at_the_exact_second_it_names() {
+    let (f, d) = suspendable();
+    f.client
+        .suspend(&d, &SuspensionReason::Sep31Down, &(NOW + 60));
+
+    f.env.ledger().set_timestamp(NOW + 59);
+    assert!(f.client.suspension(&d).is_some());
+    f.env.ledger().set_timestamp(NOW + 60);
+    assert_eq!(f.client.suspension(&d), None);
+}
+
+#[test]
+fn a_record_stored_before_suspensions_existed_reads_unchanged() {
+    let (f, d) = suspendable();
+    let record = f.client.get_anchor(&d);
+
+    // No entry: not suspended, for this domain and for one never attested.
+    assert_eq!(f.client.suspension(&d), None);
+    assert_eq!(
+        f.client
+            .suspension(&String::from_str(&f.env, "never.example")),
+        None
+    );
+
+    // Suspending rewrites nothing the registry already says about the domain.
+    let serves = f.client.serves_sep31(&d);
+    f.client
+        .suspend(&d, &SuspensionReason::AdminHold, &(NOW + 60));
+    assert_eq!(f.client.get_anchor(&d), record);
+    assert_eq!(f.client.serves_sep31(&d), serves);
+}
+
+#[test]
+fn re_attesting_does_not_lift_a_suspension() {
+    let (f, d) = suspendable();
+    f.client
+        .suspend(&d, &SuspensionReason::AdminHold, &(NOW + 60));
+    put(&f, &d);
+    assert!(f.client.suspension(&d).is_some());
+}
+
+#[test]
+fn a_second_suspension_replaces_the_first() {
+    let (f, d) = suspendable();
+    f.client
+        .suspend(&d, &SuspensionReason::Sep31Down, &(NOW + 600));
+    f.client
+        .suspend(&d, &SuspensionReason::AdminHold, &(NOW + 60));
+
+    let s = f.client.suspension(&d).unwrap();
+    assert_eq!(s.reason, SuspensionReason::AdminHold);
+    assert_eq!(s.suspended_until, NOW + 60);
+}
+
+#[test]
+fn rejects_a_suspension_that_is_already_over() {
+    let (f, d) = suspendable();
+    for until in [0, NOW - 1, NOW] {
+        assert_eq!(
+            f.client
+                .try_suspend(&d, &SuspensionReason::Sep31Down, &until),
+            Err(Ok(Error::InvalidSuspensionEnd))
+        );
+    }
+    assert_eq!(f.client.suspension(&d), None);
+}
+
+#[test]
+fn a_suspension_of_an_unattested_domain_is_refused() {
+    let f = setup();
+    assert_eq!(
+        f.client
+            .try_suspend(&domain(&f.env), &SuspensionReason::Sep31Down, &u64::MAX),
+        Err(Ok(Error::NotFound))
+    );
+}
+
+#[test]
+fn lifting_ends_a_suspension_early() {
+    let (f, d) = suspendable();
+    f.client
+        .suspend(&d, &SuspensionReason::StaleToml, &(NOW + 600));
+    f.client.lift_suspension(&d);
+
+    assert_eq!(f.client.suspension(&d), None);
+    // Nothing left to lift, and a suspension that ran out is nothing to lift.
+    assert_eq!(f.client.try_lift_suspension(&d), Err(Ok(Error::NotFound)));
+    f.client
+        .suspend(&d, &SuspensionReason::StaleToml, &(NOW + 600));
+    f.env.ledger().set_timestamp(NOW + 600);
+    assert_eq!(f.client.try_lift_suspension(&d), Err(Ok(Error::NotFound)));
+}
+
+/// Sign `fn_name(args)` on the registry as `who`, and as nobody else.
+fn sign_only(f: &Fixture, who: &Address, fn_name: &str, args: Vec<soroban_sdk::Val>) {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    f.env.mock_auths(&[MockAuth {
+        address: who,
+        invoke: &MockAuthInvoke {
+            contract: &f.client.address,
+            fn_name,
+            args,
+            sub_invokes: &[],
+        },
+    }]);
+}
+
+#[test]
+fn only_the_admin_can_suspend_or_lift() {
+    use soroban_sdk::IntoVal;
+
+    let (f, d) = suspendable();
+    let reason = SuspensionReason::AdminHold;
+    let until = NOW + 600;
+    let suspend_args = || (d.clone(), reason, until).into_val(&f.env);
+    let lift_args = || (d.clone(),).into_val(&f.env);
+
+    // The attester writes every other fact here, and still cannot write this one.
+    sign_only(&f, &f.attester, "suspend", suspend_args());
+    let res = f.client.try_suspend(&d, &reason, &until);
+    assert!(matches!(res, Err(Err(_))), "must abort, got {res:?}");
+    assert_eq!(f.client.suspension(&d), None);
+
+    sign_only(&f, &f.admin, "suspend", suspend_args());
+    f.client.suspend(&d, &reason, &until);
+
+    sign_only(&f, &f.attester, "lift_suspension", lift_args());
+    let res = f.client.try_lift_suspension(&d);
+    assert!(matches!(res, Err(Err(_))), "must abort, got {res:?}");
+    assert!(f.client.suspension(&d).is_some());
+
+    sign_only(&f, &f.admin, "lift_suspension", lift_args());
+    f.client.lift_suspension(&d);
+    assert_eq!(f.client.suspension(&d), None);
+}
+
+#[test]
+fn emits_an_event_on_suspend_and_on_lift() {
+    let (f, d) = suspendable();
+    f.env.ledger().set_sequence_number(9_999);
+
+    f.client
+        .suspend(&d, &SuspensionReason::Sep31Down, &(NOW + 60));
+    let suspended = Suspended {
+        domain: d.clone(),
+        reason: SuspensionReason::Sep31Down,
+        suspended_until: NOW + 60,
+        suspended_ledger: 9_999,
+    }
+    .to_xdr(&f.env, &f.client.address);
+    assert_eq!(f.env.events().all().events(), [suspended]);
+
+    f.client.lift_suspension(&d);
+    let lifted = SuspensionLifted { domain: d }.to_xdr(&f.env, &f.client.address);
+    assert_eq!(f.env.events().all().events(), [lifted]);
+}
+
+#[test]
+fn bump_keeps_a_suspension_alive_alongside_the_record() {
+    let (f, d) = suspendable();
+    f.client
+        .suspend(&d, &SuspensionReason::AdminHold, &u64::MAX);
+    let ttl = || {
+        f.env.as_contract(&f.client.address, || {
+            f.env
+                .storage()
+                .persistent()
+                .get_ttl(&DataKey::Suspension(d.clone()))
+        })
+    };
+    assert_eq!(ttl(), TTL_EXTEND_TO);
+
+    advance(&f, TTL_EXTEND_TO - 100);
+    assert_eq!(ttl(), 100);
+    f.client.bump(&d);
+    assert_eq!(ttl(), TTL_EXTEND_TO);
+}
