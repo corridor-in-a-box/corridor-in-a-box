@@ -36,15 +36,24 @@ const VALID_SEP_VALUES = new Set(SEP_OPTIONS.map((o) => o.value));
 const COUNTRY_CODE_RE = /^[A-Z]{2}$/;
 const ASSET_CODE_RE = /^[A-Za-z0-9:_-]{1,32}$/;
 
+function stripControlChars(input: string): string {
+  let out = "";
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) out += input[i];
+  }
+  return out;
+}
+
 export function parseFilters(search: string): AnchorFilters {
   const params = new URLSearchParams(search);
   const get = (key: string) => params.get(key)?.trim() ?? "";
-  return {
+  return sanitizeFilters({
     sep: get("sep"),
     asset: get("asset"),
     country: get("country").toUpperCase(),
     q: get("q"),
-  };
+  });
 }
 
 /**
@@ -54,7 +63,7 @@ export function sanitizeFilters(filters: AnchorFilters): AnchorFilters {
   const rawSep = filters.sep.trim();
   const rawAsset = filters.asset.trim();
   const rawCountry = filters.country.trim().toUpperCase();
-  const rawQ = filters.q.trim().replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 64);
+  const rawQ = stripControlChars(filters.q.trim()).slice(0, 64);
   return {
     sep: VALID_SEP_VALUES.has(rawSep) ? rawSep : "",
     asset: ASSET_CODE_RE.test(rawAsset) ? rawAsset : "",

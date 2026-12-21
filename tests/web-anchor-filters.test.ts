@@ -52,7 +52,12 @@ describe("web anchor filters", () => {
     expect(pick("?sep=31")).toEqual(["cowrie.exchange", "ntokens.com"]);
     expect(pick("?sep=31-served")).toEqual(["cowrie.exchange"]);
     expect(pick("?sep=24")).toEqual(["ntokens.com"]);
-    expect(pick("?sep=nonsense")).toEqual([]);
+    expect(parseFilters("?sep=nonsense").sep).toBe("");
+    expect(
+      all
+        .filter((a) => matchesFilters(a, { ...EMPTY_FILTERS, sep: "nonsense" }))
+        .map((a) => a.domain),
+    ).toEqual([]);
   });
 
   it("filters by probed receive asset, declared country and domain text", () => {
@@ -84,14 +89,28 @@ describe("URL query-param sanitization & round-trip serialization (#1050)", () =
     const { EMPTY_FILTERS, filterSearch, parseFilters, sanitizeFilters } =
       await import("../web/lib/anchor-filters");
 
-    const parsed = sanitizeFilters(
-      parseFilters("?sep=999&country=NIGERIA&asset=bad$asset!&q=test\u0000\u001f"),
+    const parsed = parseFilters(
+      "?sep=999&country=NIGERIA&asset=bad$asset!&q=test\u0000\u001f",
     );
     expect(parsed).toEqual({
       sep: "",
       asset: "",
       country: "",
       q: "test",
+    });
+
+    expect(
+      sanitizeFilters({
+        sep: "31",
+        asset: "USDC",
+        country: "ng",
+        q: "ok\u007f",
+      }),
+    ).toEqual({
+      sep: "31",
+      asset: "USDC",
+      country: "NG",
+      q: "ok",
     });
 
     const valid = parseFilters("?sep=31-served&country=ng&asset=USDC&q=cowrie");
