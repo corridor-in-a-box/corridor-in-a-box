@@ -31,7 +31,13 @@
 // `doctor` checks this machine's setup: Node, the manifests, the environment and,
 // with --live, that Horizon, RPC and Postgres answer. See ./doctor.ts.
 
-import { loadCorridor, type Corridor } from "@corridor/manifest";
+import { readFileSync } from "node:fs";
+import {
+  detectDeprecatedManifestFields,
+  loadCorridor,
+  parseYaml,
+  type Corridor,
+} from "@corridor/manifest";
 import { isSettleableAmount } from "@corridor/types";
 import { PostgresIdempotencyStore, migrate, type CorridorHealthStore } from "@corridor/engine";
 import { newCommand } from "./new.js";
@@ -63,7 +69,7 @@ import {
 } from "./profile.js";
 import { doctorCommand } from "./doctor.js";
 import { diffCorridors, formatCorridorDiff, hasCriticalChange } from "./diff";
-import { formatLintResult, lintCorridor } from "./lint";
+import { evaluateManifestDeprecations, formatLintResult, lintCorridor } from "./lint";
 import { buildPlan, formatPlan, parsePlanArgs, type Plan, type PlanArgs } from "./plan.js";
 import {
   formatRegistryCheck,
@@ -231,6 +237,7 @@ async function main(argv: string[]): Promise<number> {
 
   let file = argv[1];
   let json = false;
+  let strict = false;
   let planArgs: Extract<PlanArgs, { ok: true }> | undefined;
   if (cmd === "plan") {
     const parsed = parsePlanArgs(argv.slice(1));
@@ -241,9 +248,22 @@ async function main(argv: string[]): Promise<number> {
     file = parsed.file;
     json = parsed.json;
     planArgs = parsed;
+  } else if (cmd === "lint") {
+    const rest = argv.slice(1);
+    strict = rest.includes("--strict");
+    const unknownFlag = rest.find((a) => a.startsWith("--") && a !== "--strict");
+    if (unknownFlag) {
+      console.error(`unknown option for corridor lint: ${unknownFlag}`);
+      return EXIT_USAGE;
+    }
+    file = rest.find((a) => !a.startsWith("--"));
   }
   if (!file) {
-    console.error(`usage: corridor ${cmd} <file.corridor.yaml>`);
+    console.error(
+      cmd === "lint"
+        ? "usage: corridor lint <file.corridor.yaml> [--strict]"
+        : `usage: corridor ${cmd} <file.corridor.yaml>`,
+    );
     return EXIT_USAGE;
   }
 
@@ -261,13 +281,21 @@ async function main(argv: string[]): Promise<number> {
 
   if (cmd === "lint") {
     try {
+      const raw = parseYaml(readFileSync(file, "utf8"));
+      const deprecations = evaluateManifestDeprecations(detectDeprecatedManifestFields(raw), {
+        strict,
+      });
       const result = await lintCorridor(c);
       const output = formatLintResult(result);
-      if (result.ok) {
+      if (deprecations.warnings.length > 0) {
+        (strict ? console.error : console.warn)(deprecations.output);
+      }
+      if (result.ok && deprecations.exitCode === 0) {
         console.log(output);
         return EXIT_OK;
       }
-      console.error(output);
+      if (!result.ok) console.error(output);
+      else console.log(output);
       return EXIT_FAILED;
     } catch (e) {
       console.error(
