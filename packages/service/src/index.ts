@@ -1745,3 +1745,43 @@ export {
   type SlidingWindowOptions,
   type RateLimitDecision,
 } from "./redis-rate-limiter";
+
+export const PROBLEM_JSON_CONTENT_TYPE = "application/problem+json";
+
+/**
+ * RFC 9457 Problem Details object with backward-compatible `error` and `code` fields (#1027).
+ */
+export interface ProblemDetails {
+  readonly type: string;
+  readonly title: string;
+  readonly status: number;
+  readonly detail?: string;
+  readonly code: string;
+  readonly error: string;
+  readonly requestId?: string;
+}
+
+export function formatProblemDetails(params: {
+  readonly status: number;
+  readonly code: string;
+  readonly title: string;
+  readonly detail?: string;
+  readonly requestId?: string;
+  readonly type?: string;
+}): RouteResponse {
+  const body: ProblemDetails = {
+    type: params.type ?? "about:blank",
+    title: params.title,
+    status: params.status,
+    ...(params.detail ? { detail: params.detail } : {}),
+    code: params.code,
+    error: params.code,
+    ...(params.requestId ? { requestId: params.requestId } : {}),
+  };
+  return {
+    status: params.status,
+    contentType: PROBLEM_JSON_CONTENT_TYPE,
+    body,
+    ...(params.requestId ? { headers: { "x-request-id": params.requestId } } : {}),
+  };
+}
