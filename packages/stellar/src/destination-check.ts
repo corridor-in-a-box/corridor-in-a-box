@@ -1,8 +1,105 @@
 // The check that a destination account can receive the bridge asset, shared by
 // the pre-settle gate and the wallet route.
 
+import { MuxedAccount, StrKey } from "@stellar/stellar-sdk";
 import type { CheckResult, GateCheck, GateContext } from "@corridor/engine";
 import type { AccountFacts, AccountInspectorLike, HorizonAccountResponseLike } from "./index";
+
+export type DestinationAddressKind =
+  "ed25519_account" | "muxed_account" | "contract" | "muxed_contract" | "invalid";
+
+export interface DestinationAddressClassification {
+  readonly kind: DestinationAddressKind;
+  /** Whether classic Horizon payment submission supports this destination type (`G...` or `M...`). */
+  readonly horizonSupported: boolean;
+  /** Underlying classic `G...` account ID for `G...` and `M...` addresses. */
+  readonly baseAccount?: string;
+  /** Explicit human-readable reason when the address is invalid or unsupported on classic Horizon. */
+  readonly reason?: string;
+}
+
+function safeStrKeyCheck(fn: (address: string) => boolean, address: string): boolean {
+  try {
+    return fn(address);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Classify a Stellar destination address (`G...`, `M...`, `C...`, or CAP-0084
+ * `W...` muxed contract address) and validate its StrKey checksum cleanly
+ * without throwing raw SDK stack traces.
+ */
+export function classifyDestinationAddress(address: string): DestinationAddressClassification {
+  const trimmed = typeof address === "string" ? address.trim() : "";
+  if (!trimmed) {
+    return {
+      kind: "invalid",
+      horizonSupported: false,
+      reason: "destination address is empty",
+    };
+  }
+
+  if (safeStrKeyCheck((v) => StrKey.isValidEd25519PublicKey(v), trimmed)) {
+    return {
+      kind: "ed25519_account",
+      horizonSupported: true,
+      baseAccount: trimmed,
+    };
+  }
+
+  if (safeStrKeyCheck((v) => StrKey.isValidMed25519PublicKey(v), trimmed)) {
+    let baseAccount: string | undefined;
+    try {
+      baseAccount = MuxedAccount.fromAddress(trimmed, "0").baseAccount().accountId();
+    } catch {
+      return {
+        kind: "invalid",
+        horizonSupported: false,
+        reason: "invalid M... muxed account StrKey checksum or payload",
+      };
+    }
+    return {
+      kind: "muxed_account",
+      horizonSupported: true,
+      baseAccount,
+    };
+  }
+
+  if (safeStrKeyCheck((v) => StrKey.isValidContract(v), trimmed)) {
+    return {
+      kind: "contract",
+      horizonSupported: false,
+      reason:
+        "Soroban contract address (C...) is not supported by classic Horizon payment submission",
+    };
+  }
+
+  if (safeStrKeyCheck((v) => StrKey.isValidMuxedContract(v), trimmed)) {
+    return {
+      kind: "muxed_contract",
+      horizonSupported: false,
+      reason:
+        "CAP-0084 muxed contract address (W...) is not supported by classic Horizon payment submission",
+    };
+  }
+
+  const prefix = trimmed[0];
+  if (prefix === "G" || prefix === "M" || prefix === "C" || prefix === "W") {
+    return {
+      kind: "invalid",
+      horizonSupported: false,
+      reason: `invalid ${prefix}... Stellar StrKey address or checksum`,
+    };
+  }
+
+  return {
+    kind: "invalid",
+    horizonSupported: false,
+    reason: "unrecognized Stellar destination address format (expected G... or M...)",
+  };
+}
 
 export interface DestinationCheckOptions {
   /**
@@ -58,14 +155,35 @@ export function destinationCheck(
         });
       }
 
-      if (destination === signerPublicKey) {
+      const classified = classifyDestinationAddress(destination);
+      if (classified.kind === "invalid") {
+        return done({
+          passed: false,
+          code: "PRESETTLE_DESTINATION_UNSAFE",
+          detail: `address: ${classified.reason ?? "invalid destination address"}`,
+        });
+      }
+      if (!classified.horizonSupported) {
+        return done({
+          passed: false,
+          code: "PRESETTLE_DESTINATION_UNSAFE",
+          detail: `unsupported destination (${classified.kind}): ${classified.reason ?? "not supported by classic Horizon payment submission"}`,
+        });
+      }
+
+      const inspectAccount = classified.baseAccount ?? destination;
+
+      if (destination === signerPublicKey || inspectAccount === signerPublicKey) {
         return done({
           passed: false,
           code: "PRESETTLE_DESTINATION_UNSAFE",
           detail: `self-payment: destination equals our signing account`,
         });
       }
-      if (opts.denylist?.(destination)) {
+      if (
+        opts.denylist?.(destination) ||
+        (inspectAccount !== destination && opts.denylist?.(inspectAccount))
+      ) {
         return done({
           passed: false,
           code: "PRESETTLE_DESTINATION_UNSAFE",
@@ -76,7 +194,7 @@ export function destinationCheck(
       let facts: AccountFacts | undefined;
       try {
         if ("account" in inspector && typeof inspector.account === "function") {
-          const outcome = await inspector.account(destination);
+          const outcome = await inspector.account(inspectAccount);
           if (!outcome.ok) {
             return done({
               passed: false,
@@ -86,9 +204,11 @@ export function destinationCheck(
           }
           facts = outcome.value;
         } else if ("loadAccount" in inspector && typeof inspector.loadAccount === "function") {
-          const res = (await inspector.loadAccount(destination)) as HorizonAccountResponseLike;
+          const res = (await inspector.loadAccount(
+            inspectAccount,
+          )) as HorizonAccountResponseLike;
           facts = {
-            id: res.id ?? destination,
+            id: res.id ?? inspectAccount,
             subentry_count: res.subentry_count ?? 0,
             num_sponsoring: res.num_sponsoring ?? 0,
             num_sponsored: res.num_sponsored ?? 0,

@@ -16,7 +16,8 @@
 //   SUMMARY_FILE=...              alternative markdown summary output path
 //   SKIP_DOCTOR=1                 skip the preflight check
 
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadCorridor, type Corridor } from "@corridor/manifest";
 import { execute, type EngineDeps } from "@corridor/engine";
@@ -57,6 +58,23 @@ export interface OnChainTransaction {
 }
 
 export const MAX_CONCURRENCY = 100;
+
+export interface LoadTestCliOptions {
+  readonly json: boolean;
+  readonly jsonFile?: string;
+  readonly maxP95Ms?: number;
+}
+
+export interface LoadTestJsonSummary extends LoadTestMetrics {
+  readonly corridorId: string;
+  readonly anchorUrl: string;
+  readonly concurrency: number;
+  readonly amount: string;
+  readonly throughputPerSec: number;
+  readonly errorRatePercent: number;
+  readonly maxP95Ms?: number;
+  readonly p95ThresholdPassed: boolean;
+}
 
 export interface LoadTestMetrics {
   readonly total: number;
@@ -204,6 +222,114 @@ export function parseLoadTestInputs(env: {
     return { ok: false, error: `AMOUNT must be a positive decimal, got "${amount}"` };
   }
   return { ok: true, concurrency, amount };
+}
+
+/** Parses CLI flags (`--json`, `--json=<file>`, `--max-p95-ms <ms>`) and `MAX_P95_MS` env fallback. */
+export function parseLoadTestCliArgs(
+  argv: readonly string[],
+  env: { MAX_P95_MS?: string; JSON_SUMMARY_FILE?: string } = {},
+): { ok: true; value: LoadTestCliOptions } | { ok: false; error: string } {
+  let json = false;
+  let jsonFile = (env.JSON_SUMMARY_FILE ?? "").trim() || undefined;
+  let rawMaxP95 = (env.MAX_P95_MS ?? "").trim() || undefined;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--") continue;
+    if (arg === "--json") {
+      json = true;
+      continue;
+    }
+    if (arg.startsWith("--json=")) {
+      json = true;
+      const target = arg.slice("--json=".length).trim();
+      if (!target) return { ok: false, error: "--json=<path> requires a non-empty file path" };
+      jsonFile = target;
+      continue;
+    }
+    if (arg === "--max-p95-ms") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("--")) {
+        return { ok: false, error: "--max-p95-ms requires a positive millisecond value" };
+      }
+      rawMaxP95 = next.trim();
+      i++;
+      continue;
+    }
+    if (arg.startsWith("--max-p95-ms=")) {
+      rawMaxP95 = arg.slice("--max-p95-ms=".length).trim();
+      continue;
+    }
+    return { ok: false, error: `Unknown CLI argument "${arg}"` };
+  }
+
+  let maxP95Ms: number | undefined;
+  if (rawMaxP95 !== undefined && rawMaxP95 !== "") {
+    if (!/^[0-9]+(\.[0-9]+)?$/.test(rawMaxP95) || Number(rawMaxP95) <= 0) {
+      return {
+        ok: false,
+        error: `--max-p95-ms must be a positive number of milliseconds, got "${rawMaxP95}"`,
+      };
+    }
+    maxP95Ms = Number(rawMaxP95);
+  }
+
+  return { ok: true, value: { json, jsonFile, maxP95Ms } };
+}
+
+export function buildJsonSummary(
+  metrics: LoadTestMetrics,
+  context?: {
+    corridorId?: string;
+    concurrency?: number;
+    amount?: string;
+    anchorUrl?: string;
+    maxP95Ms?: number;
+  },
+): LoadTestJsonSummary {
+  const throughputPerSec =
+    metrics.totalDurationMs > 0
+      ? Math.round((metrics.successful / (metrics.totalDurationMs / 1000)) * 100) / 100
+      : 0;
+  const errorRatePercent =
+    metrics.total > 0 ? Math.round((metrics.failed / metrics.total) * 100 * 10) / 10 : 0;
+  const maxP95Ms = context?.maxP95Ms;
+  const p95ThresholdPassed = maxP95Ms === undefined || metrics.latency.p95 <= maxP95Ms;
+
+  return {
+    corridorId: context?.corridorId ?? "reference",
+    anchorUrl: context?.anchorUrl ?? "reference anchor",
+    concurrency: context?.concurrency ?? metrics.total,
+    amount: context?.amount ?? "0.10",
+    throughputPerSec,
+    errorRatePercent,
+    maxP95Ms,
+    p95ThresholdPassed,
+    ...metrics,
+  };
+}
+
+export function evaluateLoadTestThresholds(
+  metrics: LoadTestMetrics,
+  options?: { maxP95Ms?: number },
+): { readonly ok: boolean; readonly exitCode: number; readonly reasons: readonly string[] } {
+  const reasons: string[] = [];
+  if (metrics.duplicateSettlements > 0) {
+    reasons.push(`Detected ${metrics.duplicateSettlements} duplicate settlement(s)`);
+  }
+  if (metrics.failed > 0) {
+    reasons.push(`Load test had ${metrics.failed} failed payment(s)`);
+  }
+  if (options?.maxP95Ms !== undefined && metrics.latency.p95 > options.maxP95Ms) {
+    reasons.push(
+      `p95 latency ${metrics.latency.p95}ms exceeded --max-p95-ms threshold ${options.maxP95Ms}ms`,
+    );
+  }
+  return {
+    ok: reasons.length === 0,
+    exitCode: reasons.length === 0 ? 0 : EXIT_NOT_COMPLETED,
+    reasons,
+  };
 }
 
 export function computePercentile(sorted: readonly number[], p: number): number {
@@ -462,6 +588,13 @@ export async function main(): Promise<void> {
     "",
   );
   const horizonUrl = process.env.HORIZON_URL ?? "https://horizon-testnet.stellar.org";
+  const cliArgs = parseLoadTestCliArgs(process.argv.slice(2), process.env);
+  if (!cliArgs.ok) {
+    console.error(`✗ ${cliArgs.error}`);
+    process.exit(EXIT_REFUSED);
+  }
+  const { json: jsonOutput, jsonFile, maxP95Ms } = cliArgs.value;
+
   const inputs = parseLoadTestInputs(process.env);
   if (!inputs.ok) {
     console.error(`✗ ${inputs.error}`);
@@ -497,14 +630,16 @@ export async function main(): Promise<void> {
   });
   const { deps, signer, adapter, store } = wired;
 
-  console.log(`\n======================================================`);
-  console.log(`Starting Load Test: ${concurrency} concurrent payments`);
-  console.log(`  Corridor:  ${corridor.id}`);
-  console.log(`  Anchor:    ${anchorUrl}`);
-  console.log(`  Horizon:   ${horizonUrl}`);
-  console.log(`  Signer:    ${signer.publicKey}`);
-  console.log(`  Amount:    ${amount} ${corridor.settlement.bridge_asset}`);
-  console.log(`======================================================\n`);
+  if (!jsonOutput) {
+    console.log(`\n======================================================`);
+    console.log(`Starting Load Test: ${concurrency} concurrent payments`);
+    console.log(`  Corridor:  ${corridor.id}`);
+    console.log(`  Anchor:    ${anchorUrl}`);
+    console.log(`  Horizon:   ${horizonUrl}`);
+    console.log(`  Signer:    ${signer.publicKey}`);
+    console.log(`  Amount:    ${amount} ${corridor.settlement.bridge_asset}`);
+    console.log(`======================================================\n`);
+  }
 
   const senderReg = await registerSep12Customer(
     adapter,
@@ -568,15 +703,32 @@ export async function main(): Promise<void> {
     "",
   ].join("\n");
   const fullReport = `${report}\n${onChainSection}`;
+  const jsonSummary = buildJsonSummary(metrics, {
+    corridorId: corridor.id,
+    concurrency,
+    amount,
+    anchorUrl,
+    maxP95Ms,
+  });
 
-  console.log(fullReport);
+  if (jsonFile) {
+    mkdirSync(dirname(jsonFile), { recursive: true });
+    writeFileSync(jsonFile, JSON.stringify(jsonSummary, null, 2) + "\n", "utf8");
+  }
+  if (jsonOutput) {
+    console.log(JSON.stringify(jsonSummary, null, 2));
+  } else {
+    console.log(fullReport);
+  }
 
   // Write to GitHub Step Summary if present
   const summaryPath = process.env.GITHUB_STEP_SUMMARY ?? process.env.SUMMARY_FILE;
   if (summaryPath) {
     try {
       appendFileSync(summaryPath, fullReport + "\n", "utf8");
-      console.log(`\n✓ Written report to step summary: ${summaryPath}`);
+      if (!jsonOutput) {
+        console.log(`\n✓ Written report to step summary: ${summaryPath}`);
+      }
     } catch (err) {
       console.warn(`Warning: Could not write step summary to ${summaryPath}: ${String(err)}`);
     }
@@ -602,14 +754,19 @@ export async function main(): Promise<void> {
     process.exit(EXIT_NOT_COMPLETED);
   }
 
-  if (metrics.failed > 0) {
-    console.error(`\n⚠️ Load test finished with ${metrics.failed} failure(s).`);
-    process.exit(EXIT_NOT_COMPLETED);
+  const thresholdEval = evaluateLoadTestThresholds(metrics, { maxP95Ms });
+  if (!thresholdEval.ok) {
+    for (const reason of thresholdEval.reasons) {
+      console.error(`\n⚠️ ${reason}`);
+    }
+    process.exit(thresholdEval.exitCode);
   }
 
-  console.log(
-    `\n✓ Load test passed: all ${metrics.total} concurrent payments settled with zero duplicates.`,
-  );
+  if (!jsonOutput) {
+    console.log(
+      `\n✓ Load test passed: all ${metrics.total} concurrent payments settled with zero duplicates.`,
+    );
+  }
 }
 
 // Run main if called directly
