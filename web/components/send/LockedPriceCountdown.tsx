@@ -58,19 +58,10 @@ export function LockedPriceCountdown({
   if (expired) {
     return (
       <div className="space-y-3">
-        <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        <output aria-live="polite" aria-atomic="true" className="sr-only">
           {announcement}
-        </p>
+        </output>
         <SendErrorState error={{ kind: "quote_expired" }} onAction={onRefresh} />
-        {onRefresh ? (
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="inline-flex items-center justify-center rounded-lg border border-border bg-bg px-3.5 py-2 text-sm font-medium hover:bg-bg-subtle focus-visible:outline-2 focus-visible:outline-offset-2"
-          >
-            Refresh quote
-          </button>
-        ) : null}
       </div>
     );
   }
@@ -112,9 +103,9 @@ export function LockedPriceCountdown({
           </button>
         ) : null}
       </div>
-      <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+      <output aria-live="polite" aria-atomic="true" className="sr-only">
         {announcement}
-      </p>
+      </output>
     </div>
   );
 }
