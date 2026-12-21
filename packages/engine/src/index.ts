@@ -2,10 +2,15 @@
 
 export {
   execute,
+  resumeStuckRuns,
   type DryRunReport,
   type EngineDeps,
   type ExecuteOptions,
+  type ResumeStuckRunsOptions,
   type RunResult,
+  type StuckRunAction,
+  type StuckRunSweepReport,
+  type StuckRunSweepResult,
 } from "./run";
 export { ALL_STATES, canTransition, isTerminal, TERMINAL, type CorridorState } from "./state";
 export {

@@ -1924,5 +1924,10 @@ export {
   type SettlementReadinessBalance,
   type SettlementReadinessInput,
   type SettlementReadinessResult,
+  classifyDestinationAddress,
+  destinationCheck,
+  type DestinationAddressClassification,
+  type DestinationAddressKind,
+  type DestinationCheckOptions,
 } from "./destination-check";
 export { tomlHashCheck, type TomlHashCheckOptions } from "./toml-hash-check";

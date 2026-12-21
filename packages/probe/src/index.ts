@@ -15,6 +15,7 @@
 // `fetchImpl` is injectable so the whole thing is testable without a network.
 
 import { Keypair, TransactionBuilder, type Transaction } from "@stellar/stellar-sdk";
+import { redactSecrets } from "@corridor/types";
 import { declaredCountry } from "./country";
 import { receiveLimitsFrom, type ReceiveAssetLimits } from "./receive";
 import { tomlHash as tomlHashText } from "./toml-hash";
@@ -598,7 +599,7 @@ export async function probeAnchor(
     if (passed) probesPassed |= probeBit(probe);
     outcomes.push({ probe, passed, detail });
   };
-  const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  const why = (e: unknown) => redactSecrets(e instanceof Error ? e.message : String(e));
 
   // --- SEP-1 -------------------------------------------------------------
   let toml: string;
