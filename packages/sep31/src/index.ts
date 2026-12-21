@@ -36,6 +36,7 @@ import {
   type QuoteProvider,
   type RefundRef,
   Sep12ComplianceCheck,
+  Sep38QuoteProvider,
   type TransactionStatus,
   parseRefunds,
 } from "@corridor/adapter-kit";
@@ -167,7 +168,8 @@ export class Sep38MultiContextQuoteAdapter implements QuoteProvider {
     const sellAsset = sep38SellAsset(corridor);
     const buyAsset = corridor.dest.asset;
     const now = this.opts.now ?? (() => Date.now());
-    const baseUrl = server.replace(/\/+$/, "");
+    let baseUrl = server;
+    while (baseUrl.endsWith("/")) baseUrl = baseUrl.slice(0, -1);
 
     try {
       const firmRes = await fetchImpl(`${baseUrl}/quote`, {
@@ -558,7 +560,7 @@ export class Sep31Adapter implements AnchorAdapter {
   private readonly retryAfter: RetryAfterFetchOptions;
   private readonly sep10: Sep10Client;
   private readonly sep10Signer?: Sep10Signer;
-  private readonly sep38Provider: Sep38MultiContextQuoteAdapter;
+  private readonly sep38Provider: Sep38QuoteProvider;
   /** SEP-12 status read; absent when the dest exposes no `kyc_server`. */
   private readonly sep12?: Sep12ComplianceCheck;
 
@@ -580,7 +582,7 @@ export class Sep31Adapter implements AnchorAdapter {
       opts.sep10,
       this.fetchImpl,
     );
-    this.sep38Provider = new Sep38MultiContextQuoteAdapter({
+    this.sep38Provider = new Sep38QuoteProvider({
       context: "sep31",
       fetchImpl: this.fetchImpl,
       name: this.name,

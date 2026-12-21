@@ -16,7 +16,7 @@ import {
 } from "@corridor/engine";
 import { fail, ok, type PaymentIntent } from "@corridor/types";
 import { StaticRouteResolver } from "@corridor/router";
-import { Sep31Adapter, Sep38MultiContextQuoteAdapter } from "@corridor/sep31";
+import { Sep38MultiContextQuoteAdapter } from "@corridor/sep31";
 
 interface FakeResponse {
   ok: boolean;
@@ -626,7 +626,7 @@ describe("Sep38MultiContextQuoteAdapter", () => {
     if (!r.ok) expect(r.error.message).toContain("internally inconsistent");
   });
 
-  it("integrates with Sep31Adapter.requestQuote for indicative-only anchors", async () => {
+  it("falls back to GET /price for indicative-only anchors (501 on POST /quote)", async () => {
     const { fn } = fakeFetch({
       "POST /sep38/quote": res({}, false, 501),
       "GET /sep38/price?": res({
@@ -637,8 +637,14 @@ describe("Sep38MultiContextQuoteAdapter", () => {
       }),
     });
     const c = corridorFixture();
-    const sep31 = new Sep31Adapter(c, { fetchImpl: fn });
-    const r = await sep31.requestQuote(sampleIntent, c);
+    const adapter = new Sep38MultiContextQuoteAdapter({
+      context: "sep31",
+      fetchImpl: fn,
+      name: c.dest.name,
+      authToken: async () => ({ ok: true, value: undefined }),
+      quoteServer: () => c.dest.endpoints.quote_server,
+    });
+    const r = await adapter.quote(sampleIntent, c);
     expect(r.ok).toBe(true);
     if (r.ok) {
       expect(r.value.firm).toBe(false);
