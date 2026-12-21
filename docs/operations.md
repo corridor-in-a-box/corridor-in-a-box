@@ -928,6 +928,26 @@ read a run once it is moved, so upgrade them together.
 If you embed `createService` yourself, call `store.reassignOwner(from, to)` for each
 entry of `ownerRewrites(apiKeys)` at start-up.
 
+### Limiting what an API key can do
+
+Add a scope to the end of an entry, after the `:notAfter` if there is one:
+`acme:dashboard:SECRET:read`, `acme:checkout:SECRET:1830297600:pay`.
+
+| Scope   | Allows                                                              |
+| ------- | ------------------------------------------------------------------- |
+| `read`  | `GET /payments` and `GET /payments/:key`                            |
+| `pay`   | the same, plus `POST /payments` and `POST /routes`                  |
+| `admin` | everything, including any operator route added to the service later |
+
+A key with no scope is `admin`, as every key was before scopes, and so is a bare
+key. Give dashboards and monitoring bots a `read` key with the tenant whose runs
+they should see. A request the scope does not allow answers `403` with the
+`requiredScope`, and logs `corridor.service.forbidden` with the key id. A
+misspelt scope stops the service at start-up.
+
+Scopes cover the HTTP API only. `corridor breaker reset` runs against the database,
+so whoever holds `DATABASE_URL` can still reset a breaker.
+
 ### The route-option secret and `ROUTE_OPTION_INVALID`
 
 A client can send the route the sender chose as a signed `routeOption` on
@@ -1348,12 +1368,12 @@ every current SEP and probe bit set. It prints one line and exits 1 when anythin
 
 The nightly `attest-anchors` workflow runs it before `pnpm attest`:
 
-| Preflight finds                                       | Submit step | Run   |
-| ----------------------------------------------------- | ----------- | ----- |
-| nothing behind                                        | runs        | green |
-| only the receive functions (`NON_BLOCKING_FUNCTIONS`) | runs        | red   |
-| a rejected bit or any other missing function          | skipped     | red   |
-| an answer it cannot interpret (RPC down, ...)         | skipped     | red   |
+| Preflight finds                               | Submit step | Run   |
+| --------------------------------------------- | ----------- | ----- |
+| nothing behind                                | runs        | green |
+| only functions in `NON_BLOCKING_FUNCTIONS`    | runs        | red   |
+| a rejected bit or any other missing function  | skipped     | red   |
+| an answer it cannot interpret (RPC down, ...) | skipped     | red   |
 
 ### Upgrading
 

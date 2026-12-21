@@ -7,9 +7,11 @@ import {
   BASE_FEE,
   FeeBumpTransaction,
   Keypair,
+  MuxedAccount,
   Networks,
   NotFoundError,
   Operation,
+  StrKey,
   Transaction,
   TransactionBuilder,
   TransactionFailedError,
@@ -17,6 +19,7 @@ import {
 import {
   AccountInspector,
   balanceCheck,
+  classifyDestinationAddress,
   destinationCheck,
   createChainVerifier,
   verifySettlementFacts,
@@ -1933,6 +1936,123 @@ describe("destinationCheck gate check (chain.destination)", () => {
     const facts = destFacts([usdcTrustline(true)]);
     const result = await destinationCheck(mockInspector(facts), SIGNER).run(destContext());
     expect(result.passed).toBe(true);
+  });
+
+  describe("StrKey address classification (G..., M..., C..., W...)", () => {
+    const validG = Keypair.random().publicKey();
+    const validM = new MuxedAccount(new Account(validG, "0"), "42").accountId();
+    const validC = StrKey.encodeContract(Buffer.alloc(32, 0x11));
+    const validW = StrKey.encodeMuxedContract(
+      Buffer.concat([Buffer.alloc(32, 0x22), Buffer.alloc(8, 0x07)]),
+    );
+
+    const corruptChecksum = (addr: string): string => {
+      const last = addr[addr.length - 1];
+      const replacement = last === "A" ? "B" : "A";
+      return `${addr.slice(0, -1)}${replacement}`;
+    };
+
+    it("classifies valid G..., M..., C..., and W... addresses accurately", () => {
+      expect(classifyDestinationAddress(validG)).toEqual({
+        kind: "ed25519_account",
+        horizonSupported: true,
+        baseAccount: validG,
+      });
+      expect(classifyDestinationAddress(validM)).toEqual({
+        kind: "muxed_account",
+        horizonSupported: true,
+        baseAccount: validG,
+      });
+      expect(classifyDestinationAddress(validC)).toMatchObject({
+        kind: "contract",
+        horizonSupported: false,
+      });
+      expect(classifyDestinationAddress(validW)).toMatchObject({
+        kind: "muxed_contract",
+        horizonSupported: false,
+      });
+    });
+
+    it("rejects invalid G..., M..., C..., W..., and malformed strings without throwing", () => {
+      for (const bad of [
+        corruptChecksum(validG),
+        corruptChecksum(validM),
+        corruptChecksum(validC),
+        corruptChecksum(validW),
+        "GSHORT",
+        "MSHORT",
+        "CSHORT",
+        "WSHORT",
+        "not-a-stellar-address",
+        "",
+      ]) {
+        const res = classifyDestinationAddress(bad);
+        expect(res.kind).toBe("invalid");
+        expect(res.horizonSupported).toBe(false);
+        expect(res.reason).toBeTruthy();
+      }
+    });
+
+    it("accepts a valid M... muxed account and inspects its base G... account on Horizon", async () => {
+      const seen: string[] = [];
+      const inspector = {
+        account: async (id: string) => {
+          seen.push(id);
+          return { ok: true as const, value: destFacts([usdcTrustline(true)], id) };
+        },
+      };
+      const result = await destinationCheck(inspector, SIGNER).run(
+        destContext({ destination: validM }),
+      );
+      expect(result.passed).toBe(true);
+      expect(seen).toEqual([validG]);
+    });
+
+    it("rejects C... contract and W... muxed contract destinations with explicit errors before touching Horizon", async () => {
+      const inspector = {
+        account: async () => {
+          throw new Error("must not query Horizon for unsupported destination types");
+        },
+      };
+
+      const contractRes = await destinationCheck(inspector, SIGNER).run(
+        destContext({ destination: validC }),
+      );
+      expect(contractRes.passed).toBe(false);
+      expect(contractRes.code).toBe("PRESETTLE_DESTINATION_UNSAFE");
+      expect(contractRes.detail).toContain("contract");
+      expect(contractRes.detail).toContain("classic Horizon");
+
+      const muxedContractRes = await destinationCheck(inspector, SIGNER).run(
+        destContext({ destination: validW }),
+      );
+      expect(muxedContractRes.passed).toBe(false);
+      expect(muxedContractRes.code).toBe("PRESETTLE_DESTINATION_UNSAFE");
+      expect(muxedContractRes.detail).toContain("muxed_contract");
+      expect(muxedContractRes.detail).toContain("W...");
+      expect(muxedContractRes.detail).toContain("classic Horizon");
+    });
+
+    it("rejects corrupted StrKey checksums cleanly before touching Horizon", async () => {
+      const inspector = {
+        account: async () => {
+          throw new Error("must not query Horizon for invalid StrKey");
+        },
+      };
+      for (const bad of [
+        corruptChecksum(validG),
+        corruptChecksum(validM),
+        corruptChecksum(validC),
+        corruptChecksum(validW),
+      ]) {
+        const res = await destinationCheck(inspector, SIGNER).run(
+          destContext({ destination: bad }),
+        );
+        expect(res.passed).toBe(false);
+        expect(res.code).toBe("PRESETTLE_DESTINATION_UNSAFE");
+        expect(res.detail).toContain("address:");
+      }
+    });
   });
 });
 

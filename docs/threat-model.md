@@ -42,9 +42,10 @@ The system protects four primary asset classes:
   - **Constant-Time Comparison:** Configured API keys are checked using constant-time string comparisons ([`packages/service/src/api-keys.ts`](../packages/service/src/api-keys.ts)), mitigating timing side-channel attacks during token validation.
   - **Tenant Isolation & Ownership Pinning:** A run is bound at creation to the authenticated key's tenant, stored as `tenant:<name>` or, for a bare key, its scrypt digest, never the token ([`packages/service/src/api-keys.ts`](../packages/service/src/api-keys.ts)). Lookups, and `POST /payments` on an existing key, refuse any other tenant ([`packages/engine/src/run.ts`](../packages/engine/src/run.ts)).
   - **Rotation & Revocation:** Named keys carry an id, a tenant and an optional expiry, so a key can be replaced with an overlap window and then revoked (`docs/operations.md` §3).
+  - **Scopes:** A named key can be limited to `read` or `pay`, so a leaked dashboard key cannot start a payment. Writes that are not listed need `admin`. A key without a scope is `admin` (`docs/operations.md` §3).
   - **Error Sanitization:** Internal error messages carrying sensitive upstream anchor URLs, credentials, or internal paths are scrubbed down to coarse error codes before reaching clients ([`packages/service/src/index.ts:803`](../packages/service/src/index.ts#L803)).
 - **Known Gaps (Open Questions):**
-  - _How should granular, capability-based API keys (e.g., corridor-scoped, read-only vs execute) be structured as tenant scale increases?_
+  - _Should a key also be limited to particular corridors as tenant scale increases?_
   - _Should keys be issued and revoked at runtime rather than through process configuration and a restart?_
 
 ### 1.4 Registry Integrity
@@ -250,3 +251,79 @@ The system protects four primary asset classes:
   - Enforced minimum ledger interval cooldown between submissions for any domain ([`contracts/attester/src/lib.rs:309`](../contracts/attester/src/lib.rs#L309)).
 - **Known Gaps (Open Questions):**
   - _How should contract upgrade authorities (`upgrade` in [`contracts/registry/src/lib.rs:870`](../contracts/registry/src/lib.rs#L870), [`contracts/attester/src/lib.rs:582`](../contracts/attester/src/lib.rs#L582)) be transitioned to decentralized DAO/multisig governance?_
+
+### 3.6 Signed Receipts ↔ Callbacks, Receipts Contract and Reference Rate
+
+- **Boundary Description:** A receipt is an anchor's signed status callback, kept as evidence ([RFC 0005](rfcs/0005-signed-receipts.md)). Three things cross this boundary: a callback from the anchor, which anyone on the internet can imitate; a submission to the receipts contract, which anyone may make; and a reference exchange rate from a public oracle. What has to be protected is the claim a receipt makes: this anchor said this about this transfer.
+- **Status:** Partly built. On `main` there is signature verification and key lookup in `packages/receipts`, and a receipts contract in `contracts/receipts` that is not deployed. The callback endpoint, the freshness checks and the reference rate are open issues. Each threat is marked **mitigated** (the code that answers it), **open** (the issue that will) or **accepted** (why we live with it).
+- **Trust root:** The contract trusts the key its attester bound to a domain, and nothing else. Off chain, the root is the anchor's own `stellar.toml` over TLS.
+
+**Forgery**
+
+| Threat                                                                              | State     | Answer                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------------------------------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Someone submits a receipt the anchor never signed, or changes a byte of a real one. | Mitigated | `submit` rebuilds the signed payload and checks it against the bound key ([`contracts/receipts/src/lib.rs:208`](../contracts/receipts/src/lib.rs#L208)). Off chain: `verifyReceiptSignature` ([`packages/receipts/src/verify.ts:17`](../packages/receipts/src/verify.ts#L17)).                                                                 |
+| A callback sent to one business is passed off as another's.                         | Mitigated | The receiving host is part of the signed payload: `signed_payload` ([`contracts/receipts/src/lib.rs:82`](../contracts/receipts/src/lib.rs#L82)).                                                                                                                                                                                               |
+| A forged callback reaches the service.                                              | Open      | The endpoint does not exist yet ([#855]). It has to verify each signature on arrival ([#856]).                                                                                                                                                                                                                                                 |
+| A genuine signature, but the stored fields do not say what the body says.           | Open      | `extract_json_string` ([`contracts/receipts/src/lib.rs:95`](../contracts/receipts/src/lib.rs#L95)) takes the first key with a matching name at any depth. A SEP-31 body that lists `refunds` first has its refund `amount_fee` stored as the transfer's fee. Fields have to be read from the transaction object itself. Closest issue: [#893]. |
+| The anchor signs a false statement.                                                 | Accepted  | A receipt proves what the anchor said, not that it is true. The settlement leg can be checked against the ledger. The payout leg is the anchor's word, and the signature means it cannot deny having given it.                                                                                                                                 |
+
+**Key compromise**
+
+| Threat                                                                          | State    | Answer                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An anchor's signing key is stolen and used to sign receipts.                    | Open     | The attester can bind a new key at once with `bind_key` ([`contracts/receipts/src/lib.rs:169`](../contracts/receipts/src/lib.rs#L169)), which stops new submissions under the old one. Receipts already stored are not marked, so a reader cannot tell which came after the theft. Validity windows are [#891].                                                                                                                               |
+| Rotating a key strands receipts signed just before the change.                  | Open     | Off chain, `AnchorKeyResolver` keeps the previous key for 24 hours ([`packages/receipts/src/key-resolver.ts:59`](../packages/receipts/src/key-resolver.ts#L59)), in memory only. The same window means a stolen key is still offered for up to 24 hours after the anchor replaces it. On chain there is no overlap until [#891].                                                                                                              |
+| The attester is dishonest or compromised and binds a false key.                 | Open     | Only the attester can bind ([`contracts/receipts/src/lib.rs:175`](../contracts/receipts/src/lib.rs#L175)), and the admin can replace it: `set_attester` ([`contracts/receipts/src/lib.rs:284`](../contracts/receipts/src/lib.rs#L284)). `key_for` is public, so anyone can compare a binding with the domain's `stellar.toml`; [#937] makes that one command. One attester is enough to bind today. RFC 0005 asks for several before mainnet. |
+| One domain is bound under two spellings, with two keys.                         | Open     | `bind_key` and `submit` take the domain as given, so `anchor.example` and `Anchor.example` are separate bindings. The attester contract already refuses a non-canonical domain ([`contracts/attester/src/lib.rs:304`](../contracts/attester/src/lib.rs#L304)). `bind_key` needs the same check, at the latest when the attester starts binding keys ([#904]).                                                                                 |
+| Someone controls the anchor's domain or web server and publishes their own key. | Accepted | `stellar.toml` is the trust root every SEP uses, SEP-10 login included. A receipt cannot be stronger than that. The attester noticing a key change is [#905].                                                                                                                                                                                                                                                                                 |
+
+**Replay**
+
+| Threat                                                                 | State     | Answer                                                                                                                                                 |
+| ---------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The same receipt is submitted twice to inflate a record.               | Mitigated | A body already stored is refused with `DuplicateReceipt` ([`contracts/receipts/src/lib.rs:203`](../contracts/receipts/src/lib.rs#L203)).               |
+| An old signed body is submitted long after the fact as if it were new. | Open      | `submit` accepts any timestamp. The signed timestamp is stored with the receipt, so a reader can see its age. The check against ledger time is [#897]. |
+| A captured callback is sent to the service again.                      | Open      | A freshness window and a store of signatures already seen ([#847]), and idempotent handling ([#858]).                                                  |
+| Callbacks arrive late or out of order and move a payment backwards.    | Open      | [#860]. The Anchor Platform documents that its events can arrive out of order, so this will happen without an attacker.                                |
+
+**Griefing**
+
+| Threat                                                                   | State    | Answer                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Another anchor blocks a receipt by submitting the same body first.       | Open     | The receipt id is `sha256(body)` with no domain in it ([`contracts/receipts/src/lib.rs:201`](../contracts/receipts/src/lib.rs#L201)). Any anchor with a bound key can sign a copy of the body under its own domain, and the real one is then refused as a duplicate. It needs a bound key and the body before it is submitted. The duplicate check has to be per domain. No issue tracks this yet. |
+| A flood of callbacks exhausts the service.                               | Open     | A rate limit per domain ([#861]) and callback URLs that cannot be guessed ([#859]).                                                                                                                                                                                                                                                                                                                |
+| Very large bodies make submissions fail or cost too much.                | Open     | The submitter pays for its own transaction, so the cost falls on whoever sends it. The limit is [#899].                                                                                                                                                                                                                                                                                            |
+| An anchor fills its own list with junk.                                  | Accepted | Every entry needs that anchor's signature and a paid transaction, and lists are kept per domain. Reads are capped at 100 a page ([`contracts/receipts/src/lib.rs:251`](../contracts/receipts/src/lib.rs#L251)).                                                                                                                                                                                    |
+| Someone who holds a callback publishes it without the business agreeing. | Open     | `submit` has no caller check, by design. The body and the receiving host become public for good. Which fields may go on chain is [#957].                                                                                                                                                                                                                                                           |
+
+**Oracle manipulation**
+
+| Threat                                                                                          | State    | Answer                                                                                                                                                                                         |
+| ----------------------------------------------------------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The reference rate is moved, or stale, when a transfer completes, so a fair price looks unfair. | Open     | No oracle code on `main`. Each reading has to be recorded with its source, ledger and time ([#911]). The rate is context and never labels an anchor as overcharging on its own (RFC 0005, D7). |
+| No rate is available and a guess is shown in its place.                                         | Open     | The receipt says "no reference" ([#912]).                                                                                                                                                      |
+| The official rate differs from what people can get, as in a parallel market.                    | Accepted | The oracle cannot fix this. Such currencies carry a caveat ([#913]).                                                                                                                           |
+
+- **Known Gaps (Open Questions):**
+  - _Should a receipt signed before a key was reported stolen stay valid, and who decides when the theft began?_
+  - _How many attesters should have to agree before a key binding counts?_
+
+[#847]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/847
+[#855]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/855
+[#856]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/856
+[#858]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/858
+[#859]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/859
+[#860]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/860
+[#861]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/861
+[#891]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/891
+[#893]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/893
+[#897]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/897
+[#899]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/899
+[#904]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/904
+[#905]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/905
+[#911]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/911
+[#912]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/912
+[#913]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/913
+[#937]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/937
+[#957]: https://github.com/corridor-in-a-box/corridor-in-a-box/issues/957

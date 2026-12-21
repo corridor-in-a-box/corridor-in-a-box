@@ -304,6 +304,28 @@ describe("openapi.yaml: route() responses match the spec", () => {
     check(res, "/payments", "post");
   });
 
+  it("POST /payments and /routes: 403 for a key that may only read", async () => {
+    const s = svc(
+      {},
+      {
+        routePlanning: planning,
+        apiKeys: new Map([
+          ["ro", { secret: "k-secret", tenant: "t", scope: "read" as const }],
+        ]),
+      },
+    );
+    for (const path of ["/payments", "/routes"]) {
+      const res = await s.route({
+        method: "POST",
+        path,
+        body: {},
+        headers: { authorization: "Bearer k-secret" },
+      });
+      expect(res.status).toBe(403);
+      check(res, path, "post");
+    }
+  });
+
   it("POST /payments: 503 while draining", async () => {
     const s = svc();
     await s.drain();
@@ -463,5 +485,15 @@ describe("openapi.yaml: GET /payments", () => {
     const res = await list(unlisted);
     expect(res.status).toBe(501);
     check(res, "/payments", "get");
+  });
+});
+
+describe("OpenAPI /healthz and /readyz documentation (#1023)", () => {
+  it("documents /healthz (200) and /readyz (200 and 503)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const raw = readFileSync("packages/service/openapi.yaml", "utf8");
+    expect(raw).toContain("/healthz:");
+    expect(raw).toContain("/readyz:");
+    expect(raw).toContain('"503"');
   });
 });

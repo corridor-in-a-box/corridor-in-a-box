@@ -6,6 +6,7 @@ import {
   UnattestedAnchorError,
   createAdapterRegistry,
   loadResolver,
+  planRoutes,
   ROUTE_RESOLVER_API_VERSION,
   type AttestationSource,
   type LoadResolverCtx,
@@ -18,8 +19,8 @@ import {
   expectResolverContract,
 } from "@corridor/router/testing";
 import { parseCorridor, type Corridor } from "@corridor/manifest";
-import type { AnchorAdapter } from "@corridor/adapter-kit";
-import type { PaymentIntent } from "@corridor/types";
+import { createMockAdapter, type AnchorAdapter } from "@corridor/adapter-kit";
+import { toScaled, type PaymentIntent } from "@corridor/types";
 
 function corridor(id: string): Corridor {
   const r = parseCorridor({
@@ -462,4 +463,183 @@ it("says which clause a broken resolver fails", async () => {
   expect(report.results[1].detail).toContain("anchor-1 then anchor-2");
   expect(report.results[2].detail).toContain(UNRESOLVABLE_DOMAIN);
   expect(report.results[3].detail).toMatch(/weights sum to/);
+});
+
+describe("split-amount route planning (allowSplit)", () => {
+  const NOW = Date.now();
+
+  function provenCorridor(
+    id: string,
+    domain: string,
+    limits: { min_amount?: string; max_amount: string },
+  ): Corridor {
+    const r = parseCorridor({
+      id,
+      source: { name: "S", asset: "USDC", endpoints: { home_domain: "s.example" } },
+      dest: {
+        name: domain,
+        asset: "iso4217:NGN",
+        endpoints: {
+          home_domain: domain,
+          transfer_server_sep31: `https://${domain}/sep31`,
+          web_auth: `https://${domain}/auth`,
+          quote_server: `https://${domain}/sep38`,
+          endpoints_verified_at: "2026-01-01",
+        },
+      },
+      fx: { path: ["USDC", "NGN"], who_holds_risk: "receiving_anchor" },
+      compliance: { source_jurisdiction: "US", dest_jurisdiction: "NG" },
+      settlement: { network: "testnet", asset_issuer: "GTEST" },
+      recovery: { timeout_seconds: 300, rollback: "hold" },
+      limits,
+      proof: {
+        canary_completed_at: "2026-01-01T00:00:00Z",
+        stellar_tx_hash: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        anchor_transaction_id: "canary-1",
+        amount: "1",
+        max_age_days: 50000,
+      },
+    });
+    if (!r.ok) throw new Error(r.error.message);
+    return r.value;
+  }
+
+  const registry: AttestationSource = {
+    async serves() {
+      return true;
+    },
+    async staleness() {
+      return 1;
+    },
+    async tomlHash() {
+      return "hash";
+    },
+  };
+
+  const baseReq = (amount: string, allowSplit?: { maxLegs: number }) => ({
+    sourceAmount: { asset: "USDC", amount },
+    destAsset: "iso4217:NGN",
+    destCountry: "NG",
+    policy: { allowedLabels: ["locked" as const] },
+    ...(allowSplit ? { allowSplit } : {}),
+  });
+
+  it("leaves single-leg planning strictly unchanged when allowSplit is unset", async () => {
+    const a1 = provenCorridor("c-1", "a1.example", { min_amount: "10", max_amount: "500" });
+    const a2 = provenCorridor("c-2", "a2.example", { min_amount: "10", max_amount: "500" });
+    const plan = await planRoutes(
+      baseReq("800"),
+      [a1, a2],
+      { registry, adapterFor: () => createMockAdapter() },
+      { now: () => NOW },
+    );
+    expect(plan.offered).toHaveLength(0);
+    expect(plan.splitPlan).toBeUndefined();
+    expect(plan.splitReason).toBeUndefined();
+  });
+
+  it("does not split when a single corridor fits the requested amount", async () => {
+    const a1 = provenCorridor("c-1", "a1.example", { min_amount: "10", max_amount: "1000" });
+    const a2 = provenCorridor("c-2", "a2.example", { min_amount: "10", max_amount: "500" });
+    const plan = await planRoutes(
+      baseReq("800", { maxLegs: 2 }),
+      [a1, a2],
+      { registry, adapterFor: () => createMockAdapter() },
+      { now: () => NOW },
+    );
+    expect(plan.offered).toHaveLength(1);
+    expect(plan.splitPlan).toBeUndefined();
+  });
+
+  it("never places two legs on the same anchor domain", async () => {
+    const same1 = provenCorridor("c-1a", "same.example", {
+      min_amount: "10",
+      max_amount: "500",
+    });
+    const same2 = provenCorridor("c-1b", "same.example", {
+      min_amount: "10",
+      max_amount: "500",
+    });
+    const plan = await planRoutes(
+      baseReq("800", { maxLegs: 2 }),
+      [same1, same2],
+      { registry, adapterFor: () => createMockAdapter() },
+      { now: () => NOW },
+    );
+    expect(plan.splitPlan).toBeUndefined();
+    expect(plan.splitReason).toContain("fewer than 2 distinct eligible anchors");
+  });
+
+  it("proposes a deterministic split respecting maxLegs and exact decimal sum", async () => {
+    const a1 = provenCorridor("c-1", "a1.example", { min_amount: "50", max_amount: "500" });
+    const a2 = provenCorridor("c-2", "a2.example", { min_amount: "50", max_amount: "400" });
+    const a3 = provenCorridor("c-3", "a3.example", { min_amount: "50", max_amount: "300" });
+    const plan = await planRoutes(
+      baseReq("1050.1234567", { maxLegs: 3 }),
+      [a1, a2, a3],
+      { registry, adapterFor: () => createMockAdapter() },
+      { now: () => NOW },
+    );
+    expect(plan.offered).toHaveLength(0);
+    expect(plan.splitPlan).toBeDefined();
+    const legs = plan.splitPlan!.legs;
+    expect(legs.length).toBeLessThanOrEqual(3);
+    const domains = new Set(legs.map((l) => l.option.receivingDomain));
+    expect(domains.size).toBe(legs.length);
+    const total = legs.reduce((acc, l) => {
+      const s = toScaled(l.sourceAmount.amount);
+      if (!s.ok) throw new Error(s.error.message);
+      return acc + s.value;
+    }, 0n);
+    const expected = toScaled("1050.1234567");
+    if (!expected.ok) throw new Error(expected.error.message);
+    expect(total).toBe(expected.value);
+  });
+
+  it("refuses with a clear reason when aggregate capacity is insufficient", async () => {
+    const a1 = provenCorridor("c-1", "a1.example", { min_amount: "10", max_amount: "400" });
+    const a2 = provenCorridor("c-2", "a2.example", { min_amount: "10", max_amount: "400" });
+    const plan = await planRoutes(
+      baseReq("900", { maxLegs: 2 }),
+      [a1, a2],
+      { registry, adapterFor: () => createMockAdapter() },
+      { now: () => NOW },
+    );
+    expect(plan.splitPlan).toBeUndefined();
+    expect(plan.splitReason).toContain("aggregate capacity");
+  });
+
+  it("property: conserves exact stroop sum and respects per-leg [min, max] across varied amounts", async () => {
+    const corridors = [
+      provenCorridor("p-1", "p1.example", { min_amount: "25", max_amount: "400" }),
+      provenCorridor("p-2", "p2.example", { min_amount: "25", max_amount: "350" }),
+      provenCorridor("p-3", "p3.example", { min_amount: "25", max_amount: "300" }),
+    ];
+    const amounts = ["410.0000001", "500.5", "750.1234567", "999.9999999", "1050"];
+    for (const amount of amounts) {
+      const plan = await planRoutes(
+        baseReq(amount, { maxLegs: 3 }),
+        corridors,
+        { registry, adapterFor: () => createMockAdapter() },
+        { now: () => NOW },
+      );
+      expect(plan.splitPlan, `expected splitPlan for ${amount}`).toBeDefined();
+      const legs = plan.splitPlan!.legs;
+      let sum = 0n;
+      for (const leg of legs) {
+        const s = toScaled(leg.sourceAmount.amount);
+        if (!s.ok) throw new Error(s.error.message);
+        sum += s.value;
+        const c = corridors.find((x) => x.id === leg.option.corridorId)!;
+        const minS = toScaled(c.limits!.min_amount!);
+        const maxS = toScaled(c.limits!.max_amount!);
+        if (!minS.ok || !maxS.ok) throw new Error("bad limits");
+        expect(s.value).toBeGreaterThanOrEqual(minS.value);
+        expect(s.value).toBeLessThanOrEqual(maxS.value);
+      }
+      const reqS = toScaled(amount);
+      if (!reqS.ok) throw new Error(reqS.error.message);
+      expect(sum).toBe(reqS.value);
+    }
+  });
 });
