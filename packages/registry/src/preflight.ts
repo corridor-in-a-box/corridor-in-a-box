@@ -373,7 +373,10 @@ export async function preflightRegistry(
       typeof (rpcServer as { getLedgerEntries?: unknown }).getLedgerEntries === "function"
     ) {
       try {
-        const fullRpc = rpcServer as Pick<rpc.Server, "getLatestLedger" | "getLedgerEntries">;
+        const fullRpc = rpcServer as unknown as Pick<
+          rpc.Server,
+          "getLatestLedger" | "getLedgerEntries"
+        >;
         const latest = await withRetry(() => fullRpc.getLatestLedger(), attempts, delay);
         const entries = await withRetry(
           () => fullRpc.getLedgerEntries(registry.getFootprint()),
