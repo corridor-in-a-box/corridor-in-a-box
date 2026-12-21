@@ -25,10 +25,16 @@
 
 import { describe, it } from "vitest";
 import { parseCorridor, type Corridor } from "@corridor/manifest";
-import type { AnchorAdapter } from "@corridor/adapter-kit";
-import type { PaymentIntent } from "@corridor/types";
+import type { AnchorAdapter, Quote } from "@corridor/adapter-kit";
+import type { Outcome, PaymentIntent } from "@corridor/types";
+import type { BreakerStatusRecord } from "./breaker-filter";
+import type { RateSample } from "./estimated-price";
 import type { RouteDecision, RouteResolver } from "./index";
 import { ALL_PRICE_LABELS, type AllowedPriceLabel } from "./label-policy";
+import { planRoutes, type RoutePlan } from "./plan-routes";
+import type { PriceLabel, RouteRequest } from "./planner";
+import type { AttestedProtocol } from "./registry-resolver";
+import type { ReliabilityRun } from "./reliability";
 
 /** The corridors and intent the suite hands to `makeResolver` and resolves with. */
 export interface ResolverContractFixtures {
@@ -554,4 +560,212 @@ export function describePlannerContract<TInput>(
       });
     }
   });
+}
+
+// replayRoutePlan — run planRoutes() again on a recorded snapshot, offline.
+//
+// A snapshot is one JSON document holding everything planRoutes() read for one
+// request: the manifests, the attestations, the quotes, the breaker records and
+// the clock. Replaying it runs today's planner on that data and says where the
+// winner or the dropped routes differ from the recorded ones, so a change to the
+// ranking shows up as a diff instead of in production.
+//
+//   const replay = await replayRoutePlan(JSON.parse(readFileSync(file, "utf8")));
+//   expect(replay.differences).toEqual([]);
+//
+// `now` is part of the snapshot because the planner's clock decides liveness: with
+// the real time, the same data picks another winner once a proof expires.
+//
+// The replay never falls back to the network or to a default. If the planner asks
+// for something the snapshot does not hold, replayRoutePlan throws and names it.
+
+/** What the registry answered for one domain. */
+export interface RecordedAttestation {
+  /** Protocols the registry vouched for. Empty when the domain was not attested. */
+  readonly serves: readonly AttestedProtocol[];
+  /** Age of the attestation, in ledgers. */
+  readonly staleness: number;
+}
+
+/** The answer to one SEP-38 `GET /price`. */
+export interface RecordedPrice {
+  readonly status: number;
+  readonly body: unknown;
+}
+
+/** The outcome a snapshot recorded, reduced to what a replay compares. */
+export interface RecordedRoutePlan {
+  /** Offered routes in rank order: the first is the winner. */
+  readonly offered: readonly {
+    readonly corridorId: string;
+    readonly label: PriceLabel;
+    /** `recipientGets.amount`. */
+    readonly amount: string;
+    readonly reliability: number;
+  }[];
+  readonly dropped: readonly { readonly corridorId: string; readonly reason: string }[];
+}
+
+export interface RoutePlanSnapshot {
+  /** The planner's clock when the snapshot was taken, epoch ms. */
+  readonly now: number;
+  readonly request: RouteRequest;
+  /** Manifests as parsed YAML. Validated again on replay. */
+  readonly corridors: readonly unknown[];
+  readonly options?: {
+    readonly maxStalenessLedgers?: number;
+    readonly unprovenMaxAmount?: string;
+  };
+  /** By home domain. */
+  readonly attestations: Readonly<Record<string, RecordedAttestation>>;
+  /** Firm quotes by corridor id. Omit when the planner had no quote adapter. */
+  readonly quotes?: Readonly<Record<string, Outcome<Quote>>>;
+  /** `GET /price` answers by quote server URL, as the manifest spells it. */
+  readonly prices?: Readonly<Record<string, RecordedPrice>>;
+  /** Rate samples by home domain. Omit when the planner had no rate history. */
+  readonly rateHistory?: Readonly<Record<string, readonly RateSample[]>>;
+  /** Breaker records by corridor id. A lane with no entry never tripped. */
+  readonly health?: Readonly<Record<string, BreakerStatusRecord>>;
+  /** This business's past runs, for reliability. */
+  readonly runs?: readonly ReliabilityRun[];
+  readonly expected: RecordedRoutePlan;
+}
+
+export interface RoutePlanReplay {
+  /** What the planner returned this time. */
+  readonly plan: RoutePlan;
+  /** The same plan in the form a snapshot records, for updating `expected`. */
+  readonly actual: RecordedRoutePlan;
+  /** One line per difference from `expected`. Empty when the replay agrees. */
+  readonly differences: readonly string[];
+  /**
+   * Why each offer ranked where it did, in rank order: the planner's own reasons,
+   * which name the amount it was ranked on and its reliability.
+   */
+  readonly scores: readonly {
+    readonly corridorId: string;
+    readonly reasons: readonly string[];
+  }[];
+}
+
+export async function replayRoutePlan(snapshot: RoutePlanSnapshot): Promise<RoutePlanReplay> {
+  const corridors = snapshot.corridors.map((raw, i) => {
+    const parsed = parseCorridor(raw);
+    if (!parsed.ok) {
+      throw new Error(`snapshot corridor ${i} is invalid: ${parsed.error.message}`);
+    }
+    return parsed.value;
+  });
+
+  // The planner turns a failed read into a dropped route, so a gap in the snapshot
+  // would pass for a refusal. Collect the gaps and fail the replay instead.
+  const missing = new Set<string>();
+  function recorded<T>(
+    from: Readonly<Record<string, T>> | undefined,
+    key: string,
+    what: string,
+  ) {
+    if (from && Object.hasOwn(from, key)) return from[key] as T;
+    missing.add(`${what} for ${key}`);
+    throw new Error(`snapshot has no ${what} for ${key}`);
+  }
+  const attestation = (domain: string) =>
+    recorded(snapshot.attestations, domain, "attestation");
+  const { quotes, rateHistory, health, runs, options } = snapshot;
+
+  const plan = await planRoutes(
+    snapshot.request,
+    corridors,
+    {
+      registry: {
+        serves: async (domain, protocol) => attestation(domain).serves.includes(protocol),
+        staleness: async (domain) => attestation(domain).staleness,
+        tomlHash: async (domain) => recorded<string>({}, domain, "toml hash"),
+      },
+      ...(options?.maxStalenessLedgers !== undefined
+        ? { maxStalenessLedgers: options.maxStalenessLedgers }
+        : {}),
+      ...(quotes
+        ? {
+            // The planner only ever asks an adapter for a quote.
+            adapterFor: (corridor: Corridor) =>
+              ({
+                name: corridor.dest.endpoints.home_domain,
+                requestQuote: async () => recorded(quotes, corridor.id, "quote"),
+              }) as unknown as AnchorAdapter,
+          }
+        : {}),
+      fetch: async (input) => {
+        const server = String(input).replace(/\/price\?.*$/, "");
+        const price = recorded(snapshot.prices, server, "price");
+        return new Response(JSON.stringify(price.body), { status: price.status });
+      },
+      ...(rateHistory
+        ? {
+            rateHistory: async ({ receivingDomain }) =>
+              recorded(rateHistory, receivingDomain, "rate history"),
+          }
+        : {}),
+      // reliability() keeps only the runs of the anchor it is scoring.
+      ...(runs ? { runs: { listOutcomes: () => runs } } : {}),
+    },
+    {
+      now: () => snapshot.now,
+      health: { get: async (corridorId) => health?.[corridorId] },
+      ...(options?.unprovenMaxAmount !== undefined
+        ? { unprovenMaxAmount: options.unprovenMaxAmount }
+        : {}),
+    },
+  );
+  if (missing.size > 0) {
+    throw new Error(`snapshot is incomplete: no ${[...missing].join("; no ")}`);
+  }
+
+  const actual: RecordedRoutePlan = {
+    offered: plan.offered.map((o) => ({
+      corridorId: o.corridorId,
+      label: o.price.label,
+      amount: o.recipientGets.amount,
+      reliability: o.reliability,
+    })),
+    dropped: plan.dropped.map(({ corridorId, reason }) => ({ corridorId, reason })),
+  };
+  return {
+    plan,
+    actual,
+    differences: diffRecordedPlans(snapshot.expected, actual),
+    scores: plan.offered.map(({ corridorId, reasons }) => ({ corridorId, reasons })),
+  };
+}
+
+function diffRecordedPlans(expected: RecordedRoutePlan, actual: RecordedRoutePlan): string[] {
+  const out: string[] = [];
+  const winner = (p: RecordedRoutePlan) => p.offered[0]?.corridorId ?? "none";
+  if (winner(expected) !== winner(actual)) {
+    out.push(`winner: expected ${winner(expected)}, got ${winner(actual)}`);
+  }
+  const offers = (p: RecordedRoutePlan) =>
+    p.offered.map((o) => `${o.corridorId} (${o.label} ${o.amount})`).join(", ") || "none";
+  if (offers(expected) !== offers(actual)) {
+    out.push(`offered: expected ${offers(expected)}, got ${offers(actual)}`);
+  }
+  const reliabilityBefore = new Map(
+    expected.offered.map((o) => [o.corridorId, o.reliability]),
+  );
+  for (const { corridorId, reliability } of actual.offered) {
+    const was = reliabilityBefore.get(corridorId);
+    if (was === undefined || was === reliability) continue;
+    out.push(`reliability ${corridorId}: expected ${was}, got ${reliability}`);
+  }
+  const reasons = (p: RecordedRoutePlan) =>
+    new Map(p.dropped.map((d) => [d.corridorId, d.reason]));
+  const before = reasons(expected);
+  const after = reasons(actual);
+  for (const id of [...new Set([...before.keys(), ...after.keys()])].sort()) {
+    const was = before.get(id);
+    const is = after.get(id);
+    if (was === is) continue;
+    out.push(`dropped ${id}: expected ${was ?? "not dropped"}, got ${is ?? "not dropped"}`);
+  }
+  return out;
 }
