@@ -207,3 +207,40 @@ describe("AwsKmsSigner", () => {
     expect(a.publicKey).toBe(b.publicKey);
   });
 });
+
+describe("verifyPublicKeyAndSignature signer conformance probe (#1004)", () => {
+  it("passes for LocalKeypairSigner and mocked KMS/Vault signers, and fails cleanly on corrupted signatures or bad keys", async () => {
+    const { Keypair } = await import("@stellar/stellar-sdk");
+    const { LocalKeypairSigner, verifyPublicKeyAndSignature } =
+      await import("@corridor/stellar");
+
+    // 1. LocalKeypairSigner
+    const kp = Keypair.random();
+    const localRes = await verifyPublicKeyAndSignature(new LocalKeypairSigner(kp));
+    expect(localRes).toEqual({ ok: true, publicKey: kp.publicKey() });
+
+    // 2. Mocked KMS/Vault ExternalSigner
+    const kmsKp = Keypair.random();
+    const kmsRes = await verifyPublicKeyAndSignature({
+      publicKey: kmsKp.publicKey(),
+      sign: async (data) => kmsKp.sign(Buffer.from(data)),
+    });
+    expect(kmsRes).toEqual({ ok: true, publicKey: kmsKp.publicKey() });
+
+    // 3. Corrupted signature fails cleanly
+    const badSigRes = await verifyPublicKeyAndSignature({
+      publicKey: kp.publicKey(),
+      sign: async () => new Uint8Array(64).fill(0xff),
+    });
+    expect(badSigRes.ok).toBe(false);
+    expect(badSigRes.reason).toContain("verification failed");
+
+    // 4. Invalid public key format fails cleanly
+    const badKeyRes = await verifyPublicKeyAndSignature({
+      publicKey: "NOT_A_STELLAR_KEY",
+      sign: async () => new Uint8Array(64),
+    });
+    expect(badKeyRes.ok).toBe(false);
+    expect(badKeyRes.reason).toContain("invalid Ed25519");
+  });
+});

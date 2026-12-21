@@ -113,7 +113,11 @@ export class LocalKeypairSigner implements ExternalSigner {
   }
 }
 
-export { assertSignerProducesValidSignatures } from "./signers/conformance";
+export {
+  assertSignerProducesValidSignatures,
+  verifyPublicKeyAndSignature,
+  type SignerProbeResult,
+} from "./signers/conformance";
 export { VaultTransitSigner, type VaultTransitSignerOptions } from "./signers/vault-transit";
 export {
   GcpKmsSigner,
@@ -179,6 +183,85 @@ interface StrictSendPathRecord {
 /** Slippage tolerated on a path payment when the manifest names none: 0.5%. */
 export const DEFAULT_MAX_SLIPPAGE_BPS = 50;
 
+/** Minimum base fee in stroops allowed by Stellar protocol and dynamic fee estimation. */
+export const MIN_BASE_FEE_STROOPS = 100;
+
+/** Default upper safety cap for dynamic Horizon `/fee_stats` p75 base fee estimation (0.01 XLM). */
+export const DEFAULT_MAX_FEE_STROOPS = 100_000;
+
+/** Default timeout for querying Horizon `/fee_stats` before falling back to static fee. */
+export const DEFAULT_FEE_STATS_TIMEOUT_MS = 5_000;
+
+/** The subset of Horizon's `/fee_stats` response used for dynamic fee estimation. */
+export interface HorizonFeeStats {
+  readonly fee_charged?: {
+    readonly p75?: string | number;
+  };
+  readonly max_fee?: {
+    readonly p75?: string | number;
+  };
+}
+
+/** Read Horizon's `/fee_stats` resource over HTTP with an abort timeout. */
+async function defaultFetchFeeStats(url: string, timeoutMs: number): Promise<HorizonFeeStats> {
+  let baseUrl = url;
+  while (baseUrl.endsWith("/")) {
+    baseUrl = baseUrl.slice(0, -1);
+  }
+  const endpoint = `${baseUrl}/fee_stats`;
+  const res = await fetch(endpoint, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as HorizonFeeStats;
+}
+
+function parseNonNegativeStroops(value: string | number | undefined): bigint | undefined {
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value) || value < 0) return undefined;
+    return BigInt(value);
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    return BigInt(value.trim());
+  }
+  return undefined;
+}
+
+/**
+ * Resolves the base fee in stroops from Horizon `/fee_stats` (`fee_charged.p75`,
+ * falling back to `max_fee.p75`), clamped between `MIN_BASE_FEE_STROOPS` (100)
+ * and `maxFeeStroops` (default 100_000).
+ *
+ * Falls back gracefully to `staticFeeStroops` whenever `/fee_stats` is unavailable,
+ * times out, throws, or returns an unreadable value.
+ */
+export async function resolveDynamicBaseFeeStroops(opts: {
+  readonly staticFeeStroops: string;
+  readonly maxFeeStroops?: number;
+  readonly fetchFeeStats?: () => Promise<HorizonFeeStats>;
+}): Promise<string> {
+  const cap = opts.maxFeeStroops ?? DEFAULT_MAX_FEE_STROOPS;
+  if (!Number.isSafeInteger(cap) || cap < MIN_BASE_FEE_STROOPS) {
+    throw new Error(
+      `maxFeeStroops must be an integer >= ${MIN_BASE_FEE_STROOPS}, got ${String(cap)}`,
+    );
+  }
+  if (!opts.fetchFeeStats) return opts.staticFeeStroops;
+
+  try {
+    const stats = await opts.fetchFeeStats();
+    const p75 =
+      parseNonNegativeStroops(stats?.fee_charged?.p75) ??
+      parseNonNegativeStroops(stats?.max_fee?.p75);
+    if (p75 === undefined) return opts.staticFeeStroops;
+
+    const min = BigInt(MIN_BASE_FEE_STROOPS);
+    const max = BigInt(cap);
+    const clamped = p75 < min ? min : p75 > max ? max : p75;
+    return clamped.toString();
+  } catch {
+    return opts.staticFeeStroops;
+  }
+}
+
 export interface StellarSubmitterOptions {
   /** Production: a KMS/HSM-backed signer that never exposes the seed. */
   signer?: ExternalSigner;
@@ -225,6 +308,19 @@ export interface StellarSubmitterOptions {
    * is not the transport actually talking to.
    */
   fetchHorizonRoot?: (url: string) => Promise<HorizonRoot>;
+  /**
+   * Upper safety cap in stroops for dynamic Horizon `/fee_stats` p75 fee estimation.
+   * Defaults to `DEFAULT_MAX_FEE_STROOPS` (`100_000`).
+   */
+  maxFeeStroops?: number;
+  /** Timeout in milliseconds for Horizon `/fee_stats` queries. Default 5000ms. */
+  feeStatsTimeoutMs?: number;
+  /**
+   * Test seam for querying Horizon `/fee_stats`. Defaults to fetching
+   * `${horizonUrl}/fee_stats` when talking to a real Horizon endpoint, and is
+   * skipped when `horizonServer` is injected without an explicit fetcher.
+   */
+  fetchFeeStats?: (url: string) => Promise<HorizonFeeStats>;
 }
 
 /** The networks a corridor manifest can name, and a submitter can be allowed on. */
@@ -360,6 +456,8 @@ export class StellarSettlementSubmitter implements SettlementSubmitter {
   private readonly rootFetcher?: (url: string) => Promise<HorizonRoot>;
   /** Memoised `network_passphrase` of the endpoint — the root is read once. */
   private rootPassphrase?: string;
+  private readonly maxFeeStroops: number;
+  private readonly feeStatsFetcher?: (url: string) => Promise<HorizonFeeStats>;
 
   constructor(opts: StellarSubmitterOptions) {
     if (!opts.signer && !opts.signerSecret) {
@@ -388,6 +486,17 @@ export class StellarSettlementSubmitter implements SettlementSubmitter {
     this.horizonUrl = opts.horizonUrl;
     this.rootFetcher =
       opts.fetchHorizonRoot ?? (opts.horizonServer ? undefined : defaultFetchHorizonRoot);
+    const maxFeeStroops = opts.maxFeeStroops ?? DEFAULT_MAX_FEE_STROOPS;
+    if (!Number.isSafeInteger(maxFeeStroops) || maxFeeStroops < MIN_BASE_FEE_STROOPS) {
+      throw new Error(
+        `StellarSettlementSubmitter: invalid \`maxFeeStroops\` "${String(maxFeeStroops)}" (expected integer >= ${MIN_BASE_FEE_STROOPS})`,
+      );
+    }
+    this.maxFeeStroops = maxFeeStroops;
+    const feeStatsTimeoutMs = opts.feeStatsTimeoutMs ?? DEFAULT_FEE_STATS_TIMEOUT_MS;
+    this.feeStatsFetcher =
+      opts.fetchFeeStats ??
+      (opts.horizonServer ? undefined : (url) => defaultFetchFeeStats(url, feeStatsTimeoutMs));
   }
 
   private async withLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -643,7 +752,14 @@ export class StellarSettlementSubmitter implements SettlementSubmitter {
         const source = await this.server.loadAccount(this.signer.publicKey);
         const feeScaled = toScaled(this.fee, STROOP_SCALE);
         // this.fee was validated in the constructor.
-        const feeStroops = feeScaled.ok ? feeScaled.value.toString() : BASE_FEE;
+        const staticFeeStroops = feeScaled.ok ? feeScaled.value.toString() : BASE_FEE;
+        const feeStroops = await resolveDynamicBaseFeeStroops({
+          staticFeeStroops,
+          maxFeeStroops: this.maxFeeStroops,
+          fetchFeeStats: this.feeStatsFetcher
+            ? () => this.feeStatsFetcher!(this.horizonUrl)
+            : undefined,
+        });
         const nowSec = Math.floor(this.now() / 1000);
         const ttlMaxTime = nowSec + req.corridor.fx.quote_ttl_seconds;
         const maxTime =
@@ -876,6 +992,9 @@ export class StellarClaimableBalanceStrategy implements SettlementStrategy {
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly defaultPredicateSeconds?: number;
+  private readonly horizonUrl: string;
+  private readonly maxFeeStroops: number;
+  private readonly feeStatsFetcher?: (url: string) => Promise<HorizonFeeStats>;
   private readonly lock = new AsyncLock();
 
   constructor(opts: StellarClaimableBalanceStrategyOptions) {
@@ -897,6 +1016,18 @@ export class StellarClaimableBalanceStrategy implements SettlementStrategy {
     }
     this.fee = fee;
     this.defaultPredicateSeconds = opts.predicateSeconds;
+    this.horizonUrl = opts.horizonUrl;
+    const maxFeeStroops = opts.maxFeeStroops ?? DEFAULT_MAX_FEE_STROOPS;
+    if (!Number.isSafeInteger(maxFeeStroops) || maxFeeStroops < MIN_BASE_FEE_STROOPS) {
+      throw new Error(
+        `StellarClaimableBalanceStrategy: invalid \`maxFeeStroops\` "${String(maxFeeStroops)}" (expected integer >= ${MIN_BASE_FEE_STROOPS})`,
+      );
+    }
+    this.maxFeeStroops = maxFeeStroops;
+    const feeStatsTimeoutMs = opts.feeStatsTimeoutMs ?? DEFAULT_FEE_STATS_TIMEOUT_MS;
+    this.feeStatsFetcher =
+      opts.fetchFeeStats ??
+      (opts.horizonServer ? undefined : (url) => defaultFetchFeeStats(url, feeStatsTimeoutMs));
   }
 
   private async withLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -966,7 +1097,14 @@ export class StellarClaimableBalanceStrategy implements SettlementStrategy {
       await this.withLock(async () => {
         const source = await this.server.loadAccount(this.signer.publicKey);
         const feeScaled = toScaled(this.fee, STROOP_SCALE);
-        const feeStroops = feeScaled.ok ? feeScaled.value.toString() : BASE_FEE;
+        const staticFeeStroops = feeScaled.ok ? feeScaled.value.toString() : BASE_FEE;
+        const feeStroops = await resolveDynamicBaseFeeStroops({
+          staticFeeStroops,
+          maxFeeStroops: this.maxFeeStroops,
+          fetchFeeStats: this.feeStatsFetcher
+            ? () => this.feeStatsFetcher!(this.horizonUrl)
+            : undefined,
+        });
         const nowSec = Math.floor(this.now() / 1000);
         const ttlMaxTime = nowSec + req.corridor.fx.quote_ttl_seconds;
         const maxTime =
@@ -1916,5 +2054,210 @@ export function balanceCheck(
   };
 }
 
-export { destinationCheck, type DestinationCheckOptions } from "./destination-check";
+export {
+  checkSettlementReadiness,
+  destinationCheck,
+  type DestinationCheckOptions,
+  type SettlementReadinessAccount,
+  type SettlementReadinessBalance,
+  type SettlementReadinessInput,
+  type SettlementReadinessResult,
+  classifyDestinationAddress,
+  type DestinationAddressClassification,
+  type DestinationAddressKind,
+} from "./destination-check";
 export { tomlHashCheck, type TomlHashCheckOptions } from "./toml-hash-check";
+
+/**
+ * Return true iff `err` is a confirmed Horizon `TransactionFailedError` whose
+ * transaction result code is `tx_bad_seq` (#1008).
+ */
+export function isTxBadSeqError(err: unknown): boolean {
+  if (!(err instanceof TransactionFailedError)) return false;
+  const data = err.response?.data as
+    { extras?: { result_codes?: { transaction?: string } } } | undefined;
+  return data?.extras?.result_codes?.transaction === "tx_bad_seq";
+}
+
+/**
+ * Retry a Horizon submission attempt ONLY on confirmed `tx_bad_seq` rejections
+ * (capped at `maxRetries`, default 2). Ambiguous network/timeout errors are
+ * never blindly retried so double-spends cannot occur (#1008).
+ */
+export async function submitWithSequenceResync<T>(
+  attempt: (tryIndex: number) => Promise<T>,
+  maxRetries = 2,
+): Promise<T> {
+  const cap = maxRetries < 0 ? 0 : Math.floor(maxRetries);
+  for (let i = 0; ; i++) {
+    try {
+      return await attempt(i);
+    } catch (err) {
+      if (isTxBadSeqError(err) && i < cap) {
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+export interface StrictReceivePathOptions {
+  readonly horizonUrl: string;
+  readonly sourceAsset: Asset;
+  readonly destAsset: Asset;
+  readonly destAmount: string;
+  readonly destination: string;
+  /** Baseline send amount used with `maxSlippageBps` to compute the `sendMax` ceiling. */
+  readonly referenceSendAmount: string;
+  /** Maximum allowed slippage in basis points (e.g. 100 = 1%). */
+  readonly maxSlippageBps: number;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface StrictReceivePathPlan {
+  readonly mode: "direct_payment" | "path_payment_strict_receive";
+  readonly destAmount: string;
+  readonly sendMax: string;
+  readonly estimatedSendAmount: string;
+  readonly path: Asset[];
+  readonly operation: xdr.Operation;
+}
+
+function formatHorizonAssetParam(asset: Asset): string {
+  return asset.isNative() ? "native" : `${asset.getCode()}:${asset.getIssuer()}`;
+}
+
+function parseHorizonPathAsset(raw: {
+  asset_type: string;
+  asset_code?: string;
+  asset_issuer?: string;
+}): Asset {
+  if (raw.asset_type === "native") return Asset.native();
+  return new Asset(raw.asset_code ?? "", raw.asset_issuer ?? "");
+}
+
+/**
+ * Opt-in `pathPaymentStrictReceive` settlement builder with hard `maxSlippageBps`
+ * bounds (#1011). Preserves a standard direct `Operation.payment` whenever
+ * `sourceAsset` and `destAsset` match.
+ */
+export async function buildStrictReceivePathPayment(
+  opts: StrictReceivePathOptions,
+): Promise<Outcome<StrictReceivePathPlan>> {
+  if (!Number.isFinite(opts.maxSlippageBps) || opts.maxSlippageBps < 0) {
+    return fail("AMOUNT_INVALID", `invalid maxSlippageBps: ${opts.maxSlippageBps}`);
+  }
+  const destScaled = toScaled(opts.destAmount, STROOP_SCALE);
+  const refScaled = toScaled(opts.referenceSendAmount, STROOP_SCALE);
+  if (!destScaled.ok || destScaled.value <= 0n) {
+    return fail("AMOUNT_INVALID", `invalid destAmount: ${opts.destAmount}`);
+  }
+  if (!refScaled.ok || refScaled.value <= 0n) {
+    return fail("AMOUNT_INVALID", `invalid referenceSendAmount: ${opts.referenceSendAmount}`);
+  }
+
+  // Preserve standard direct payment whenever source and destination assets match.
+  if (opts.sourceAsset.equals(opts.destAsset)) {
+    return ok({
+      mode: "direct_payment",
+      destAmount: opts.destAmount,
+      sendMax: opts.destAmount,
+      estimatedSendAmount: opts.destAmount,
+      path: [],
+      operation: Operation.payment({
+        destination: opts.destination,
+        asset: opts.destAsset,
+        amount: opts.destAmount,
+      }),
+    });
+  }
+
+  const bps = BigInt(Math.floor(opts.maxSlippageBps));
+  const sendMaxScaled = (refScaled.value * (10_000n + bps)) / 10_000n;
+  const sendMax = fromScaled(sendMaxScaled, STROOP_SCALE);
+
+  const params = new URLSearchParams({
+    destination_asset_type: opts.destAsset.getAssetType(),
+    destination_amount: opts.destAmount,
+    source_assets: formatHorizonAssetParam(opts.sourceAsset),
+  });
+  if (!opts.destAsset.isNative()) {
+    params.set("destination_asset_code", opts.destAsset.getCode());
+    params.set("destination_asset_issuer", opts.destAsset.getIssuer() ?? "");
+  }
+
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  let baseUrl = opts.horizonUrl;
+  while (baseUrl.endsWith("/")) baseUrl = baseUrl.slice(0, -1);
+  let res: Response;
+  try {
+    res = await fetchImpl(`${baseUrl}/paths/strict-receive?${params.toString()}`);
+  } catch (cause) {
+    return fail("SETTLEMENT_FAILED", "Horizon /paths/strict-receive request failed", {
+      retryable: true,
+      cause,
+    });
+  }
+  if (!res.ok) {
+    return fail("SETTLEMENT_FAILED", `Horizon /paths/strict-receive HTTP ${res.status}`, {
+      retryable: res.status >= 500,
+    });
+  }
+
+  const body = (await res.json()) as {
+    _embedded?: {
+      records?: {
+        source_amount: string;
+        path?: { asset_type: string; asset_code?: string; asset_issuer?: string }[];
+      }[];
+    };
+  };
+  const records = body._embedded?.records ?? [];
+  if (records.length === 0) {
+    return fail("SETTLEMENT_FAILED", "no Horizon strict-receive path found for bridge pair", {
+      retryable: false,
+    });
+  }
+
+  let best: { sourceScaled: bigint; sourceAmount: string; path: Asset[] } | undefined;
+  for (const rec of records) {
+    const sc = toScaled(rec.source_amount, STROOP_SCALE);
+    if (!sc.ok || sc.value <= 0n) continue;
+    if (!best || sc.value < best.sourceScaled) {
+      best = {
+        sourceScaled: sc.value,
+        sourceAmount: rec.source_amount,
+        path: (rec.path ?? []).map(parseHorizonPathAsset),
+      };
+    }
+  }
+  if (!best) {
+    return fail("SETTLEMENT_FAILED", "no valid Horizon strict-receive path record found", {
+      retryable: false,
+    });
+  }
+
+  if (best.sourceScaled > sendMaxScaled) {
+    return fail(
+      "SETTLEMENT_FAILED",
+      `best path source_amount ${best.sourceAmount} exceeds maxSlippageBps (${opts.maxSlippageBps} bps, sendMax ${sendMax})`,
+      { retryable: false },
+    );
+  }
+
+  return ok({
+    mode: "path_payment_strict_receive",
+    destAmount: opts.destAmount,
+    sendMax,
+    estimatedSendAmount: best.sourceAmount,
+    path: best.path,
+    operation: Operation.pathPaymentStrictReceive({
+      sendAsset: opts.sourceAsset,
+      sendMax,
+      destination: opts.destination,
+      destAsset: opts.destAsset,
+      destAmount: opts.destAmount,
+      path: best.path,
+    }),
+  });
+}

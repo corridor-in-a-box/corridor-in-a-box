@@ -140,9 +140,38 @@ export function renderSweepJson(results: readonly ProbeResult[]): string {
 /**
  * Escape text for a GFM table cell. Backslashes go first: a detail containing `\|`
  * would otherwise turn our added escape into a literal backslash plus a live pipe.
+ * Newlines are collapsed to spaces so multi-line errors cannot break table rows.
  */
 function escapeTableCell(text: string): string {
-  return text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
+  return text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+}
+
+const CSV_FORMULA_PREFIX = /^[ \t\r\n]*[=+\-@\t\r]/;
+
+/**
+ * Escape a single CSV cell per RFC 4180 while neutralizing spreadsheet formula
+ * injection characters (`=`, `+`, `-`, `@`, tab, CR) by prefixing with `'`.
+ */
+function escapeCsvCell(value: string): string {
+  const safe = CSV_FORMULA_PREFIX.test(value) ? `'${value}` : value;
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+/**
+ * Format failed probes and their failure details into plain text (no Markdown escaping).
+ */
+function formatFailedProbesPlain(result: ProbeResult): string {
+  const failedOutcomes = result.outcomes.filter((o) => !o.passed);
+  if (failedOutcomes.length === 0) {
+    const unpassed = decodeProbes(result.probesRun).filter(
+      (p) => !decodeProbes(result.probesPassed).includes(p),
+    );
+    return unpassed.length > 0 ? unpassed.join(", ") : "";
+  }
+  return failedOutcomes.map((o) => `${o.probe}: ${o.detail}`).join("; ");
 }
 
 /**
@@ -195,6 +224,83 @@ export function renderSweepMarkdown(
 }
 
 export const buildSweepMarkdown = renderSweepMarkdown;
+
+const CSV_HEADERS = [
+  "domain",
+  "timestamp",
+  "seps",
+  "probes_run",
+  "probes_passed",
+  "probes_failed",
+  "receive_assets",
+  "usable_sep31",
+  "toml_hash",
+  "toml_failure_reason",
+  "failed_details",
+] as const;
+
+/**
+ * Format probe results as an RFC 4180 CSV export suitable for spreadsheets.
+ * Values beginning with formula triggers (`=`, `+`, `-`, `@`, tab, CR) are
+ * prefixed with `'` to prevent CSV formula injection.
+ */
+export function formatProbeReportCsv(
+  results: readonly ProbeResult[],
+  options: SweepReportOptions = {},
+): string {
+  const entries = buildSweepReport(results, options);
+  const lines: string[] = [CSV_HEADERS.join(",")];
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const result = results[i];
+    const row = [
+      entry.domain,
+      entry.timestamp,
+      entry.seps.map((n) => `SEP-${n}`).join("; "),
+      entry.probesRun.join("; "),
+      entry.probesPassed.join("; "),
+      entry.probesFailed.join("; "),
+      entry.receiveAssets.join("; "),
+      entry.usableSep31OffRamp,
+      entry.tomlHash,
+      entry.tomlFailureReason ?? "",
+      formatFailedProbesPlain(result),
+    ];
+    lines.push(row.map(escapeCsvCell).join(","));
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Format probe results as a compact GitHub-Flavored Markdown summary table
+ * suitable for embedding in issues, pull requests, and weekly audit notes.
+ */
+export function formatProbeReportMarkdown(results: readonly ProbeResult[]): string {
+  const lines: string[] = [
+    "| Domain | SEPs | Passed Probes | Failed Probes | Receive Assets | Usable SEP-31 |",
+    "| --- | --- | --- | --- | --- | --- |",
+  ];
+
+  for (const r of results) {
+    const seps = decodeSeps(r.seps)
+      .map((n) => `SEP-${n}`)
+      .join(", ");
+    const passed = decodeProbes(r.probesPassed).join(", ");
+    const failed = formatFailedProbesDetail(r);
+    const assets = extractReceiveAssets(r)
+      .map((a) => escapeTableCell(a))
+      .join(", ");
+    const usable = isUsableSep31(r) ? "yes" : "no";
+
+    lines.push(
+      `| ${escapeTableCell(r.domain)} | ${seps || "none"} | ${passed || "none"} | ${failed} | ${assets || "none"} | ${usable} |`,
+    );
+  }
+
+  return `${lines.join("\n")}\n`;
+}
 
 export interface ParsedSweepArgs {
   readonly domains: readonly string[];
@@ -281,4 +387,188 @@ export async function sweepAnchors(
   await Promise.all(workers);
 
   return results;
+}
+
+export type ProbeDiffSeverity = "breaking" | "degraded" | "improved";
+
+export interface ProbeSnapshotEntry {
+  readonly domain: string;
+  readonly tomlHash?: string;
+  readonly signingKey?: string;
+  readonly usableSep31?: boolean;
+  readonly servesSep31?: boolean;
+  readonly seps?: readonly SepNumber[];
+  readonly servesSep6?: boolean;
+  readonly receiveAssets?: readonly string[];
+}
+
+export interface ProbeDiffChange {
+  readonly severity: ProbeDiffSeverity;
+  readonly domain: string;
+  readonly field: string;
+  readonly previous?: unknown;
+  readonly current?: unknown;
+  readonly message: string;
+}
+
+export interface ProbeDiffSummary {
+  readonly breaking: readonly ProbeDiffChange[];
+  readonly degraded: readonly ProbeDiffChange[];
+  readonly improved: readonly ProbeDiffChange[];
+  readonly hasRegressions: boolean;
+}
+
+function effectiveSep31(entry: ProbeSnapshotEntry): boolean | undefined {
+  return entry.usableSep31 ?? entry.servesSep31;
+}
+
+function effectiveSep6(entry: ProbeSnapshotEntry): boolean | undefined {
+  if (entry.seps !== undefined) return entry.seps.includes(6);
+  return entry.servesSep6;
+}
+
+/**
+ * Compare a previous fleet probe snapshot against the current snapshot and
+ * classify changes into `breaking`, `degraded`, and `improved` (#1020).
+ * Accepts real `SweepReportEntry` snapshots from `buildSweepReport` directly.
+ */
+export function diffProbeReports(
+  previous: readonly ProbeSnapshotEntry[],
+  current: readonly ProbeSnapshotEntry[],
+): ProbeDiffSummary {
+  const prevByDomain = new Map(previous.map((e) => [e.domain, e]));
+  const currDomains = new Set(current.map((e) => e.domain));
+  const breaking: ProbeDiffChange[] = [];
+  const degraded: ProbeDiffChange[] = [];
+  const improved: ProbeDiffChange[] = [];
+
+  for (const prev of previous) {
+    if (!currDomains.has(prev.domain)) {
+      breaking.push({
+        severity: "breaking",
+        domain: prev.domain,
+        field: "domain",
+        previous: prev.domain,
+        current: undefined,
+        message: `${prev.domain}: anchor missing from current snapshot`,
+      });
+    }
+  }
+
+  for (const curr of current) {
+    const prev = prevByDomain.get(curr.domain);
+    const currSep31 = effectiveSep31(curr);
+    if (!prev) {
+      if (currSep31) {
+        improved.push({
+          severity: "improved",
+          domain: curr.domain,
+          field: "usableSep31",
+          previous: undefined,
+          current: true,
+          message: `${curr.domain}: new anchor serving SEP-31`,
+        });
+      }
+      continue;
+    }
+
+    if (prev.tomlHash && curr.tomlHash && prev.tomlHash !== curr.tomlHash) {
+      breaking.push({
+        severity: "breaking",
+        domain: curr.domain,
+        field: "tomlHash",
+        previous: prev.tomlHash,
+        current: curr.tomlHash,
+        message: `${curr.domain}: stellar.toml hash changed (${prev.tomlHash} -> ${curr.tomlHash})`,
+      });
+    }
+
+    if (prev.signingKey && curr.signingKey && prev.signingKey !== curr.signingKey) {
+      breaking.push({
+        severity: "breaking",
+        domain: curr.domain,
+        field: "signingKey",
+        previous: prev.signingKey,
+        current: curr.signingKey,
+        message: `${curr.domain}: SIGNING_KEY changed`,
+      });
+    }
+
+    const prevSep31 = effectiveSep31(prev);
+    if (prevSep31 === true && currSep31 === false) {
+      breaking.push({
+        severity: "breaking",
+        domain: curr.domain,
+        field: "usableSep31",
+        previous: true,
+        current: false,
+        message: `${curr.domain}: SEP-31 endpoint went down`,
+      });
+    } else if (prevSep31 === false && currSep31 === true) {
+      improved.push({
+        severity: "improved",
+        domain: curr.domain,
+        field: "usableSep31",
+        previous: false,
+        current: true,
+        message: `${curr.domain}: SEP-31 endpoint recovered`,
+      });
+    }
+
+    const prevSep6 = effectiveSep6(prev);
+    const currSep6 = effectiveSep6(curr);
+    if (prevSep6 === true && currSep6 === false) {
+      degraded.push({
+        severity: "degraded",
+        domain: curr.domain,
+        field: "sep6",
+        previous: true,
+        current: false,
+        message: `${curr.domain}: SEP-6 endpoint went down`,
+      });
+    } else if (prevSep6 === false && currSep6 === true) {
+      improved.push({
+        severity: "improved",
+        domain: curr.domain,
+        field: "sep6",
+        previous: false,
+        current: true,
+        message: `${curr.domain}: SEP-6 endpoint recovered`,
+      });
+    }
+
+    const prevAssets = new Set(prev.receiveAssets ?? []);
+    const currAssets = new Set(curr.receiveAssets ?? []);
+    for (const a of prevAssets) {
+      if (!currAssets.has(a)) {
+        degraded.push({
+          severity: "degraded",
+          domain: curr.domain,
+          field: "receiveAssets",
+          previous: a,
+          current: undefined,
+          message: `${curr.domain}: receive asset ${a} removed`,
+        });
+      }
+    }
+    for (const a of currAssets) {
+      if (!prevAssets.has(a)) {
+        improved.push({
+          severity: "improved",
+          domain: curr.domain,
+          field: "receiveAssets",
+          previous: undefined,
+          current: a,
+          message: `${curr.domain}: receive asset ${a} added`,
+        });
+      }
+    }
+  }
+
+  return {
+    breaking,
+    degraded,
+    improved,
+    hasRegressions: breaking.length > 0 || degraded.length > 0,
+  };
 }

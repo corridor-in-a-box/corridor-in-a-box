@@ -1,41 +1,72 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { clsx } from "clsx";
 import { Clock } from "lucide-react";
 import { SendErrorState } from "@/components/SendErrorState";
 import {
-  QUOTE_WARNING_SECONDS,
   formatCountdown,
   isQuoteExpired,
+  quoteCountdownAnnouncement,
+  quoteCountdownMilestone,
   quoteSecondsLeft,
   type RouteOption,
 } from "@/lib/send";
 
-interface LockedPriceCountdownProps {
+export interface LockedPriceCountdownProps {
   option: RouteOption;
   /** The shared clock from the send app, the same one that enables Send. */
   nowMs: number;
   /** Asks the planner again for a fresh price. */
   onRefresh?: () => void;
+  /** Optional callback fired once when a locked quote reaches 0s / expires. */
+  onExpire?: () => void;
 }
 
 /**
- * Step 3 (#687): the time left on a locked price. Renders nothing for an
+ * Step 3 (#687, #1045): the time left on a locked price. Renders nothing for an
  * indicative or estimated price, which has no expiry. Once a locked price runs
  * out it gives way to the expired-price screen, and the send app disables Send.
  *
  * The digits tick every second but are not announced each time (role="timer"
- * is not a live region); the warning and the expiry are announced once.
+ * is not a live region); only the 30s warning and 0s expiry milestones are
+ * announced via a polite `aria-live` region.
  */
-export function LockedPriceCountdown({ option, nowMs, onRefresh }: LockedPriceCountdownProps) {
+export function LockedPriceCountdown({
+  option,
+  nowMs,
+  onRefresh,
+  onExpire,
+}: LockedPriceCountdownProps) {
   const left = quoteSecondsLeft(option, nowMs);
+  const expired = left !== undefined && isQuoteExpired(option, nowMs);
+  const expiredNotifiedRef = useRef(false);
+
+  useEffect(() => {
+    if (expired && !expiredNotifiedRef.current) {
+      expiredNotifiedRef.current = true;
+      onExpire?.();
+    } else if (!expired) {
+      expiredNotifiedRef.current = false;
+    }
+  }, [expired, onExpire]);
+
   if (left === undefined) return null;
 
-  if (isQuoteExpired(option, nowMs)) {
-    return <SendErrorState error={{ kind: "quote_expired" }} onAction={onRefresh} />;
+  const announcement = quoteCountdownAnnouncement(expired ? 0 : left);
+
+  if (expired) {
+    return (
+      <div className="space-y-3">
+        <output aria-live="polite" aria-atomic="true" className="sr-only">
+          {announcement}
+        </output>
+        <SendErrorState error={{ kind: "quote_expired" }} onAction={onRefresh} />
+      </div>
+    );
   }
 
-  const warning = left <= QUOTE_WARNING_SECONDS;
+  const warning = quoteCountdownMilestone(left) === "warning";
   return (
     <div
       className={clsx(
@@ -54,16 +85,27 @@ export function LockedPriceCountdown({ option, nowMs, onRefresh }: LockedPriceCo
           </span>
         </p>
       </div>
-      <p
-        role="timer"
-        aria-label="Time left on the locked price"
-        className="font-mono text-lg font-semibold tabular-nums"
-      >
-        {formatCountdown(left)}
-      </p>
-      <p aria-live="polite" className="sr-only">
-        {warning ? `Less than ${QUOTE_WARNING_SECONDS} seconds left on the locked price.` : ""}
-      </p>
+      <div className="flex items-center gap-3">
+        <p
+          role="timer"
+          aria-label="Time left on the locked price"
+          className="font-mono text-lg font-semibold tabular-nums"
+        >
+          {formatCountdown(left)}
+        </p>
+        {warning && onRefresh ? (
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="rounded-lg border border-current/25 px-2.5 py-1 text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            Refresh quote
+          </button>
+        ) : null}
+      </div>
+      <output aria-live="polite" aria-atomic="true" className="sr-only">
+        {announcement}
+      </output>
     </div>
   );
 }

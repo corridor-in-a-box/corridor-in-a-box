@@ -172,13 +172,13 @@ export function SendApp({
 
   async function handleSend() {
     if (!request || !sendPayment) return;
-    const block = blockedAtClick({ option: selected, fields, values });
+    const block = blockedAtClick({ option: selected, fields, values, country: request.destCountry });
     if (block === "quote_expired") {
       syncNow();
       return;
     }
     if (block === "fields_invalid") {
-      const { errors: found } = validateReceiverFields(fields, values);
+      const { errors: found } = validateReceiverFields(fields, values, request.destCountry);
       setErrors(found);
       const first = fields.find((f) => found[f.name]);
       if (first) document.getElementById(fieldInputId(fieldPrefix, first.name))?.focus();
@@ -264,6 +264,9 @@ export function SendApp({
       {options.length > 0 && request && (
         <RouteOptionsList
           options={options}
+          unavailableLanes={(plan.status === "ready" ? (plan.planned.dropped ?? []) : []).map(
+            (d) => ({ corridorId: d.route, reason: d.reason }),
+          )}
           selectedKey={selectedKey}
           onSelect={selectRoute}
           nowMs={nowMs}
@@ -278,6 +281,7 @@ export function SendApp({
 
           <RecipientDetailsForm
             anchor={selected.receivingDomain}
+            country={request?.destCountry}
             status={fieldsStatus}
             fields={fields}
             values={values}

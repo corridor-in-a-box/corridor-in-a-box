@@ -66,6 +66,20 @@ export interface MockAnchorOptions {
    * several mock anchors can quote the same lane differently. Default `0.00`.
    */
   quoteFee?: string;
+  /**
+   * Enable the `/_admin/faults` runtime chaos-testing endpoint.
+   * Disabled by default unless `true` or `MOCK_ANCHOR_ENABLE_FAULTS=1|true`.
+   */
+  enableFaults?: boolean;
+}
+
+export interface MockAnchorFaultConfig {
+  /** Artificial latency (ms) injected before non-admin responses. Default 0. */
+  latencyMs: number;
+  /** Number of subsequent non-admin requests that return HTTP 503. Default 0. */
+  http503Burst: number;
+  /** When true, received transactions stay stuck in `pending_receiver`. Default false. */
+  stuckPendingReceiver: boolean;
 }
 
 interface Tx {
@@ -117,6 +131,20 @@ export async function startMockAnchor(opts: MockAnchorOptions = {}): Promise<Moc
   let scenario: Scenario = opts.scenario ?? "happy";
   const slowPolls = opts.slowPolls ?? 5;
   let baseUrl = "";
+  const faultsEnabled =
+    opts.enableFaults ??
+    (process.env.MOCK_ANCHOR_ENABLE_FAULTS === "1" ||
+      process.env.MOCK_ANCHOR_ENABLE_FAULTS === "true");
+  const faults: MockAnchorFaultConfig = {
+    latencyMs: 0,
+    http503Burst: 0,
+    stuckPendingReceiver: false,
+  };
+  const resetFaults = () => {
+    faults.latencyMs = 0;
+    faults.http503Burst = 0;
+    faults.stuckPendingReceiver = false;
+  };
 
   const record = (tx: Tx) => {
     tx.polls += 1;
@@ -158,7 +186,10 @@ export async function startMockAnchor(opts: MockAnchorOptions = {}): Promise<Moc
           }
           break;
         default:
-          status = n < 2 ? "pending_receiver" : "completed";
+          status =
+            n < 2 || (faultsEnabled && faults.stuckPendingReceiver)
+              ? "pending_receiver"
+              : "completed";
       }
     }
     return {
@@ -179,6 +210,61 @@ export async function startMockAnchor(opts: MockAnchorOptions = {}): Promise<Moc
     const path = url.pathname;
     const method = req.method ?? "GET";
     const homeDomain = new URL(baseUrl).host;
+
+    // --- admin fault-injection (opt-in only) ---
+    if (faultsEnabled && (path === "/_admin/faults" || path === "/_admin/faults/reset")) {
+      if (path === "/_admin/faults" && method === "GET") {
+        return send(res, 200, { ...faults });
+      }
+      if (
+        (path === "/_admin/faults" && method === "DELETE") ||
+        (path === "/_admin/faults/reset" && method === "POST")
+      ) {
+        resetFaults();
+        return send(res, 200, { ...faults });
+      }
+      if (path === "/_admin/faults" && (method === "POST" || method === "PUT")) {
+        const body = await readJson(req);
+        if (body.latencyMs !== undefined) {
+          if (
+            typeof body.latencyMs !== "number" ||
+            !Number.isFinite(body.latencyMs) ||
+            body.latencyMs < 0
+          ) {
+            return send(res, 400, { error: "latencyMs must be a non-negative number" });
+          }
+          faults.latencyMs = Math.floor(body.latencyMs);
+        }
+        if (body.http503Burst !== undefined) {
+          if (
+            typeof body.http503Burst !== "number" ||
+            !Number.isInteger(body.http503Burst) ||
+            body.http503Burst < 0
+          ) {
+            return send(res, 400, { error: "http503Burst must be a non-negative integer" });
+          }
+          faults.http503Burst = body.http503Burst;
+        }
+        if (body.stuckPendingReceiver !== undefined) {
+          if (typeof body.stuckPendingReceiver !== "boolean") {
+            return send(res, 400, { error: "stuckPendingReceiver must be a boolean" });
+          }
+          faults.stuckPendingReceiver = body.stuckPendingReceiver;
+        }
+        return send(res, 200, { ...faults });
+      }
+      return send(res, 405, { error: "method not allowed" });
+    }
+
+    if (faultsEnabled && !path.startsWith("/__control/")) {
+      if (faults.latencyMs > 0) {
+        await new Promise((r) => setTimeout(r, faults.latencyMs));
+      }
+      if (faults.http503Burst > 0) {
+        faults.http503Burst -= 1;
+        return send(res, 503, { error: "injected 503 fault" });
+      }
+    }
 
     // --- SEP-1 ---
     if (method === "GET" && path === "/.well-known/stellar.toml") {

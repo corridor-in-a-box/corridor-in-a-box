@@ -95,3 +95,105 @@ describe("corridor catalog", () => {
     expect(ids).toEqual([...corridors.map((c) => c.id)].sort());
   });
 });
+
+describe("manifest migration linter — deprecated field detection (#1017)", () => {
+  it("reports zero deprecation warnings across all bundled corridors/*.corridor.yaml", async () => {
+    const { readdirSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { detectDeprecatedManifestFields, loadCorridor } =
+      await import("@corridor/manifest");
+
+    const files = readdirSync("corridors").filter((f) => f.endsWith(".corridor.yaml"));
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const loaded = loadCorridor(join("corridors", file));
+      expect(loaded.ok, file).toBe(true);
+      if (loaded.ok) {
+        expect(detectDeprecatedManifestFields(loaded.value), file).toEqual([]);
+      }
+    }
+  });
+
+  it("flags deprecated fields with exact replacements and exits 1 under --strict", async () => {
+    const { detectDeprecatedManifestFields } = await import("@corridor/manifest");
+    const { evaluateManifestDeprecations } = await import("../packages/cli/src/lint");
+
+    const warnings = detectDeprecatedManifestFields({
+      dest: { endpoints: { sep31_url: "https://a.example/sep31" } },
+      settlement: { asset: "USDC" },
+    });
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]?.replacement).toBe("dest.endpoints.transfer_server_sep31");
+    expect(warnings[1]?.replacement).toBe("settlement.bridge_asset");
+
+    expect(evaluateManifestDeprecations(warnings, { strict: false }).exitCode).toBe(0);
+    const strictRes = evaluateManifestDeprecations(warnings, { strict: true });
+    expect(strictRes.exitCode).toBe(1);
+    expect(strictRes.output).toContain("dest.endpoints.transfer_server_sep31");
+  });
+
+  it("prints deprecation warnings in `corridor lint` and exits 1 with --strict", async () => {
+    const { spawnSync } = await import("node:child_process");
+    const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { createRequire } = await import("node:module");
+    const tsxCli = createRequire(import.meta.url).resolve("tsx/cli");
+
+    const dir = mkdtempSync(join(tmpdir(), "lint-1017-"));
+    try {
+      const file = join(dir, "deprecated.corridor.yaml");
+      writeFileSync(
+        file,
+        [
+          "id: deprecated-lane",
+          "source:",
+          "  name: Source",
+          "  asset: USDC",
+          "  endpoints:",
+          "    home_domain: source.example",
+          "dest:",
+          "  name: Dest",
+          "  asset: iso4217:USD",
+          "  endpoints:",
+          "    home_domain: dest.example",
+          "    sep31_url: https://dest.example/sep31",
+          "fx:",
+          "  path: [USDC, USD]",
+          "  who_holds_risk: receiving_anchor",
+          "compliance:",
+          "  source_jurisdiction: US",
+          "  dest_jurisdiction: US",
+          "settlement:",
+          "  bridge_asset: USDC",
+          "  network: testnet",
+          "  asset_issuer: GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+          "recovery:",
+          "  max_retries: 2",
+          "",
+        ].join("\n"),
+      );
+
+      const nonStrict = spawnSync(
+        process.execPath,
+        [tsxCli, "packages/cli/src/index.ts", "lint", file],
+        {
+          encoding: "utf8",
+        },
+      );
+      expect(nonStrict.status, nonStrict.stderr).toBe(0);
+      expect(nonStrict.stderr).toContain("dest.endpoints.sep31_url");
+      expect(nonStrict.stderr).toContain("dest.endpoints.transfer_server_sep31");
+
+      const strict = spawnSync(
+        process.execPath,
+        [tsxCli, "packages/cli/src/index.ts", "lint", "--strict", file],
+        { encoding: "utf8" },
+      );
+      expect(strict.status).toBe(1);
+      expect(strict.stderr).toContain("dest.endpoints.transfer_server_sep31");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

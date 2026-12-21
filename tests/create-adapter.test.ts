@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runConformance } from "@corridor/adapter-kit";
+import { loadCorridor } from "@corridor/manifest";
 import { ADAPTER_ID_PATTERN, createAdapter, parseArgs } from "../scripts/create-adapter";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -27,10 +28,11 @@ afterEach(() => {
 });
 
 describe("create:adapter", () => {
-  it("parses --id and --dir, in both spellings", () => {
-    expect(parseArgs(["--id", "demo", "--dir", "/tmp/x"])).toEqual({
+  it("parses --id, --dir, and --force, in both spellings", () => {
+    expect(parseArgs(["--id", "demo", "--dir", "/tmp/x", "--force"])).toEqual({
       id: "demo",
       dir: "/tmp/x",
+      force: true,
     });
     expect(parseArgs(["--id=demo"])).toEqual({ id: "demo" });
     expect(parseArgs([])).toEqual({});
@@ -64,13 +66,21 @@ describe("create:adapter", () => {
     expect([...result.files].sort()).toEqual(
       [
         "README.md",
+        "demo-bank.corridor.yaml",
         "package.json",
         "src/adapter.test.ts",
         "src/fixture.ts",
         "src/index.ts",
+        "tsup.config.ts",
       ].sort(),
     );
     for (const f of result.files) expect(existsSync(join(dir, f)), f).toBe(true);
+
+    const parsedManifest = loadCorridor(join(dir, "demo-bank.corridor.yaml"));
+    expect(parsedManifest.ok).toBe(true);
+    if (parsedManifest.ok) {
+      expect(parsedManifest.value.dest.protocol).toBe("custom:demo-bank");
+    }
 
     const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
     expect(pkg.name).toBe("@corridor/adapter-demo-bank");
@@ -88,13 +98,18 @@ describe("create:adapter", () => {
     expect(pkg.repository.directory).toBe("packages/adapter-demo");
   });
 
-  it("refuses to overwrite an existing directory", () => {
+  it("refuses to overwrite an existing directory unless force is true", () => {
     const dir = join(root, "exists");
     mkdirSync(dir);
     writeFileSync(join(dir, "keep.txt"), "mine");
     expect(() => createAdapter({ id: "demo", dir })).toThrow(/refusing to overwrite/);
     expect(existsSync(join(dir, "package.json"))).toBe(false);
     expect(readFileSync(join(dir, "keep.txt"), "utf8")).toBe("mine");
+
+    const forced = createAdapter({ id: "demo", dir, force: true });
+    expect(forced.dir).toBe(dir);
+    expect(existsSync(join(dir, "package.json"))).toBe(true);
+    expect(existsSync(join(dir, "tsup.config.ts"))).toBe(true);
   });
 
   it("generated adapter loads against a valid fixture and declares well-formed capabilities", async () => {
@@ -144,7 +159,12 @@ describe("create:adapter", () => {
         ],
       }),
     );
-    const tsc = join(nodeModules, ".bin", "tsc");
-    expect(() => execFileSync(tsc, ["-p", tsconfig], { stdio: "pipe" })).not.toThrow();
+    const tsc = join(nodeModules, ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
+    expect(() =>
+      execFileSync(tsc, ["-p", tsconfig], {
+        stdio: "pipe",
+        shell: process.platform === "win32",
+      }),
+    ).not.toThrow();
   }, 120_000);
 });
