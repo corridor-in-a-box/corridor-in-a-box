@@ -1604,4 +1604,296 @@ describe("amountRangeCheck gate check (sep31.amount.range)", () => {
     expect(caps.quotes).toEqual(["sep38_firm"]);
     expect(caps.kyc).toBe("sep12");
   });
+
+  it("openedTxCheck rejects missing depositAddress in strict mode and names the field", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+    const check = openedTxCheck(
+      {
+        getTransaction: async () =>
+          ok({
+            id: "tx-1",
+            status: "pending_sender",
+            settled: false,
+            amount: "100",
+            asset: "USDC",
+            memoType: "text",
+          } as TransactionStatus & ReportedTransactionFields),
+      },
+      { strict: true },
+    );
+
+    const result = await check.run(testGateContext(c, "100"));
+    expect(result.passed).toBe(false);
+    expect(result.code).toBe("PRESETTLE_TX_MISMATCH");
+    expect(result.detail).toContain("depositAddress");
+  });
+
+  it("openedTxCheck rejects unsupported memoType, mismatched asset, and amount discrepancies without leaking PII", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+    const secretMemo = "sensitive-customer-memo-987654321";
+    const otherDeposit = "GOTHERDEPOSITACCOUNTSECRET1234567890";
+    const check = openedTxCheck({
+      getTransaction: async () =>
+        ok({
+          id: "tx-1",
+          status: "pending_sender",
+          settled: false,
+          amount: "105.00",
+          asset: "EURC",
+          depositAddress: otherDeposit,
+          memo: secretMemo,
+          memoType: "return",
+        } as unknown as TransactionStatus & ReportedTransactionFields),
+    });
+
+    const result = await check.run(testGateContext(c, "100"));
+    expect(result.passed).toBe(false);
+    expect(result.code).toBe("PRESETTLE_TX_MISMATCH");
+    expect(result.detail).toContain("amount");
+    expect(result.detail).toContain("asset");
+    expect(result.detail).toContain("depositAddress");
+    expect(result.detail).toContain("memoType");
+    expect(result.detail).not.toContain(secretMemo);
+    expect(result.detail).not.toContain(otherDeposit);
+  });
+
+  it("openedTxCheck rejects unparseable amount_in and unexpected status", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+
+    const badAmount = openedTxCheck({
+      getTransaction: async () =>
+        ok({
+          id: "tx-1",
+          status: "pending_sender",
+          settled: false,
+          amount: "NaN-amount",
+          asset: "USDC",
+          depositAddress: "GDEPOSIT",
+          memoType: "text",
+        } as TransactionStatus & ReportedTransactionFields),
+    });
+    const r1 = await badAmount.run(testGateContext(c, "100"));
+    expect(r1.passed).toBe(false);
+    expect(r1.code).toBe("PRESETTLE_TX_MISMATCH");
+    expect(r1.detail).toContain("amount");
+
+    const badStatus = openedTxCheck({
+      getTransaction: async () =>
+        ok({
+          id: "tx-1",
+          status: "pending_receiver",
+          settled: false,
+        }),
+    });
+    const r2 = await badStatus.run(testGateContext(c, "100"));
+    expect(r2.passed).toBe(false);
+    expect(r2.code).toBe("PRESETTLE_TX_MISMATCH");
+    expect(r2.detail).toContain("status");
+  });
+
+  it("enforces exact 7-decimal and large-notional min/max boundaries without float drift", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+    const min = "0.1000000";
+    const max = "9007199254740993.0000001";
+    const check = amountRangeCheck({
+      getInfo: async () => ok({ receive: { USDC: { minAmount: min, maxAmount: max } } }),
+    });
+
+    await expect(check.run(testGateContext(c, min))).resolves.toMatchObject({ passed: true });
+    await expect(check.run(testGateContext(c, max))).resolves.toMatchObject({ passed: true });
+
+    const belowMin = await check.run(testGateContext(c, "0.0999999"));
+    expect(belowMin.passed).toBe(false);
+    expect(belowMin.code).toBe("PRESETTLE_AMOUNT_OUT_OF_RANGE");
+
+    const aboveMax = await check.run(testGateContext(c, "9007199254740993.0000002"));
+    expect(aboveMax.passed).toBe(false);
+    expect(aboveMax.code).toBe("PRESETTLE_AMOUNT_OUT_OF_RANGE");
+  });
+
+  it("handles open-ended bounds when only min_amount or only max_amount is defined", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+
+    const minOnly = amountRangeCheck({
+      getInfo: async () => ok({ receive: { USDC: { minAmount: "10.0000001" } } }),
+    });
+    await expect(minOnly.run(testGateContext(c, "10.0000000"))).resolves.toMatchObject({
+      passed: false,
+      code: "PRESETTLE_AMOUNT_OUT_OF_RANGE",
+    });
+    await expect(minOnly.run(testGateContext(c, "10.0000001"))).resolves.toMatchObject({
+      passed: true,
+    });
+    await expect(
+      minOnly.run(testGateContext(c, "999999999999999.9999999")),
+    ).resolves.toMatchObject({ passed: true });
+
+    const maxOnly = amountRangeCheck({
+      getInfo: async () => ok({ receive: { USDC: { maxAmount: "100.0000001" } } }),
+    });
+    await expect(maxOnly.run(testGateContext(c, "0.0000001"))).resolves.toMatchObject({
+      passed: true,
+    });
+    await expect(maxOnly.run(testGateContext(c, "100.0000001"))).resolves.toMatchObject({
+      passed: true,
+    });
+    await expect(maxOnly.run(testGateContext(c, "100.0000002"))).resolves.toMatchObject({
+      passed: false,
+      code: "PRESETTLE_AMOUNT_OUT_OF_RANGE",
+    });
+  });
+});
+
+describe("Retry-After header awareness for HTTP 429 and 503 (#997)", () => {
+  it("parses delta-seconds and HTTP-date Retry-After headers and clamps extreme values", async () => {
+    const { DEFAULT_MAX_RETRY_AFTER_MS, parseRetryAfterMs } = await import("@corridor/sep31");
+    const now = Date.UTC(2026, 11, 17, 12, 0, 0);
+
+    expect(parseRetryAfterMs("5", now)).toBe(5_000);
+    expect(parseRetryAfterMs("999999", now)).toBe(DEFAULT_MAX_RETRY_AFTER_MS);
+    expect(parseRetryAfterMs("Thu, 17 Dec 2026 12:00:12 GMT", now)).toBe(12_000);
+    expect(parseRetryAfterMs("Thu, 17 Dec 2026 11:59:00 GMT", now)).toBe(0);
+    expect(parseRetryAfterMs("not-a-date", now)).toBeUndefined();
+    expect(parseRetryAfterMs(null, now)).toBeUndefined();
+  });
+
+  it("retries mocked 429 and 503 responses honoring clamped Retry-After waits", async () => {
+    const { fetchWithRetryAfter } = await import("@corridor/sep31");
+    const waits: number[] = [];
+    let calls = 0;
+    const now = Date.UTC(2026, 11, 17, 12, 0, 0);
+
+    const mockFetch = (async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          ok: false,
+          status: 429,
+          headers: new Headers({ "retry-after": "3" }),
+        } as Response;
+      }
+      if (calls === 2) {
+        return {
+          ok: false,
+          status: 503,
+          headers: new Headers({ "retry-after": "9999" }),
+        } as Response;
+      }
+      return { ok: true, status: 200, headers: new Headers() } as Response;
+    }) as unknown as typeof fetch;
+
+    const res = await fetchWithRetryAfter(
+      mockFetch,
+      "https://anchor.example/sep31/transactions/1",
+      undefined,
+      {
+        maxRetries: 2,
+        maxWaitMs: 10_000,
+        now: () => now,
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+      },
+    );
+
+    expect(res.status).toBe(200);
+    expect(calls).toBe(3);
+    expect(waits).toEqual([3_000, 10_000]);
+  });
+
+  it("retries getTransaction and getInfo through Sep31Adapter without retrying POST /transactions", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+    const waits: number[] = [];
+    let getCalls = 0;
+    let infoCalls = 0;
+    let postCalls = 0;
+
+    const mockFetch = (async (input: string | URL, init?: RequestInit) => {
+      const url = input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "GET" && url.includes("/transactions/tx-retry")) {
+        getCalls += 1;
+        if (getCalls === 1) {
+          return {
+            ok: false,
+            status: 429,
+            headers: new Headers({ "retry-after": "2" }),
+            json: async () => ({}),
+          } as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ transaction: { id: "tx-retry", status: "completed" } }),
+        } as Response;
+      }
+      if (method === "GET" && url.includes("/info")) {
+        infoCalls += 1;
+        if (infoCalls === 1) {
+          return {
+            ok: false,
+            status: 503,
+            headers: new Headers({ "retry-after": "1" }),
+            json: async () => ({}),
+          } as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ receive: { USDC: {} } }),
+        } as Response;
+      }
+      if (method === "POST" && url.endsWith("/transactions")) {
+        postCalls += 1;
+        return {
+          ok: false,
+          status: 503,
+          headers: new Headers({ "retry-after": "1" }),
+          json: async () => ({ error: "temporarily unavailable" }),
+        } as Response;
+      }
+      return {
+        ok: false,
+        status: 404,
+        headers: new Headers(),
+        json: async () => ({}),
+      } as Response;
+    }) as unknown as typeof fetch;
+
+    const adapter = new Sep31Adapter(c, {
+      fetchImpl: mockFetch,
+      retryAfter: {
+        maxRetries: 2,
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+      },
+    });
+
+    const tx = await adapter.getTransaction("tx-retry");
+    expect(tx.ok).toBe(true);
+    expect(getCalls).toBe(2);
+
+    const info = await adapter.getInfo();
+    expect(info.ok).toBe(true);
+    expect(infoCalls).toBe(2);
+
+    const opened = await adapter.openTransaction(
+      intent,
+      {
+        id: "q-1",
+        sourceAmount: { asset: "USDC", amount: "100" },
+        destAmount: { asset: "iso4217:ARS", amount: "100000" },
+        price: "1000",
+        expiresAt: Date.now() + 60_000,
+        firm: true,
+      },
+      c,
+    );
+    expect(opened.ok).toBe(false);
+    expect(postCalls).toBe(1);
+    expect(waits).toEqual([2_000, 1_000]);
+  });
 });

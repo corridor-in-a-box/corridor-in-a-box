@@ -28,7 +28,12 @@ import {
   type RunResult,
   type SettlementRequest,
 } from "@corridor/engine";
-import { compareAmounts, type Outcome, type PaymentIntent } from "@corridor/types";
+import {
+  compareAmounts,
+  redactSecrets,
+  type Outcome,
+  type PaymentIntent,
+} from "@corridor/types";
 import deploymentsData from "../../../contracts/deployments.json";
 
 // Exit codes mirroring docs/operations.md:150-153 and verify:corridor
@@ -47,6 +52,32 @@ interface DeploymentConfig {
   rpcUrl?: string;
   registry?: string | null;
   attester?: string | null;
+}
+
+export interface StellarEndpoints {
+  readonly horizonUrl: string;
+  readonly rpcUrl: string;
+  readonly networkPassphrase: string;
+}
+
+/** The endpoints a network resolves to: the environment, then the deployment, then SDF's. */
+export function stellarEndpoints(
+  network: "public" | "testnet",
+  env: NodeJS.ProcessEnv = process.env,
+): StellarEndpoints {
+  const cfg = (deploymentsData as Record<string, DeploymentConfig>)[network];
+  return {
+    horizonUrl:
+      env.HORIZON_URL ||
+      (network === "public"
+        ? "https://horizon.stellar.org"
+        : "https://horizon-testnet.stellar.org"),
+    rpcUrl: env.SOROBAN_RPC_URL || cfg?.rpcUrl || "https://soroban-testnet.stellar.org",
+    networkPassphrase:
+      env.STELLAR_NETWORK_PASSPHRASE ||
+      cfg?.networkPassphrase ||
+      (network === "public" ? Networks.PUBLIC : Networks.TESTNET),
+  };
 }
 
 export interface DoctorOptions {
@@ -194,18 +225,11 @@ export function createRegistryRouteResolver(
   const deployments = deploymentsData as Record<string, DeploymentConfig>;
   const cfg = deployments[network];
 
-  const rpcUrl =
-    opts.rpcUrl ??
-    process.env.SOROBAN_RPC_URL ??
-    cfg?.rpcUrl ??
-    "https://soroban-testnet.stellar.org";
+  const endpoints = stellarEndpoints(network);
+  const rpcUrl = opts.rpcUrl ?? endpoints.rpcUrl;
   const contractId =
     opts.contractId ?? process.env.REGISTRY_CONTRACT_ID ?? cfg?.registry ?? undefined;
-  const networkPassphrase =
-    opts.networkPassphrase ??
-    process.env.STELLAR_NETWORK_PASSPHRASE ??
-    cfg?.networkPassphrase ??
-    (network === "public" ? Networks.PUBLIC : Networks.TESTNET);
+  const networkPassphrase = opts.networkPassphrase ?? endpoints.networkPassphrase;
 
   let attestationSource: AttestationSource;
   if (contractId) {
@@ -315,11 +339,7 @@ export function wireCorridorDeps(
     throw new Error("missing required env var CORRIDOR_SIGNER_SECRET");
   }
   const horizonUrl =
-    opts.horizonUrl ??
-    process.env.HORIZON_URL ??
-    (corridor.settlement.network === "public"
-      ? "https://horizon.stellar.org"
-      : "https://horizon-testnet.stellar.org");
+    opts.horizonUrl ?? stellarEndpoints(corridor.settlement.network).horizonUrl;
 
   const signer = LocalKeypairSigner.fromSecret(secret);
   const adapter = new Sep31Adapter(corridor, { sep10: new StellarSep10Signer(signer) });
@@ -450,7 +470,7 @@ export async function executeCanary(
     const doc = preflightDoctor({ skipDoctor: opts.skipDoctor });
     if (!doc.ok) {
       if (doc.error) {
-        console.error(`✗ ${doc.error}`);
+        console.error(`✗ ${redactSecrets(doc.error)}`);
       } else {
         console.error(
           `\n✗ the reference anchor is not fit to run a corridor (doctor exit ${doc.status}).`,
@@ -461,7 +481,7 @@ export async function executeCanary(
 
     const quotable = await assertAssetQuotable(corridor, opts.anchorUrl);
     if (!quotable.ok) {
-      console.error(`✗ ${quotable.error}`);
+      console.error(`✗ ${redactSecrets(quotable.error ?? "")}`);
       return {
         exitCode: quotable.refused ? EXIT_REFUSED : EXIT_STACK_UNFIT,
         error: quotable.error,
@@ -599,7 +619,7 @@ export async function executeCanary(
   }
 
   if (!result.ok) {
-    console.error(`\n✗ ${result.error.code} — ${result.error.message}`);
+    console.error(`\n✗ ${result.error.code} — ${redactSecrets(result.error.message)}`);
     console.error(`  terminal state: ${stored?.state ?? "unknown"}`);
     return {
       exitCode: EXIT_NOT_COMPLETED,
@@ -612,7 +632,7 @@ export async function executeCanary(
 
   if (result.value.state !== "completed") {
     console.error(`\n✗ terminal state is "${result.value.state}", not "completed"`);
-    if (stored?.lastError) console.error(`  last error: ${stored.lastError}`);
+    if (stored?.lastError) console.error(`  last error: ${redactSecrets(stored.lastError)}`);
     return {
       exitCode: EXIT_NOT_COMPLETED,
       trail,

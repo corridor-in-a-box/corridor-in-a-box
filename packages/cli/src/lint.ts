@@ -210,3 +210,33 @@ export function formatLintResult(result: LintResult): string {
   }
   return lines.join("\n");
 }
+
+export interface DeprecationLintSummary {
+  readonly exitCode: number;
+  readonly warnings: readonly {
+    readonly field: string;
+    readonly replacement: string;
+    readonly message: string;
+  }[];
+  readonly output: string;
+}
+
+/**
+ * Evaluate deprecation warnings for a raw manifest object; exits with code 1
+ * when `strict` is enabled and any deprecated field is present (#1017).
+ */
+export function evaluateManifestDeprecations(
+  warnings: readonly {
+    readonly field: string;
+    readonly replacement: string;
+    readonly message: string;
+  }[],
+  opts: { readonly strict?: boolean } = {},
+): DeprecationLintSummary {
+  const exitCode = opts.strict && warnings.length > 0 ? 1 : 0;
+  const output =
+    warnings.length === 0
+      ? "no deprecated manifest fields found"
+      : warnings.map((w) => `warn: ${w.message}`).join("\n");
+  return { exitCode, warnings, output };
+}

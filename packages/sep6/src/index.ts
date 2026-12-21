@@ -29,8 +29,11 @@ import type { Corridor, Sep6Anchor } from "@corridor/manifest";
 import {
   anchorCustomerIdOf,
   fail,
+  fromScaled,
   isValidAmount,
   ok,
+  STROOP_SCALE,
+  toScaled,
   type Money,
   type Outcome,
   type PaymentIntent,
@@ -1014,4 +1017,132 @@ export class Sep6Adapter implements AnchorAdapter {
       { retryable: false },
     );
   }
+}
+
+export type Sep6FeeOperation = "deposit" | "withdraw";
+
+export interface Sep6InfoAssetFeeConfig {
+  readonly enabled?: boolean;
+  readonly fee_fixed?: number | string;
+  readonly fee_percent?: number | string;
+}
+
+export interface Sep6InfoLike {
+  readonly deposit?: Readonly<Record<string, Sep6InfoAssetFeeConfig>>;
+  readonly withdraw?: Readonly<Record<string, Sep6InfoAssetFeeConfig>>;
+  readonly fee?: { readonly enabled?: boolean; readonly authentication_required?: boolean };
+}
+
+export interface Sep6FeeEstimate {
+  readonly totalFee: string;
+  readonly fixedFee: string;
+  readonly percentFee: string;
+  readonly source: "info" | "fee_endpoint";
+}
+
+export interface EstimateSep6FeeOptions {
+  /** Optional SEP-6 transfer server base URL for `/fee` endpoint fallback. */
+  readonly transferServer?: string;
+  readonly type?: string;
+  readonly authHeader?: Readonly<Record<string, string>>;
+  readonly fetchImpl?: typeof fetch;
+}
+
+const PCT_DIVISOR = 100n * 10n ** BigInt(STROOP_SCALE);
+
+/**
+ * Compute structured SEP-6 deposit or withdraw fee using exact BigInt stroop
+ * arithmetic (half-up rounding on percentage fees), supporting `/info`
+ * `fee_fixed`/`fee_percent` and optional `/fee` endpoint fallback (#996).
+ */
+export async function estimateSep6Fee(
+  info: Sep6InfoLike,
+  assetCode: string,
+  amount: string,
+  op: Sep6FeeOperation,
+  opts: EstimateSep6FeeOptions = {},
+): Promise<Outcome<Sep6FeeEstimate>> {
+  const amtScaled = toScaled(amount, STROOP_SCALE);
+  if (!amtScaled.ok || amtScaled.value <= 0n) {
+    return fail("AMOUNT_INVALID", `invalid SEP-6 fee amount: "${amount}"`);
+  }
+
+  const section = op === "deposit" ? info.deposit : info.withdraw;
+  const assetCfg = section?.[assetCode];
+
+  const hasFixed = assetCfg?.fee_fixed !== undefined && assetCfg.fee_fixed !== null;
+  const hasPercent = assetCfg?.fee_percent !== undefined && assetCfg.fee_percent !== null;
+
+  if (hasFixed || hasPercent) {
+    const fixedStr = hasFixed ? String(assetCfg!.fee_fixed) : "0";
+    const percentStr = hasPercent ? String(assetCfg!.fee_percent) : "0";
+    const fixedScaled = toScaled(fixedStr, STROOP_SCALE);
+    const pctScaled = toScaled(percentStr, STROOP_SCALE);
+    if (!fixedScaled.ok || fixedScaled.value < 0n) {
+      return fail("AMOUNT_INVALID", `invalid SEP-6 fee_fixed: "${fixedStr}"`);
+    }
+    if (!pctScaled.ok || pctScaled.value < 0n) {
+      return fail("AMOUNT_INVALID", `invalid SEP-6 fee_percent: "${percentStr}"`);
+    }
+
+    // Half-up rounding: (amt * pct + divisor/2) / divisor
+    const numerator = amtScaled.value * pctScaled.value;
+    const percentFeeScaled = (numerator + PCT_DIVISOR / 2n) / PCT_DIVISOR;
+    const totalScaled = fixedScaled.value + percentFeeScaled;
+
+    return ok({
+      totalFee: fromScaled(totalScaled, STROOP_SCALE),
+      fixedFee: fromScaled(fixedScaled.value, STROOP_SCALE),
+      percentFee: fromScaled(percentFeeScaled, STROOP_SCALE),
+      source: "info",
+    });
+  }
+
+  if (info.fee?.enabled && opts.transferServer) {
+    let base = opts.transferServer;
+    while (base.endsWith("/")) base = base.slice(0, -1);
+    const params = new URLSearchParams({
+      operation: op,
+      asset_code: assetCode,
+      amount,
+      ...(opts.type ? { type: opts.type } : {}),
+    });
+    const fetchImpl = opts.fetchImpl ?? fetch;
+    try {
+      const res = await fetchImpl(`${base}/fee?${params.toString()}`, {
+        method: "GET",
+        headers: opts.authHeader ? { ...opts.authHeader } : undefined,
+      });
+      if (!res.ok) {
+        return fail("ANCHOR_UNAVAILABLE", `SEP-6 /fee HTTP ${res.status}`, {
+          retryable: res.status >= 500,
+        });
+      }
+      const body = (await res.json()) as { fee?: number | string };
+      const feeStr = body?.fee !== undefined ? String(body.fee) : "";
+      const feeScaled = toScaled(feeStr, STROOP_SCALE);
+      if (!feeScaled.ok || feeScaled.value < 0n) {
+        return fail("AMOUNT_INVALID", `malformed SEP-6 /fee response: "${feeStr}"`);
+      }
+      const normalized = fromScaled(feeScaled.value, STROOP_SCALE);
+      return ok({
+        totalFee: normalized,
+        fixedFee: normalized,
+        percentFee: "0",
+        source: "fee_endpoint",
+      });
+    } catch (cause) {
+      return fail("ANCHOR_UNAVAILABLE", "SEP-6 /fee request failed", {
+        retryable: true,
+        cause,
+      });
+    }
+  }
+
+  return ok({
+    totalFee: "0",
+    fixedFee: "0",
+    percentFee: "0",
+    source: "info",
+  });
 }

@@ -2,7 +2,9 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { AlertTriangle, ArrowLeft, ArrowRight, Link2 } from "lucide-react";
+import { stringify as stringifyYaml } from "yaml";
 import { AnchorCard } from "@/components/AnchorCard";
+import { CopyButton } from "@/components/CopyButton";
 import { LivenessBadge } from "@/components/LivenessBadge";
 import { NoRegistry } from "@/components/NoRegistry";
 import { RateHistoryChart } from "@/components/RateHistoryChart";
@@ -71,6 +73,7 @@ export default async function CorridorPage({ params }: { params: Promise<{ id: s
   );
   const domain = corridor.dest.endpoints.home_domain;
   const attestation = attestations.anchors.find((a) => a.domain === domain);
+  const manifestYaml = stringifyYaml(corridor);
 
   return (
     <div className="flex flex-col gap-10">
@@ -281,6 +284,33 @@ export default async function CorridorPage({ params }: { params: Promise<{ id: s
             error: rateSummaries.error,
           }}
         />
+      </section>
+
+      {/* Collapsible manifest YAML preview with one-click copy */}
+      <section className="flex flex-col gap-4">
+        <SectionHeading title="Manifest YAML" source="manifest" />
+        <Card className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-secondary-text">
+              Parsed manifest re-serialised as YAML (schema defaults filled in, original comments
+              not preserved).
+            </p>
+            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-secondary-text">
+              <span>Copy YAML</span>
+              <CopyButton value={manifestYaml} label={`${corridor.id} manifest YAML`} />
+            </div>
+          </div>
+          <details className="group rounded-lg border border-border bg-bg-subtle">
+            <summary className="cursor-pointer select-none px-4 py-2.5 text-sm font-medium text-primary-text">
+              View parsed manifest YAML ({corridor.id}.corridor.yaml)
+            </summary>
+            <div className="border-t border-border p-3">
+              <pre className="max-w-full overflow-x-auto font-mono text-xs leading-relaxed text-primary-text">
+                <code>{manifestYaml}</code>
+              </pre>
+            </div>
+          </details>
+        </Card>
       </section>
     </div>
   );
