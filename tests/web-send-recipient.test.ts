@@ -207,3 +207,93 @@ describe("no hardcoded field list in the app (#688)", () => {
     expect(form).not.toMatch(/account_number|routing_number|first_name|last_name/);
   });
 });
+
+describe("country-specific recipient field hints & inline validation (#1049)", () => {
+  it("validates 10-digit Nigerian NUBAN account numbers", async () => {
+    const { recipientFieldHint, validateRecipientFieldFormat } =
+      await import("../web/lib/send");
+    expect(recipientFieldHint("receiver_account_number", "NG")).toContain("NUBAN");
+    expect(
+      validateRecipientFieldFormat("receiver_account_number", "0123456789", "NG"),
+    ).toBeUndefined();
+    expect(validateRecipientFieldFormat("receiver_account_number", "12345", "NG")).toContain(
+      "10 digits",
+    );
+    expect(
+      validateRecipientFieldFormat("receiver_account_number", "012345678A", "NG"),
+    ).toContain("10 digits");
+  });
+
+  it("validates 18-digit Mexican CLABE account numbers", async () => {
+    const { recipientFieldHint, validateRecipientFieldFormat } =
+      await import("../web/lib/send");
+    expect(recipientFieldHint("receiver_account_number", "MX")).toContain("CLABE");
+    expect(
+      validateRecipientFieldFormat("receiver_account_number", "012345678901234567", "MX"),
+    ).toBeUndefined();
+    expect(
+      validateRecipientFieldFormat("receiver_account_number", "0123456789", "MX"),
+    ).toContain("18 digits");
+  });
+
+  it("validates IBAN, mobile money phone numbers, and generic bank accounts", async () => {
+    const { validateRecipientFieldFormat } = await import("../web/lib/send");
+    expect(
+      validateRecipientFieldFormat("iban", "DE89 3704 0044 0532 0130 00"),
+    ).toBeUndefined();
+    expect(validateRecipientFieldFormat("iban", "not-an-iban")).toContain("IBAN");
+
+    expect(
+      validateRecipientFieldFormat("receiver_phone_number", "+2348012345678"),
+    ).toBeUndefined();
+    expect(validateRecipientFieldFormat("receiver_phone_number", "123")).toContain(
+      "mobile number",
+    );
+
+    expect(validateRecipientFieldFormat("bank_account", "ACC-998877")).toBeUndefined();
+    expect(validateRecipientFieldFormat("bank_account", "12")).toContain("bank account");
+  });
+
+  it("blocks send on invalid NG account_number format and passes country from SendApp", () => {
+    const ngFields = [
+      {
+        name: "account_number",
+        label: "Account number",
+        optional: false,
+        type: "string" as const,
+        source: "sep31-transaction" as const,
+      },
+    ];
+    const invalid = validateReceiverFields(ngFields, { account_number: "12345" }, "NG");
+    expect(invalid.valid).toBe(false);
+    expect(invalid.errors.account_number).toContain("10 digits");
+
+    const valid = validateReceiverFields(ngFields, { account_number: "0123456789" }, "NG");
+    expect(valid.valid).toBe(true);
+
+    expect(
+      sendBlockedBy({
+        option: {
+          corridorId: "ng-cowrie",
+          receivingDomain: "cowrie.exchange",
+          protocol: "sep31",
+          price: { label: "indicative", expiresAt: undefined },
+          recipientGets: { asset: "iso4217:NGN", amount: "1000" },
+          fees: { asset: "USDC", amount: "1" },
+          estimatedSettlementSeconds: 60,
+          reasons: [],
+        } as unknown as Parameters<typeof sendBlockedBy>[0]["option"],
+        nowMs: Date.now(),
+        fields: ngFields,
+        values: { account_number: "12345" },
+        country: "NG",
+      }),
+    ).toBe("fields_invalid");
+
+    const sendApp = readFileSync(
+      resolve(process.cwd(), "web/components/send/SendApp.tsx"),
+      "utf8",
+    );
+    expect(sendApp).toContain("country={request?.destCountry}");
+  });
+});

@@ -22,9 +22,11 @@ import {
 
 export const BREAKER_USAGE = [
   "usage: corridor breaker status [corridorId]",
+  "       corridor breaker watch [--only-halted] [--json]",
   '       corridor breaker reset <corridorId> --reason "why you reopened it"',
   "",
   "  status   with no id, list every lane's breaker; with an id, show that lane in full",
+  "  watch    summarize every lane's breaker state (OPEN/CLOSED), failures, and time since trip",
   "  reset    reopen a halted lane. --reason is required and is recorded with your",
   "          OS username, so the next person to trip this lane can see who cleared it",
   "           and on what evidence.",
@@ -32,6 +34,7 @@ export const BREAKER_USAGE = [
 
 export type BreakerCommand =
   | { readonly kind: "status"; readonly corridorId?: string }
+  | { readonly kind: "watch"; readonly onlyHalted: boolean; readonly json: boolean }
   | { readonly kind: "reset"; readonly corridorId: string; readonly reason: string };
 
 export type BreakerArgs =
@@ -48,14 +51,24 @@ export function parseBreakerArgs(argv: readonly string[]): BreakerArgs {
   if (sub === undefined || sub === "--help" || sub === "-h") {
     return { ok: false, error: BREAKER_USAGE };
   }
-  if (sub !== "status" && sub !== "reset") {
+  if (sub !== "status" && sub !== "reset" && sub !== "watch") {
     return { ok: false, error: `unknown breaker subcommand: ${sub}\n\n${BREAKER_USAGE}` };
   }
 
   const positionals: string[] = [];
   let reason: string | undefined;
+  let onlyHalted = false;
+  let json = false;
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
+    if (sub === "watch" && arg === "--only-halted") {
+      onlyHalted = true;
+      continue;
+    }
+    if (sub === "watch" && arg === "--json") {
+      json = true;
+      continue;
+    }
     // `--reason` is the only flag `reset` takes, and it is matched here rather
     // than by a generic flag parser so a typo'd flag is a usage error instead
     // of being silently swallowed as a positional.
@@ -73,6 +86,16 @@ export function parseBreakerArgs(argv: readonly string[]): BreakerArgs {
       return { ok: false, error: `unknown flag for corridor breaker ${sub}: ${arg}` };
     }
     positionals.push(arg);
+  }
+
+  if (sub === "watch") {
+    if (reason !== undefined) {
+      return { ok: false, error: "corridor breaker watch does not accept --reason" };
+    }
+    if (positionals.length > 0) {
+      return { ok: false, error: "corridor breaker watch takes no positional arguments" };
+    }
+    return { ok: true, command: { kind: "watch", onlyHalted, json } };
   }
 
   if (sub === "status") {
@@ -269,4 +292,67 @@ export async function openBreakerSession(
       close: () => pool.end(),
     },
   };
+}
+
+export interface BreakerWatchRow {
+  readonly corridorId: string;
+  readonly breakerState: "OPEN" | "CLOSED";
+  readonly consecutiveFailures: number;
+  readonly lastFailureReason: string | null;
+  readonly secondsSinceTrip: number | null;
+}
+
+/**
+ * Format a multi-corridor breaker summary table or JSON payload for
+ * `corridor breaker watch [--only-halted] [--json]` (#1036).
+ */
+export function formatBreakerWatch(
+  records: readonly BreakerRecord[],
+  opts: {
+    readonly onlyHalted?: boolean;
+    readonly json?: boolean;
+    readonly nowMs?: number;
+  } = {},
+): string {
+  const nowMs = opts.nowMs ?? Date.now();
+  const filtered = opts.onlyHalted ? records.filter((r) => r.state === "open") : [...records];
+  const rows: BreakerWatchRow[] = filtered.map((r) => {
+    const isOpen = r.state === "open";
+    const trippedSec =
+      isOpen && r.trippedAt !== undefined
+        ? Math.max(0, Math.floor((nowMs - r.trippedAt) / 1000))
+        : null;
+    return {
+      corridorId: r.corridorId,
+      breakerState: isOpen ? "OPEN" : "CLOSED",
+      consecutiveFailures: r.consecutiveFailures,
+      lastFailureReason: r.lastError ?? null,
+      secondsSinceTrip: trippedSec,
+    };
+  });
+
+  if (opts.json) {
+    return JSON.stringify(
+      {
+        total: records.length,
+        halted: records.filter((r) => r.state === "open").length,
+        corridors: rows,
+      },
+      null,
+      2,
+    );
+  }
+
+  if (rows.length === 0) {
+    return opts.onlyHalted ? "no halted corridors." : "no corridors recorded.";
+  }
+
+  const header = "CORRIDOR | STATE | FAILURES | SINCE_TRIP | REASON";
+  const body = rows.map(
+    (r) =>
+      `${r.corridorId} | ${r.breakerState} | ${r.consecutiveFailures} | ${
+        r.secondsSinceTrip !== null ? `${r.secondsSinceTrip}s` : "—"
+      } | ${r.lastFailureReason ?? "—"}`,
+  );
+  return [header, ...body].join("\n");
 }

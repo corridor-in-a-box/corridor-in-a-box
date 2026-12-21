@@ -52,6 +52,21 @@ jobs:
         with:
           args: --config .lychee.toml "**/*.md"
 
+  # Re-reads every transaction hash the docs and run history publish from Horizon
+  # (#954), so no on-chain claim goes unverified. A job of its own because it needs
+  # the network; the script imports no packages, so there is nothing to install.
+  published-hashes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: node --experimental-strip-types scripts/verify-published-hashes.ts
+
   # The Soroban contracts are a separate toolchain from the TypeScript monorepo,
   # so they get their own job: fmt, clippy-as-errors, the full test suite, and a
   # real wasm build. The wasm build matters — a contract that compiles natively
@@ -91,6 +106,19 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
+      # web/ renders corridor data and the state list generated from the
+      # manifests and the engine. Fail fast when the committed copy has drifted.
+      - name: Check web/lib/generated is up to date
+        run: |
+          pnpm gen:web-data
+          if [ -n "$(git status --porcelain web/lib/generated)" ]; then
+            git diff web/lib/generated
+            echo "::error::web/lib/generated is stale. Run 'pnpm gen:web-data' and commit the result."
+            exit 1
+          fi
+      # Fast route-to-OpenAPI drift check before full build and coverage.
+      - name: Validate OpenAPI spec against service routes
+        run: pnpm exec vitest run tests/openapi.test.ts
       # Every library package builds to dist/ with type declarations, passes publint and
       # are-the-types-wrong, and the built output works from a plain Node ESM script.
       - run: pnpm build
@@ -110,15 +138,6 @@ jobs:
           path: coverage/lcov.info
           retention-days: 14
           if-no-files-found: ignore
-      # web/ renders corridor data and the state list generated from the
-      # manifests and the engine. Fail when the committed copy has drifted.
-      - name: Check web/lib/generated is up to date
-        run: |
-          pnpm gen:web-data
-          git diff --exit-code web/lib/generated || {
-            echo "::error::web/lib/generated is stale. Run 'pnpm gen:web-data' and commit the result."
-            exit 1
-          }
 
   # Flaky-test quarantine (tests/helpers/quarantine.ts). Runs only the blocks
   # tagged with quarantine(), each retried up to 3 times. Non-blocking by

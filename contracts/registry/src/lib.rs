@@ -105,6 +105,16 @@
 //! the codes `AnchorMeta::receive_assets` holds, on its own clock. The two are
 //! written by separate calls, so either can be the newer one, and each says
 //! which ledger it was read at.
+//!
+//! ## Suspensions
+//!
+//! A [`Suspension`] is DECLARED by the registry admin, not observed by a probe:
+//! a reason code and the time it ends. It sits under a fourth key
+//! (`DataKey::Suspension(domain)`) for the reason the other two have their own,
+//! and it changes no answer the registry already gives. `get_anchor` and
+//! `serves_sep31` still report what was attested; a consumer that wants to honour
+//! suspensions asks `suspension(domain)` as well. A domain with no entry is not
+//! suspended, which covers every record written before this existed.
 
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, Address, BytesN, Env,
@@ -256,6 +266,35 @@ pub struct ReceiveList {
     pub attester: Address,
 }
 
+/// Why the admin suspended an anchor. Stored and published as its number, so the
+/// list is append-only: a code never changes meaning and is never reused.
+#[contracttype]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum SuspensionReason {
+    /// The anchor's `stellar.toml` no longer matches the attested `toml_hash`.
+    StaleToml = 1,
+    /// SEP-31 stopped answering, or lists nothing to receive.
+    Sep31Down = 2,
+    /// Held by the admin for a reason no probe can see.
+    AdminHold = 3,
+}
+
+/// A suspension as it is stored. It is in force while the ledger's close time is
+/// before `suspended_until`, and over from that second on. Nothing has to run for
+/// it to end: expiry is decided on read.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Suspension {
+    /// Anchor home domain the suspension applies to.
+    pub domain: String,
+    pub reason: SuspensionReason,
+    /// Unix seconds, the unit of `env.ledger().timestamp()`.
+    pub suspended_until: u64,
+    /// Ledger at which the admin recorded it.
+    pub suspended_ledger: u32,
+}
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
@@ -275,6 +314,9 @@ enum DataKey {
     /// its exact set of fields, so a new field there would make every metadata
     /// entry written before it unreadable. See "Migration" in the header.
     Receive(String),
+    /// The admin's suspension of a domain, if it has one. Appended, and not a
+    /// field on `AnchorRecord`, for the same reason as `Receive`.
+    Suspension(String),
 }
 
 #[contracterror]
@@ -304,6 +346,8 @@ pub enum Error {
     /// A receive bound below zero. An amount cannot be negative, so this is a
     /// writer's mistake and not something an anchor could have meant.
     InvalidAmount = 11,
+    /// A suspension that would already be over when it was written.
+    InvalidSuspensionEnd = 12,
 }
 
 const SEP_MASK: u32 = (1u32 << SEP_NUMBERS.len()) - 1;
@@ -390,6 +434,26 @@ pub struct ReceiveAttested {
     pub assets: Vec<ReceiveAsset>,
     pub attested_ledger: u32,
     pub attester: Address,
+}
+
+/// Emitted when the admin suspends a domain, or replaces its suspension.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Suspended {
+    #[topic]
+    pub domain: String,
+    pub reason: SuspensionReason,
+    pub suspended_until: u64,
+    pub suspended_ledger: u32,
+}
+
+/// Emitted when the admin lifts a suspension. A suspension that runs out emits
+/// nothing, because nothing runs: an indexer reads the end from `Suspended`.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SuspensionLifted {
+    #[topic]
+    pub domain: String,
 }
 
 /// Keeps the contract instance (its `Admin`, `Attester` and `Domains`, and its
@@ -697,7 +761,8 @@ impl Registry {
     /// Extends the domain's metadata entry too when it has one — it expires on
     /// its own clock, and letting it archive while the record next to it stays
     /// live would leave a domain that answers `get_anchor` but not `get_meta`.
-    /// The receive list is extended the same way, for the same reason.
+    /// The receive list and the suspension are extended the same way, for the same
+    /// reason.
     ///
     /// Cannot revive an entry that is already archived; see "Restoring an
     /// archived entry" in the header.
@@ -711,12 +776,86 @@ impl Registry {
         if env.storage().persistent().has(&meta_key) {
             extend_record(&env, &meta_key);
         }
-        let receive_key = DataKey::Receive(domain);
+        let receive_key = DataKey::Receive(domain.clone());
         if env.storage().persistent().has(&receive_key) {
             extend_record(&env, &receive_key);
         }
+        let suspension_key = DataKey::Suspension(domain);
+        if env.storage().persistent().has(&suspension_key) {
+            extend_record(&env, &suspension_key);
+        }
         extend_instance(&env);
         Ok(())
+    }
+
+    /// Suspend a domain until `suspended_until` (Unix seconds), or replace the
+    /// suspension it has. Admin only: it is a decision, not something a probe
+    /// observed, so the attester cannot write it.
+    ///
+    /// Needs a record to exist, like `put_meta`, and an end that is still ahead.
+    pub fn suspend(
+        env: Env,
+        domain: String,
+        reason: SuspensionReason,
+        suspended_until: u64,
+    ) -> Result<(), Error> {
+        Self::admin(env.clone())?.require_auth();
+
+        if !env
+            .storage()
+            .persistent()
+            .has(&DataKey::Anchor(domain.clone()))
+        {
+            return Err(Error::NotFound);
+        }
+        if suspended_until <= env.ledger().timestamp() {
+            return Err(Error::InvalidSuspensionEnd);
+        }
+
+        let key = DataKey::Suspension(domain.clone());
+        let suspended_ledger = env.ledger().sequence();
+        let suspension = Suspension {
+            domain: domain.clone(),
+            reason,
+            suspended_until,
+            suspended_ledger,
+        };
+        env.storage().persistent().set(&key, &suspension);
+        extend_record(&env, &key);
+        extend_instance(&env);
+
+        Suspended {
+            domain,
+            reason,
+            suspended_until,
+            suspended_ledger,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// End a suspension early. Admin only. `NotFound` when the domain has none in
+    /// force, so a mistyped domain is not reported as lifted.
+    pub fn lift_suspension(env: Env, domain: String) -> Result<(), Error> {
+        Self::admin(env.clone())?.require_auth();
+        if Self::suspension(env.clone(), domain.clone()).is_none() {
+            return Err(Error::NotFound);
+        }
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Suspension(domain.clone()));
+        extend_instance(&env);
+
+        SuspensionLifted { domain }.publish(&env);
+        Ok(())
+    }
+
+    /// The suspension in force for a domain right now, or `None`. `None` covers a
+    /// domain that was never suspended and one whose suspension has run out.
+    pub fn suspension(env: Env, domain: String) -> Option<Suspension> {
+        let stored: Option<Suspension> =
+            env.storage().persistent().get(&DataKey::Suspension(domain));
+        stored.filter(|s| env.ledger().timestamp() < s.suspended_until)
     }
 
     pub fn get_anchor(env: Env, domain: String) -> Result<AnchorRecord, Error> {

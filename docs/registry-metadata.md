@@ -256,6 +256,11 @@ Persistent: Anchor(String) -> AnchorRecord      # unchanged
                   #   max_amount: Option<i128> }
                 attested_ledger: u32,
                 attester: Address }
+            Suspension(String) -> Suspension    # added with #971
+              { domain: String,
+                reason: SuspensionReason,        # declared by the admin, a u32 code
+                suspended_until: u64,            # Unix seconds
+                suspended_ledger: u32 }
 ```
 
 Events: `put_meta` publishes `meta_attested` (`Attested` keeps its shape), so an
@@ -266,6 +271,26 @@ metadata entry and the contract instance, the way `put_anchor` extends the recor
 it wrote, and `bump(domain)` extends both entries a domain has so the record
 cannot outlive its own metadata — or the other way round. Neither read extends
 anything, which is also what `get_anchor` does.
+
+## Suspensions
+
+`suspend(domain, reason, suspended_until)` and `lift_suspension(domain)` are
+admin-only. A suspension is a decision and not a probe result, so the attester
+cannot write one, and it changes none of the other answers: `get_anchor` and
+`serves_sep31` keep reporting what was attested. A consumer that wants to honour
+suspensions calls `suspension(domain)`, or `AnchorRegistry.getSuspension()`.
+
+| Code | `SuspensionReason` | Meaning                                                 |
+| ---- | ------------------ | ------------------------------------------------------- |
+| 1    | `StaleToml`        | The `stellar.toml` no longer matches the attested hash. |
+| 2    | `Sep31Down`        | SEP-31 stopped answering, or lists nothing to receive.  |
+| 3    | `AdminHold`        | Held by the admin for a reason no probe can see.        |
+
+It is in force while the ledger's timestamp is before `suspended_until`, checked
+on read, so nothing has to run for it to end. `u64::MAX` means "until lifted". A
+domain with no entry is not suspended. `suspend` publishes `suspended` and
+`lift_suspension` publishes `suspension_lifted`; one that runs out publishes
+nothing. `bump(domain)` extends the entry with the domain's others.
 
 ## TypeScript decoding
 

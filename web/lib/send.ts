@@ -419,6 +419,7 @@ const NUMBER_PATTERN = /^-?\d+(?:\.\d+)?$/;
 export function validateReceiverFields(
   fields: readonly ReceiverField[],
   values: Readonly<Record<string, string>>,
+  country?: string,
 ): { valid: boolean; errors: Record<string, string> } {
   const errors: Record<string, string> = {};
   for (const field of fields) {
@@ -439,6 +440,9 @@ export function validateReceiverFields(
       errors[field.name] = `${field.label} must be a number.`;
     } else if (field.type === "date" && !DATE_PATTERN.test(value)) {
       errors[field.name] = `${field.label} must be a date.`;
+    } else if (!field.choices && country) {
+      const formatError = validateRecipientFieldFormat(field.name, value, country);
+      if (formatError) errors[field.name] = formatError;
     }
   }
   return { valid: Object.keys(errors).length === 0, errors };
@@ -492,9 +496,184 @@ export function sendBlockedBy(input: {
   nowMs: number;
   fields: readonly ReceiverField[];
   values: Readonly<Record<string, string>>;
+  country?: string;
 }): SendBlock {
   if (!input.option) return "no_route";
   if (isQuoteExpired(input.option, input.nowMs)) return "quote_expired";
-  if (!validateReceiverFields(input.fields, input.values).valid) return "fields_invalid";
+  if (!validateReceiverFields(input.fields, input.values, input.country).valid) {
+    return "fields_invalid";
+  }
   return null;
+}
+
+/**
+ * Country-specific hint text for common recipient payout rail fields.
+ */
+export function recipientFieldHint(fieldName: string, country?: string): string | undefined {
+  const lower = fieldName.toLowerCase();
+  const cc = country?.toUpperCase();
+  if (lower.includes("iban")) {
+    return "IBAN (15–34 alphanumeric characters starting with a 2-letter country code)";
+  }
+  if (lower.includes("clabe") || (cc === "MX" && lower.includes("account"))) {
+    return "18-digit Mexican CLABE account number";
+  }
+  if (lower.includes("nuban") || (cc === "NG" && lower.includes("account"))) {
+    return "10-digit Nigerian NUBAN account number";
+  }
+  if (lower.includes("phone") || lower.includes("mobile")) {
+    return "Mobile number with country code (7–15 digits, e.g. +2348012345678)";
+  }
+  if (lower.includes("account")) {
+    return "Bank account number (4–34 alphanumeric characters)";
+  }
+  return undefined;
+}
+
+/**
+ * Client-side format validation for recipient payout rail fields.
+ * Returns an inline error message when invalid, or `undefined` when valid/empty.
+ */
+export function validateRecipientFieldFormat(
+  fieldName: string,
+  rawValue: string,
+  country?: string,
+): string | undefined {
+  const trimmed = rawValue.trim();
+  if (!trimmed) return undefined;
+  const lower = fieldName.toLowerCase();
+  const cc = country?.toUpperCase();
+
+  if (lower.includes("iban")) {
+    const compact = trimmed.replace(/\s+/g, "").toUpperCase();
+    if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(compact)) {
+      return "Enter a valid IBAN (2-letter country code, 2 check digits, and 11–30 alphanumeric characters).";
+    }
+    return undefined;
+  }
+
+  if (lower.includes("clabe") || (cc === "MX" && lower.includes("account"))) {
+    if (!/^\d{18}$/.test(trimmed)) {
+      return "Mexican CLABE must be exactly 18 digits.";
+    }
+    return undefined;
+  }
+
+  if (lower.includes("nuban") || (cc === "NG" && lower.includes("account"))) {
+    if (!/^\d{10}$/.test(trimmed)) {
+      return "Nigerian NUBAN account number must be exactly 10 digits.";
+    }
+    return undefined;
+  }
+
+  if (lower.includes("phone") || lower.includes("mobile")) {
+    const compact = trimmed.replace(/[\s()-]+/g, "");
+    if (!/^\+?\d{7,15}$/.test(compact)) {
+      return "Enter a valid mobile number (7–15 digits, optional leading +).";
+    }
+    return undefined;
+  }
+
+  if (lower.includes("account_number") || lower.includes("bank_account")) {
+    if (!/^[A-Za-z0-9-]{4,34}$/.test(trimmed)) {
+      return "Enter a valid bank account number (4–34 alphanumeric characters).";
+    }
+  }
+
+  return undefined;
+}
+
+export interface UnavailableLane {
+  readonly corridorId: string;
+  readonly receivingDomain?: string;
+  readonly reason: string;
+}
+
+const DECIMAL_AMOUNT_RE = /^\d+(?:\.\d+)?$/;
+
+function parseDecimal(raw: string): { digits: bigint; scale: number } | undefined {
+  const s = raw.trim();
+  if (!DECIMAL_AMOUNT_RE.test(s)) return undefined;
+  const dot = s.indexOf(".");
+  if (dot === -1) return { digits: BigInt(s), scale: 0 };
+  return { digits: BigInt(s.slice(0, dot) + s.slice(dot + 1)), scale: s.length - dot - 1 };
+}
+
+function compareDecimal(
+  a: { digits: bigint; scale: number },
+  b: { digits: bigint; scale: number },
+): number {
+  const scale = Math.max(a.scale, b.scale);
+  const x = a.digits * 10n ** BigInt(scale - a.scale);
+  const y = b.digits * 10n ** BigInt(scale - b.scale);
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/**
+ * Returns the `routeKey` of the route delivering the largest recipient payout
+ * amount using exact decimal comparison, or `undefined` when `options` is empty.
+ */
+export function bestRateRouteKey(options: readonly RouteOption[]): string | undefined {
+  let best: { key: string; amount: { digits: bigint; scale: number } } | undefined;
+  for (const opt of options) {
+    const amount = parseDecimal(opt.recipientGets.amount);
+    if (!amount) continue;
+    if (!best || compareDecimal(amount, best.amount) > 0) {
+      best = { key: routeKey(opt), amount };
+    }
+  }
+  return best?.key;
+}
+
+/**
+ * Returns the `routeKey` of the route with the lowest fee using exact decimal
+ * comparison when comparing multiple routes, or `undefined` when fewer than 2
+ * routes are present.
+ */
+export function lowestFeeRouteKey(options: readonly RouteOption[]): string | undefined {
+  if (options.length < 2) return undefined;
+  let lowest: { key: string; fee: { digits: bigint; scale: number } } | undefined;
+  for (const opt of options) {
+    const fee = parseDecimal(opt.fees.amount);
+    if (!fee) continue;
+    if (!lowest || compareDecimal(fee, lowest.fee) < 0) {
+      lowest = { key: routeKey(opt), fee };
+    }
+  }
+  return lowest?.key;
+}
+
+export type QuoteCountdownMilestone = "none" | "warning" | "expired";
+
+/**
+ * Determine the screen-reader announcement milestone for a locked quote.
+ * Only transitions at the 30s warning threshold and 0s expiry so polite
+ * live regions never spam per-second ticks.
+ */
+export function quoteCountdownMilestone(
+  secondsLeft: number | undefined,
+  warningSeconds = QUOTE_WARNING_SECONDS,
+): QuoteCountdownMilestone {
+  if (secondsLeft === undefined) return "none";
+  if (secondsLeft <= 0) return "expired";
+  if (secondsLeft <= warningSeconds) return "warning";
+  return "none";
+}
+
+/**
+ * Pure helper returning the polite `aria-live` announcement text for the
+ * current countdown milestone. Empty string when above the warning threshold.
+ */
+export function quoteCountdownAnnouncement(
+  secondsLeft: number | undefined,
+  warningSeconds = QUOTE_WARNING_SECONDS,
+): string {
+  const milestone = quoteCountdownMilestone(secondsLeft, warningSeconds);
+  if (milestone === "expired") {
+    return "Locked quote has expired. Use Refresh quote to request a new price.";
+  }
+  if (milestone === "warning") {
+    return `Less than ${warningSeconds} seconds remaining on the locked quote.`;
+  }
+  return "";
 }

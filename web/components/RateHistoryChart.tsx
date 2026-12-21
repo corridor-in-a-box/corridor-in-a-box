@@ -1,10 +1,17 @@
 "use client";
 
 import { useState, useId, useRef } from "react";
-import { AlertCircle, CheckCircle2, Info, TrendingUp } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { AlertCircle, CheckCircle2, Info, RefreshCw, TrendingUp } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
-import type { RateSummaryError } from "@/lib/rate-summaries";
+import {
+  RATE_WINDOW_OPTIONS,
+  computeRateWindowStats,
+  sliceDatesByWindow,
+  type RateSummaryError,
+  type RateWindowDays,
+} from "@/lib/rate-summaries";
 import {
   type PairRateHistory,
   type RateHistorySeries,
@@ -12,6 +19,7 @@ import {
   MIN_ESTIMATE_SAMPLES,
   bandSegmentsToSvgPath,
   buildSeriesSegments,
+  resolveRateAvailabilityState,
   segmentsToSvgPath,
 } from "@/lib/rates";
 
@@ -46,36 +54,65 @@ function formatTick(num: number): string {
 const formatCount = (n: number) => n.toLocaleString("en-US");
 
 export function RateHistoryChart({ histories, status, pairLabel }: RateHistoryChartProps) {
-  if (!status.ok || histories.length === 0) {
+  const router = useRouter();
+  const availability = resolveRateAvailabilityState({
+    ok: status.ok,
+    configured: status.configured,
+    error: status.error,
+    hasData: histories.length > 0,
+    pairLabel,
+  });
+
+  if (availability.kind !== "ready") {
+    const isAlert = availability.role === "alert";
     return (
       <Card className="flex flex-col gap-3">
         <ChartHeading />
-        <div className="rounded-xl border border-dashed border-border bg-bg-subtle p-5 text-sm text-secondary-text">
-          <div className="mb-1 font-medium text-primary-text">{emptyTitle(status, pairLabel)}</div>
-          {emptyBody(status)}
+        <div
+          role={availability.role}
+          className={`rounded-xl border p-5 text-sm ${
+            isAlert
+              ? "border-red-500/40 bg-red-500/5 text-secondary-text"
+              : "border-dashed border-border bg-bg-subtle text-secondary-text"
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            {isAlert ? (
+              <AlertCircle
+                size={18}
+                aria-hidden="true"
+                className="mt-0.5 shrink-0 text-red-600 dark:text-red-400"
+              />
+            ) : (
+              <Info
+                size={18}
+                aria-hidden="true"
+                className="mt-0.5 shrink-0 text-blue-600 dark:text-blue-400"
+              />
+            )}
+            <div className="flex flex-col gap-2">
+              <div className="font-medium text-primary-text">{availability.title}</div>
+              <p>{availability.description}</p>
+              <p className="text-xs text-secondary-text">{availability.guidance}</p>
+              {availability.retryable && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => router.refresh()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-primary-text transition-colors hover:bg-bg-subtle"
+                  >
+                    <RefreshCw size={13} aria-hidden="true" />
+                    Try again
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       </Card>
     );
   }
   return <LoadedChart histories={histories} />;
-}
-
-function emptyTitle(status: RateHistorySourceStatus, pairLabel?: string): string {
-  if (!status.configured) return "No rate summary source configured";
-  if (!status.ok) return "Rate summaries could not be read";
-  return pairLabel
-    ? `No rate history published for ${pairLabel} yet`
-    : "No rate history published yet";
-}
-
-function emptyBody(status: RateHistorySourceStatus): string {
-  if (!status.configured) {
-    return "Set RATE_SUMMARIES_URL to the published daily summary JSON to chart it. No rates are shown rather than assumed ones.";
-  }
-  if (!status.ok) {
-    return `The daily summary source did not answer with valid data (${status.error ?? "unknown error"}). No rates are shown rather than stale or assumed ones.`;
-  }
-  return "The chart fills in once the collector publishes daily summaries with samples for this pair. Nothing is drawn until then.";
 }
 
 function ChartHeading() {
@@ -97,13 +134,21 @@ function ChartHeading() {
 
 function LoadedChart({ histories }: { histories: readonly PairRateHistory[] }) {
   const [selectedPair, setSelectedPair] = useState<string>(histories[0].pair);
+  const [windowDays, setWindowDays] = useState<RateWindowDays>(30);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const bandId = useId();
   const titleId = useId();
 
   const active = histories.find((h) => h.pair === selectedPair) ?? histories[0];
-  const { dates, series } = active;
+  const { startIndex, dates } = sliceDatesByWindow(active.dates, windowDays);
+  const series: RateHistorySeries[] = active.series.map((s) => ({
+    ...s,
+    points: s.points.slice(startIndex),
+  }));
+  const windowStats = computeRateWindowStats(
+    series.flatMap((s) => s.points.map((p) => (p ? Number(p.median) : null))),
+  );
 
   // Chart dimensions
   const width = 760;
@@ -193,6 +238,40 @@ function LoadedChart({ histories }: { histories: readonly PairRateHistory[] }) {
 
   return (
     <Card className="flex flex-col gap-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div role="tablist" aria-label="Rate history timeframe" className="flex items-center gap-1.5">
+          {RATE_WINDOW_OPTIONS.map((days) => {
+            const activeWindow = windowDays === days;
+            return (
+              <button
+                key={days}
+                type="button"
+                role="tab"
+                aria-selected={activeWindow}
+                onClick={() => {
+                  setWindowDays(days);
+                  setHoverIndex(null);
+                }}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  activeWindow
+                    ? "border-accent bg-accent text-white"
+                    : "border-border bg-bg-subtle text-secondary-text hover:text-primary-text"
+                }`}
+              >
+                {days}d
+              </button>
+            );
+          })}
+        </div>
+        {windowStats && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Badge variant="default">Min {formatTick(windowStats.min)}</Badge>
+            <Badge variant="info">Median {formatTick(windowStats.median)}</Badge>
+            <Badge variant="default">Max {formatTick(windowStats.max)}</Badge>
+          </div>
+        )}
+      </div>
+
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <ChartHeading />
 

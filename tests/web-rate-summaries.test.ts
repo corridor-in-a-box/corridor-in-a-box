@@ -96,3 +96,76 @@ describe("web rate summaries", () => {
     expect(invalid.summaries).toEqual([]);
   });
 });
+
+describe("rate history window slicing & summary stats (#1046)", () => {
+  it("slices dates cleanly for 7d, 30d, 90d, and sparse series", async () => {
+    const { sliceDatesByWindow } = await import("../web/lib/rate-summaries");
+    const dates = Array.from({ length: 45 }, (_, i) => {
+      const d = new Date(Date.UTC(2026, 0, 1 + i));
+      return d.toISOString().slice(0, 10);
+    });
+
+    const w7 = sliceDatesByWindow(dates, 7);
+    expect(w7.startIndex).toBe(38);
+    expect(w7.dates).toHaveLength(7);
+
+    const w30 = sliceDatesByWindow(dates, 30);
+    expect(w30.startIndex).toBe(15);
+    expect(w30.dates).toHaveLength(30);
+
+    const w90 = sliceDatesByWindow(dates, 90);
+    expect(w90.startIndex).toBe(0);
+    expect(w90.dates).toHaveLength(45);
+
+    const empty = sliceDatesByWindow([], 7);
+    expect(empty).toEqual({ startIndex: 0, dates: [] });
+  });
+
+  it("computes Min, Median, and Max ignoring nulls/NaNs without producing NaN", async () => {
+    const { computeRateWindowStats } = await import("../web/lib/rate-summaries");
+
+    expect(computeRateWindowStats([null, undefined, Number.NaN])).toBeUndefined();
+    expect(computeRateWindowStats([])).toBeUndefined();
+
+    expect(computeRateWindowStats([100, null, 120, 110])).toEqual({
+      min: 100,
+      median: 110,
+      max: 120,
+      count: 3,
+    });
+
+    expect(computeRateWindowStats([10, 20, 30, 40])).toEqual({
+      min: 10,
+      median: 25,
+      max: 40,
+      count: 4,
+    });
+  });
+
+  it("retains >30 days of samples when built with { days: 90 } so 90d differs from 30d", async () => {
+    const { buildRateHistory } = await import("../web/lib/rates");
+    const { sliceDatesByWindow } = await import("../web/lib/rate-summaries");
+    const base = Date.UTC(2026, 8, 1);
+    const summaries = Array.from({ length: 45 }, (_, i) => {
+      const date = new Date(base + i * 86_400_000).toISOString().slice(0, 10);
+      return {
+        date,
+        pair: "USDC/NGN",
+        source: "cowrie.exchange",
+        sampleCount: 10,
+        min: "1500",
+        p25: "1510",
+        median: "1520",
+        p75: "1530",
+        max: "1540",
+      };
+    });
+
+    const history = buildRateHistory(summaries, { days: 90 });
+    expect(history).toHaveLength(1);
+    expect(history[0]?.dates).toHaveLength(45);
+    expect(sliceDatesByWindow(history[0]!.dates, 90).dates).toHaveLength(45);
+    expect(sliceDatesByWindow(history[0]!.dates, 30).dates).toHaveLength(30);
+    expect(sliceDatesByWindow(history[0]!.dates, 7).dates).toHaveLength(7);
+  });
+});

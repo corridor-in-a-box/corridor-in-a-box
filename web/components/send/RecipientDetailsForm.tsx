@@ -1,7 +1,11 @@
 "use client";
 
 import { Button } from "@/components/ui/Button";
-import type { ReceiverField } from "@/lib/send";
+import {
+  recipientFieldHint,
+  validateRecipientFieldFormat,
+  type ReceiverField,
+} from "@/lib/send";
 import { errorClass, hintClass, inputClass, labelClass } from "./field-styles";
 
 export type FieldsStatus = "loading" | "ready" | "error" | "unavailable";
@@ -9,6 +13,8 @@ export type FieldsStatus = "loading" | "ready" | "error" | "unavailable";
 interface RecipientDetailsFormProps {
   /** The receiving anchor, so the sender knows who is asking. */
   anchor: string;
+  /** Optional ISO 3166-1 alpha-2 destination country for rail-specific format hints/validation. */
+  country?: string;
   status: FieldsStatus;
   fields: readonly ReceiverField[];
   values: Readonly<Record<string, string>>;
@@ -42,6 +48,7 @@ export function fieldInputId(idPrefix: string, name: string): string {
  */
 export function RecipientDetailsForm({
   anchor,
+  country,
   status,
   fields,
   values,
@@ -106,12 +113,21 @@ export function RecipientDetailsForm({
             const id = fieldInputId(idPrefix, field.name);
             const hintId = `${id}-hint`;
             const errorId = `${id}-error`;
-            const error = errors[field.name];
+            const value = values[field.name] ?? "";
+            const inlineFormatError =
+              field.type !== "binary" && !field.choices
+                ? validateRecipientFieldFormat(field.name, value, country)
+                : undefined;
+            const error = errors[field.name] ?? inlineFormatError;
+            const countryHint =
+              field.type !== "binary" && !field.choices
+                ? recipientFieldHint(field.name, country)
+                : undefined;
+            const hintText = field.description ?? countryHint;
             const describedBy =
-              [error ? errorId : null, field.description ? hintId : null]
+              [error ? errorId : null, hintText ? hintId : null]
                 .filter(Boolean)
                 .join(" ") || undefined;
-            const value = values[field.name] ?? "";
 
             return (
               <div key={field.name} className="flex min-w-0 flex-col gap-1.5">

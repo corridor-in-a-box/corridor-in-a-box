@@ -5,20 +5,25 @@ import { clsx } from "clsx";
 import { Badge } from "@/components/ui/Badge";
 import {
   PRICE_LABEL_MEANING,
+  bestRateRouteKey,
   currencyCode,
   describePrice,
   formatAmount,
   formatMoney,
   isQuoteExpired,
+  lowestFeeRouteKey,
   plainReason,
   routeKey,
   type PriceLabel,
   type RouteOption,
+  type UnavailableLane,
 } from "@/lib/send";
 
 interface RouteOptionsListProps {
   /** Ranked best first, as the planner returned them. The list keeps that order. */
   options: readonly RouteOption[];
+  /** Filtered-out lanes with plain-language rejection reasons. */
+  unavailableLanes?: readonly UnavailableLane[];
   selectedKey?: string;
   onSelect: (option: RouteOption) => void;
   /** The shared clock, so every locked price counts down in step with the Send button. */
@@ -44,6 +49,7 @@ const BADGE: Record<PriceLabel, "success" | "info" | "warning"> = {
  */
 export function RouteOptionsList({
   options,
+  unavailableLanes,
   selectedKey,
   onSelect,
   nowMs,
@@ -52,6 +58,8 @@ export function RouteOptionsList({
 }: RouteOptionsListProps) {
   const uid = useId();
   const name = `${uid}-route`;
+  const bestKey = bestRateRouteKey(options);
+  const lowestFeeKey = lowestFeeRouteKey(options);
 
   return (
     <fieldset className="flex min-w-0 flex-col gap-3">
@@ -103,6 +111,8 @@ export function RouteOptionsList({
                     <span id={labelId}>
                       <Badge variant={BADGE[option.price.label]}>{option.price.label}</Badge>
                     </span>
+                    {bestKey === key && <Badge variant="success">Best rate</Badge>}
+                    {lowestFeeKey === key && <Badge variant="info">Lowest fee</Badge>}
                   </div>
 
                   <p
@@ -158,6 +168,25 @@ export function RouteOptionsList({
           );
         })}
       </ol>
+
+      {unavailableLanes && unavailableLanes.length > 0 && (
+        <details className="rounded-xl border border-border bg-bg-subtle px-4 py-3 text-sm">
+          <summary className="cursor-pointer select-none font-medium text-secondary-text">
+            Unavailable lanes ({unavailableLanes.length})
+          </summary>
+          <ul className="mt-2.5 space-y-1.5 border-t border-border pt-2.5 text-secondary-text">
+            {unavailableLanes.map((lane) => (
+              <li key={`${lane.corridorId}-${lane.reason}`} className="break-words">
+                <span className="font-mono text-xs text-primary-text">
+                  {lane.receivingDomain ?? lane.corridorId}
+                </span>
+                {" — "}
+                {plainReason(lane.reason)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </fieldset>
   );
 }
