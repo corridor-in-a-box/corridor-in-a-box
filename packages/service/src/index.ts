@@ -97,6 +97,13 @@ export interface RateLimitOptions {
 export interface RateLimiter {
   /** Consume one unit for `key`. Return false to reject (429). */
   take(key: string): boolean | Promise<boolean>;
+  /** Optional extended check returning `RateLimit-*` headers alongside allow/deny. */
+  check?(key: string):
+    | { readonly allowed: boolean; readonly headers: Readonly<Record<string, string>> }
+    | Promise<{
+        readonly allowed: boolean;
+        readonly headers: Readonly<Record<string, string>>;
+      }>;
 }
 
 /**
@@ -248,11 +255,13 @@ const resolveTraceparent = (inbound: string | undefined): string | undefined =>
 interface RequestContext {
   readonly requestId: string;
   readonly traceparent?: string;
+  rateLimitHeaders?: Readonly<Record<string, string>>;
 }
 
 const requestHeaders = (ctx: RequestContext): Record<string, string> => ({
   "x-request-id": ctx.requestId,
   ...(ctx.traceparent ? { traceparent: ctx.traceparent } : {}),
+  ...(ctx.rateLimitHeaders ?? {}),
 });
 
 /**
@@ -849,8 +858,17 @@ export function createService(options: ServiceOptions): Service {
     // wrong key cost the attacker nothing. An unrecognised bearer keys to the
     // caller's IP bucket (see clientKey), so guessing is now rate-limited per
     // client while legitimate keyed traffic keeps its own bucket.
-    if (limiter && !(await limiter.take(clientKey(req)))) {
-      return { status: 429, body: { error: "rate_limited" } };
+    if (limiter) {
+      const key = clientKey(req);
+      if (typeof limiter.check === "function") {
+        const decision = await limiter.check(key);
+        ctx.rateLimitHeaders = decision.headers;
+        if (!decision.allowed) {
+          return { status: 429, body: { error: "rate_limited" } };
+        }
+      } else if (!(await limiter.take(key))) {
+        return { status: 429, body: { error: "rate_limited" } };
+      }
     }
 
     // --- auth ---
@@ -1489,7 +1507,12 @@ export class CallbackVerifier {
 
 export {
   RedisTokenBucket,
+  RedisSlidingWindowLimiter,
   TOKEN_BUCKET_LUA,
+  SLIDING_WINDOW_LUA,
+  rateLimitHeaders,
   type RedisLike,
   type RedisTokenBucketOptions,
+  type SlidingWindowOptions,
+  type RateLimitDecision,
 } from "./redis-rate-limiter";
