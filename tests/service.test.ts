@@ -1632,10 +1632,28 @@ describe("service: named API keys and rotation (#266)", () => {
     );
   });
 
+  it("parses a scope with or without an expiry", () => {
+    expect(parseApiKeys("acme:a:s1:read,acme:b:s2:1900000000:pay,acme:c:admin")).toEqual(
+      new Map([
+        ["a", { secret: "s1", tenant: "acme", scope: "read" }],
+        ["b", { secret: "s2", tenant: "acme", notAfter: 1_900_000_000_000, scope: "pay" }],
+        // Three parts: the last is the secret, even when it spells a scope.
+        ["c", { secret: "admin", tenant: "acme" }],
+      ]),
+    );
+  });
+
+  it("refuses to start with a scope it does not know", () => {
+    const scope = "write" as ApiKey["scope"];
+    expect(() => svc({ apiKeys: new Map([["k", { ...acmeOld, scope }]]) })).toThrow(/scope/);
+  });
+
   it.each([
     ["a mix of forms", "bare,acme:id1:hunter2"],
     ["too few parts", "acme:hunter2"],
     ["a bad expiry", "acme:id1:hunter2:tomorrow"],
+    ["a misspelt scope", "acme:id1:hunter2:1900000000:raed"],
+    ["a scope before the expiry", "acme:id1:hunter2:read:1900000000"],
     ["a repeated key id", "acme:id1:hunter2,rival:id1:other"],
     ["a shared secret", "acme:id1:hunter2,rival:id2:hunter2"],
   ])("rejects %s without echoing a secret", (_name, raw) => {
@@ -1779,5 +1797,494 @@ describe("service: GET /payments (#267)", () => {
     });
     expect(await res.json()).toEqual({ runs: [] });
     server.close();
+  });
+});
+
+describe("graceful HTTP shutdown & drain headers (#1028)", () => {
+  it("returns 503 with Connection: close on /readyz and POST /payments over HTTP while draining", async () => {
+    const { createService } = await import("@corridor/service");
+    const { createMockAdapter } = await import("@corridor/adapter-kit");
+    const { StaticRouteResolver } = await import("@corridor/router");
+    const { InMemoryIdempotencyStore, createMockSubmitter } = await import("@corridor/engine");
+
+    const svc = createService({
+      corridors: new Map(),
+      deps: {
+        resolver: new StaticRouteResolver(() => createMockAdapter(), {
+          trustManifestWithoutAttestation: true,
+        }),
+        idempotency: new InMemoryIdempotencyStore(),
+        submitter: createMockSubmitter(),
+        trustManifestWithoutAttestation: true,
+        unsafeSkipPreSettleGate: true,
+      },
+    });
+
+    const srv = svc.server();
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    try {
+      const addr = srv.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      svc.drain();
+
+      const readyz = await fetch(`http://127.0.0.1:${port}/readyz`);
+      expect(readyz.status).toBe(503);
+      expect(readyz.headers.get("connection")?.toLowerCase()).toContain("close");
+
+      const post = await fetch(`http://127.0.0.1:${port}/payments`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(post.status).toBe(503);
+      expect(post.headers.get("connection")?.toLowerCase()).toContain("close");
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        srv.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
+  });
+});
+
+import {
+  WebhookDispatcher,
+  signWebhookPayload,
+  verifyWebhookSignature,
+  webhookBackoffMs,
+  webhookEventId,
+  webhookOptionsProblem,
+  type WebhookPayload,
+} from "@corridor/service";
+import { paymentStatusEventType, type PaymentStatusEvent } from "@corridor/engine";
+
+describe("service: payment-status webhooks (#1031)", () => {
+  const SECRET = "whsec_0123456789abcdef0123456789abcdef";
+  const URL_OK = "https://wallet.example/hooks/corridor";
+
+  interface Call {
+    url: string;
+    body: string;
+    headers: Record<string, string>;
+    redirect: RequestInit["redirect"];
+  }
+
+  /** A fetch that answers each call from `answers` (the last one repeats) and records it. */
+  function recorder(answers: Array<number | Error | Response> = [200]) {
+    const calls: Call[] = [];
+    const impl = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({
+        url: String(url),
+        body: String(init?.body),
+        headers: { ...(init?.headers as Record<string, string>) },
+        redirect: init?.redirect,
+      });
+      const a = answers[Math.min(calls.length - 1, answers.length - 1)]!;
+      if (a instanceof Error) throw a;
+      return a instanceof Response ? a : new Response(null, { status: a });
+    }) as typeof fetch;
+    return { calls, fetch: impl };
+  }
+
+  const event = (over: Partial<PaymentStatusEvent> = {}): PaymentStatusEvent => ({
+    type: "payment.completed",
+    idempotencyKey: "p1",
+    corridorId: "test",
+    state: "completed",
+    version: 9,
+    at: Date.UTC(2026, 11, 21, 12, 0, 0),
+    ...over,
+  });
+
+  function dispatcher(answers: Array<number | Error | Response>, over = {}) {
+    const rec = recorder(answers);
+    const delays: number[] = [];
+    const lines: { level: string; event: string; fields: unknown }[] = [];
+    const d = new WebhookDispatcher({
+      url: URL_OK,
+      secret: SECRET,
+      fetch: rec.fetch,
+      sleep: async (ms) => void delays.push(ms),
+      logger: { log: (level, ev, fields) => void lines.push({ level, event: ev, fields }) },
+      ...over,
+    });
+    return { d, delays, lines, ...rec };
+  }
+
+  describe("signature", () => {
+    const now = () => 1_800_000_000_000;
+    const ts = 1_800_000_000;
+    const body = JSON.stringify({ eventId: "evt_1", type: "payment.settled" });
+
+    it("is v1=<hex HMAC-SHA256 of timestamp.body>, and verifies", async () => {
+      const sig = signWebhookPayload(SECRET, ts, body);
+      const { createHmac } = await import("node:crypto");
+      const expected = createHmac("sha256", SECRET).update(`${ts}.${body}`).digest("hex");
+      expect(sig).toBe(`v1=${expected}`);
+      expect(
+        verifyWebhookSignature({
+          secret: SECRET,
+          body,
+          timestamp: String(ts),
+          signature: sig,
+          now,
+        }),
+      ).toBe(true);
+    });
+
+    it("rejects a changed body, a wrong secret, a changed timestamp or a missing header", () => {
+      const sig = signWebhookPayload(SECRET, ts, body);
+      const base = { secret: SECRET, body, timestamp: String(ts), signature: sig, now };
+      expect(
+        verifyWebhookSignature({ ...base, body: body.replace("settled", "completed") }),
+      ).toBe(false);
+      expect(verifyWebhookSignature({ ...base, secret: `${SECRET}x` })).toBe(false);
+      expect(verifyWebhookSignature({ ...base, timestamp: String(ts + 1) })).toBe(false);
+      expect(verifyWebhookSignature({ ...base, signature: undefined })).toBe(false);
+      expect(verifyWebhookSignature({ ...base, timestamp: undefined })).toBe(false);
+      expect(verifyWebhookSignature({ ...base, timestamp: "1e9" })).toBe(false);
+    });
+
+    it("rejects a timestamp outside the tolerance, either way", () => {
+      for (const t of [ts - 301, ts + 301]) {
+        const signature = signWebhookPayload(SECRET, t, body);
+        expect(
+          verifyWebhookSignature({
+            secret: SECRET,
+            body,
+            timestamp: String(t),
+            signature,
+            now,
+          }),
+        ).toBe(false);
+      }
+      const t = ts - 299;
+      const signature = signWebhookPayload(SECRET, t, body);
+      expect(
+        verifyWebhookSignature({ secret: SECRET, body, timestamp: String(t), signature, now }),
+      ).toBe(true);
+    });
+
+    it("accepts any one of several comma-separated signatures (secret rotation)", () => {
+      const signature = `v1=${"0".repeat(64)}, ${signWebhookPayload(SECRET, ts, body)}`;
+      expect(
+        verifyWebhookSignature({
+          secret: SECRET,
+          body,
+          timestamp: String(ts),
+          signature,
+          now,
+        }),
+      ).toBe(true);
+    });
+  });
+
+  describe("target URL safety", () => {
+    it.each([
+      ["http://wallet.example/hooks", "plain http"],
+      ["https://localhost/hooks", "localhost"],
+      ["https://127.0.0.1/hooks", "loopback"],
+      ["https://169.254.169.254/latest/meta-data", "cloud metadata"],
+      ["https://10.0.0.5/hooks", "RFC1918"],
+      ["https://192.168.1.10/hooks", "RFC1918"],
+      ["https://[::1]/hooks", "IPv6 loopback"],
+      ["not a url", "garbage"],
+    ])("refuses %s (%s)", (url) => {
+      expect(webhookOptionsProblem({ url, secret: SECRET })).toMatch(/public https:\/\/ URL/);
+      expect(() => new WebhookDispatcher({ url, secret: SECRET })).toThrow(/public https/);
+      expect(() => svc({ webhook: { url, secret: SECRET } })).toThrow(/public https/);
+    });
+
+    it("refuses a short secret and nonsense retry settings", () => {
+      expect(webhookOptionsProblem({ url: URL_OK, secret: "short" })).toMatch(/at least 16/);
+      expect(webhookOptionsProblem({ url: URL_OK, secret: SECRET, maxAttempts: 0 })).toMatch(
+        /maxAttempts/,
+      );
+      expect(webhookOptionsProblem({ url: URL_OK, secret: SECRET, baseDelayMs: 1.5 })).toMatch(
+        /baseDelayMs/,
+      );
+      expect(webhookOptionsProblem({ url: URL_OK, secret: SECRET })).toBeUndefined();
+    });
+
+    it("never follows a redirect, and does not retry one", async () => {
+      const { d, calls } = dispatcher([
+        new Response(null, { status: 302, headers: { location: "http://169.254.169.254/" } }),
+      ]);
+      const r = await d.deliver(event());
+      expect(r).toEqual({ delivered: false, attempts: 1, reason: "HTTP 302" });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.redirect).toBe("manual");
+    });
+  });
+
+  describe("delivery and retries", () => {
+    it("POSTs a signed JSON payload with an eventId", async () => {
+      const { d, calls } = dispatcher([204]);
+      const r = await d.deliver(
+        event({ stellarTxHash: "ab".repeat(32), owner: "tenant:acme" }),
+      );
+      expect(r).toEqual({ delivered: true, attempts: 1, status: 204 });
+      const [call] = calls;
+      expect(call!.url).toBe(URL_OK);
+      expect(call!.headers["content-type"]).toBe("application/json");
+      const payload = JSON.parse(call!.body) as WebhookPayload;
+      expect(payload).toEqual({
+        eventId: webhookEventId(event()),
+        type: "payment.completed",
+        createdAt: "2026-12-21T12:00:00.000Z",
+        data: {
+          idempotencyKey: "p1",
+          corridorId: "test",
+          state: "completed",
+          version: 9,
+          owner: "tenant:acme",
+          stellarTxHash: "ab".repeat(32),
+        },
+      });
+      expect(call!.headers["x-corridor-event-id"]).toBe(payload.eventId);
+      expect(
+        verifyWebhookSignature({
+          secret: SECRET,
+          body: call!.body,
+          timestamp: call!.headers["x-corridor-timestamp"],
+          signature: call!.headers["x-corridor-signature"],
+        }),
+      ).toBe(true);
+    });
+
+    it("gives one transition one eventId, and different transitions different ones", () => {
+      expect(webhookEventId(event())).toBe(webhookEventId(event({ at: 1 })));
+      expect(webhookEventId(event())).toMatch(/^evt_[0-9a-f]{32}$/);
+      expect(webhookEventId(event({ version: 10 }))).not.toBe(webhookEventId(event()));
+      expect(webhookEventId(event({ idempotencyKey: "p2" }))).not.toBe(
+        webhookEventId(event()),
+      );
+      expect(webhookEventId(event({ type: "payment.failed" }))).not.toBe(
+        webhookEventId(event()),
+      );
+    });
+
+    it("retries 5xx, 429 and network errors with doubling delays, keeping the eventId", async () => {
+      const { d, calls, delays } = dispatcher(
+        [503, 429, new TypeError("fetch failed"), 500, 200],
+        { baseDelayMs: 100 },
+      );
+      const r = await d.deliver(event());
+      expect(r).toEqual({ delivered: true, attempts: 5, status: 200 });
+      expect(delays).toEqual([100, 200, 400, 800]);
+      const ids = new Set(calls.map((c) => JSON.parse(c.body).eventId));
+      expect(ids.size).toBe(1);
+      // Every attempt is signed, and each signature verifies.
+      for (const c of calls) {
+        expect(
+          verifyWebhookSignature({
+            secret: SECRET,
+            body: c.body,
+            timestamp: c.headers["x-corridor-timestamp"],
+            signature: c.headers["x-corridor-signature"],
+          }),
+        ).toBe(true);
+      }
+    });
+
+    it("caps each delay and gives up after maxAttempts", async () => {
+      const { d, calls, delays, lines } = dispatcher([502], {
+        baseDelayMs: 1_000,
+        maxDelayMs: 3_000,
+        maxAttempts: 5,
+      });
+      const r = await d.deliver(event());
+      expect(r).toEqual({ delivered: false, attempts: 5, reason: "HTTP 502" });
+      expect(calls).toHaveLength(5);
+      expect(delays).toEqual([1_000, 2_000, 3_000, 3_000]);
+      expect(lines.filter((l) => l.event === "corridor.webhook.failed")).toHaveLength(1);
+      expect(webhookBackoffMs(20, 1_000, 60_000)).toBe(60_000);
+    });
+
+    it("waits as long as Retry-After asks, within maxDelayMs", async () => {
+      const { d, delays } = dispatcher(
+        [
+          new Response(null, { status: 429, headers: { "retry-after": "7" } }),
+          new Response(null, { status: 503, headers: { "retry-after": "999" } }),
+          200,
+        ],
+        { baseDelayMs: 100, maxDelayMs: 30_000 },
+      );
+      await d.deliver(event());
+      expect(delays).toEqual([7_000, 30_000]);
+    });
+
+    it("does not retry a 4xx the receiver will keep sending", async () => {
+      for (const status of [400, 401, 404, 410]) {
+        const { d, calls } = dispatcher([status]);
+        expect(await d.deliver(event())).toEqual({
+          delivered: false,
+          attempts: 1,
+          reason: `HTTP ${status}`,
+        });
+        expect(calls).toHaveLength(1);
+      }
+    });
+
+    it("names the network error without the target URL's path", async () => {
+      const err = Object.assign(new TypeError("fetch failed"), {
+        cause: { code: "ECONNREFUSED" },
+      });
+      const { d, lines } = dispatcher([err], { maxAttempts: 2 });
+      expect(await d.deliver(event())).toEqual({
+        delivered: false,
+        attempts: 2,
+        reason: "ECONNREFUSED",
+      });
+      const logged = JSON.stringify(lines);
+      expect(logged).toContain("wallet.example");
+      expect(logged).not.toContain("/hooks/corridor");
+    });
+
+    it("drops events past maxPending instead of growing without bound", async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const { d, lines } = dispatcher([503, 200], {
+        maxPending: 2,
+        sleep: () => gate,
+      });
+      d.notify(event({ version: 1 }));
+      d.notify(event({ version: 2 }));
+      d.notify(event({ version: 3 }));
+      expect(d.pendingCount()).toBe(2);
+      expect(lines.some((l) => l.event === "corridor.webhook.dropped")).toBe(true);
+      release();
+      await d.drain();
+      expect(d.pendingCount()).toBe(0);
+    });
+  });
+
+  describe("wired into the service", () => {
+    function setup(adapterOpts = {}, answers: Array<number | Error> = [200]) {
+      const rec = recorder(answers);
+      const lines: { level: string; event: string }[] = [];
+      const logger: Logger = { log: (level, ev) => void lines.push({ level, event: ev }) };
+      const s = createService({
+        corridors: new Map([["test", corridor()]]),
+        deps: { ...deps(adapterOpts), logger },
+        apiKeys: new Map<string, ApiKey>([["k1", { secret: "acme-secret", tenant: "acme" }]]),
+        webhook: {
+          url: URL_OK,
+          secret: SECRET,
+          fetch: rec.fetch,
+          sleep: async () => {},
+        },
+      });
+      const pay = (key = "p1") =>
+        s.route({
+          method: "POST",
+          path: "/payments",
+          body: intentBody(key),
+          headers: { authorization: "Bearer acme-secret" },
+        });
+      const payloads = () => rec.calls.map((c) => JSON.parse(c.body) as WebhookPayload);
+      return { s, pay, payloads, lines, calls: rec.calls };
+    }
+
+    it("sends payment.settled then payment.completed for a successful payment", async () => {
+      const { s, pay, payloads, calls } = setup();
+      expect((await pay()).status).toBe(200);
+      await s.drainWebhooks();
+      const sent = payloads();
+      expect(sent.map((p) => p.type).sort()).toEqual(["payment.completed", "payment.settled"]);
+      for (const p of sent) {
+        expect(p.data).toMatchObject({
+          idempotencyKey: "p1",
+          corridorId: "test",
+          owner: "tenant:acme",
+        });
+        expect(p.data.stellarTxHash).toMatch(/^mocktx/);
+      }
+      expect(new Set(sent.map((p) => p.eventId)).size).toBe(2);
+      for (const c of calls) {
+        // Only what a backend needs to look the payment up: nothing about the people in it.
+        expect(c.body).not.toMatch(/"sender"|"recipient"|"sourceAmount"/);
+        expect(
+          verifyWebhookSignature({
+            secret: SECRET,
+            body: c.body,
+            timestamp: c.headers["x-corridor-timestamp"],
+            signature: c.headers["x-corridor-signature"],
+          }),
+        ).toBe(true);
+      }
+    });
+
+    it("sends nothing new when a completed payment is replayed", async () => {
+      const { s, pay, payloads } = setup();
+      await pay("dup");
+      await s.drainWebhooks();
+      const before = payloads().length;
+      expect((await pay("dup")).status).toBe(200);
+      await s.drainWebhooks();
+      expect(payloads()).toHaveLength(before);
+    });
+
+    it("sends payment.failed, with the reason, when the run fails", async () => {
+      const { s, pay, payloads } = setup({ kyc: "rejected" });
+      expect((await pay()).status).toBe(403);
+      await s.drainWebhooks();
+      const sent = payloads();
+      expect(sent.map((p) => p.type)).toEqual(["payment.failed"]);
+      expect(sent[0]!.data.state).toBe("failed");
+      expect(sent[0]!.data.error).toBeTruthy();
+    });
+
+    it("never changes a payment's outcome when the receiver is down", async () => {
+      const { s, pay, lines } = setup({}, [new TypeError("fetch failed")]);
+      const r = await pay();
+      expect(r.status).toBe(200);
+      expect((r.body as { state: string }).state).toBe("completed");
+      await s.drainWebhooks();
+      expect(lines.filter((l) => l.event === "corridor.webhook.failed")).toHaveLength(2);
+    });
+
+    it("keeps a paymentEvents sink the caller already passed", async () => {
+      const seen: string[] = [];
+      const rec = recorder([200]);
+      const s = createService({
+        corridors: new Map([["test", corridor()]]),
+        deps: { ...deps(), paymentEvents: { notify: (e) => void seen.push(e.type) } },
+        webhook: { url: URL_OK, secret: SECRET, fetch: rec.fetch },
+      });
+      await s.route({ method: "POST", path: "/payments", body: intentBody() });
+      await s.drainWebhooks();
+      expect(seen.sort()).toEqual(["payment.completed", "payment.settled"]);
+      expect(rec.calls).toHaveLength(2);
+    });
+
+    it("leaves a payment alone when the engine's sink throws", async () => {
+      const lines: string[] = [];
+      const s = createService({
+        corridors: new Map([["test", corridor()]]),
+        deps: {
+          ...deps(),
+          logger: { log: (_l, ev) => void lines.push(ev) },
+          paymentEvents: {
+            notify: () => {
+              throw new Error("sink exploded");
+            },
+          },
+        },
+      });
+      const r = await s.route({ method: "POST", path: "/payments", body: intentBody() });
+      expect((r.body as { state: string }).state).toBe("completed");
+      expect(lines.filter((e) => e === "corridor.payment_event_failed")).toHaveLength(2);
+      await expect(s.drainWebhooks()).resolves.toBeUndefined();
+    });
+
+    it("maps exactly the four reported states to event types", () => {
+      expect(paymentStatusEventType("settled")).toBe("payment.settled");
+      expect(paymentStatusEventType("completed")).toBe("payment.completed");
+      expect(paymentStatusEventType("held")).toBe("payment.held");
+      expect(paymentStatusEventType("failed")).toBe("payment.failed");
+      for (const s of ["created", "quoted", "settling", "reconciled", "refunded"] as const) {
+        expect(paymentStatusEventType(s)).toBeUndefined();
+      }
+    });
   });
 });

@@ -1367,3 +1367,65 @@ describe("scripted mock SEP-6 anchor (mock-sep6-anchor) and conformance (#200)",
     expectConformance(report);
   });
 });
+
+describe("estimateSep6Fee deposit & withdraw fee calculation (#996)", () => {
+  it("calculates fixed, percent, combined, and /fee endpoint fallback fees with exact decimal math", async () => {
+    const { estimateSep6Fee } = await import("@corridor/sep6");
+
+    // Fixed only
+    const fixed = await estimateSep6Fee(
+      { withdraw: { USDC: { enabled: true, fee_fixed: "2.50" } } },
+      "USDC",
+      "100",
+      "withdraw",
+    );
+    expect(fixed).toEqual({
+      ok: true,
+      value: { totalFee: "2.5", fixedFee: "2.5", percentFee: "0", source: "info" },
+    });
+
+    // Percent only (1.5% of 200 = 3)
+    const pct = await estimateSep6Fee(
+      { deposit: { USDC: { enabled: true, fee_percent: "1.5" } } },
+      "USDC",
+      "200",
+      "deposit",
+    );
+    expect(pct).toEqual({
+      ok: true,
+      value: { totalFee: "3", fixedFee: "0", percentFee: "3", source: "info" },
+    });
+
+    // Combined fixed + percent (1.25 + 0.5% of 100 = 1.75)
+    const combined = await estimateSep6Fee(
+      { withdraw: { USDC: { enabled: true, fee_fixed: "1.25", fee_percent: "0.5" } } },
+      "USDC",
+      "100",
+      "withdraw",
+    );
+    expect(combined).toEqual({
+      ok: true,
+      value: { totalFee: "1.75", fixedFee: "1.25", percentFee: "0.5", source: "info" },
+    });
+
+    // /fee endpoint fallback
+    const endpoint = await estimateSep6Fee(
+      { withdraw: { USDC: { enabled: true } }, fee: { enabled: true } },
+      "USDC",
+      "100",
+      "withdraw",
+      {
+        transferServer: "https://anchor.example/sep6",
+        fetchImpl: (async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({ fee: 4.25 }),
+        })) as unknown as typeof fetch,
+      },
+    );
+    expect(endpoint).toEqual({
+      ok: true,
+      value: { totalFee: "4.25", fixedFee: "4.25", percentFee: "0", source: "fee_endpoint" },
+    });
+  });
+});
