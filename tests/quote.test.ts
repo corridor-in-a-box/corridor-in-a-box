@@ -642,7 +642,8 @@ describe("Sep38MultiContextQuoteAdapter", () => {
       fetchImpl: fn,
       name: c.dest.name,
       authToken: async () => ({ ok: true, value: undefined }),
-      quoteServer: () => c.dest.endpoints.quote_server,
+      quoteServer: () =>
+        "quote_server" in c.dest.endpoints ? c.dest.endpoints.quote_server : undefined,
     });
     const r = await adapter.quote(sampleIntent, c);
     expect(r.ok).toBe(true);
