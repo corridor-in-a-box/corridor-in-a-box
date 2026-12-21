@@ -25,6 +25,7 @@
       "@corridor/router": ["../packages/router/src/index.ts"],
       "@corridor/types": ["../packages/types/src/index.ts"],
       "@corridor/probe": ["../packages/probe/src/index.ts"],
+      "@corridor/receipts": ["../packages/receipts/src/index.ts"],
       // Sources under ../packages import these by bare name, and resolution starts
       // from THEIR directory (no node_modules up there when web/ is installed on its
       // own), so point them at web/'s copies.
