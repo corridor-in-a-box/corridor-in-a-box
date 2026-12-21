@@ -1643,3 +1643,91 @@ describe("corridor routes (#619)", () => {
     });
   });
 });
+
+describe("corridor breaker watch (#1036)", () => {
+  it("parses watch flags and formats healthy, partially halted, and all-halted states in table and JSON modes", async () => {
+    const { formatBreakerWatch } = await import("../packages/cli/src/breaker");
+
+    expect(parseBreakerArgs(["watch"])).toEqual({
+      ok: true,
+      command: { kind: "watch", onlyHalted: false, json: false },
+    });
+    expect(parseBreakerArgs(["watch", "--only-halted", "--json"])).toEqual({
+      ok: true,
+      command: { kind: "watch", onlyHalted: true, json: true },
+    });
+
+    const nowMs = 1_800_000_060_000;
+    const healthy: BreakerRecord = {
+      corridorId: "ng-cowrie",
+      state: "closed",
+      consecutiveFailures: 0,
+      updatedAt: nowMs - 10_000,
+    };
+    const halted: BreakerRecord = {
+      corridorId: "mx-example",
+      state: "open",
+      consecutiveFailures: 3,
+      trippedAt: nowMs - 60_000,
+      lastError: "anchor 503",
+      updatedAt: nowMs - 60_000,
+    };
+
+    // Healthy only
+    expect(formatBreakerWatch([healthy], { onlyHalted: true, nowMs })).toContain(
+      "no halted corridors",
+    );
+
+    // Partially halted (table)
+    const table = formatBreakerWatch([healthy, halted], { nowMs });
+    expect(table).toContain("ng-cowrie | CLOSED | 0 | — | —");
+    expect(table).toContain("mx-example | OPEN | 3 | 60s | anchor 503");
+
+    // All halted (JSON with --only-halted)
+    const json = JSON.parse(
+      formatBreakerWatch([healthy, halted], { onlyHalted: true, json: true, nowMs }),
+    ) as {
+      total: number;
+      halted: number;
+      corridors: { corridorId: string; breakerState: string }[];
+    };
+    expect(json.total).toBe(2);
+    expect(json.halted).toBe(1);
+    expect(json.corridors).toHaveLength(1);
+    expect(json.corridors[0]?.corridorId).toBe("mx-example");
+    expect(json.corridors[0]?.breakerState).toBe("OPEN");
+  });
+});
+
+describe("corridor completion (#1039)", () => {
+  it.each(["bash", "zsh", "fish"] as const)(
+    "generates a completion script for %s listing all top-level commands",
+    (shell) => {
+      const res = run(["completion", shell]);
+      expect(res.status, res.stderr).toBe(0);
+      for (const cmd of [
+        "validate",
+        "plan",
+        "lint",
+        "canary",
+        "new",
+        "runs",
+        "resolve",
+        "breaker",
+        "profile",
+        "routes",
+        "completion",
+      ]) {
+        expect(res.stdout).toContain(cmd);
+      }
+      expect(res.stdout).toContain("corridor");
+    },
+  );
+
+  it("exits with usage code 2 when shell is missing or unsupported", () => {
+    expect(run(["completion"]).status).toBe(2);
+    const bad = run(["completion", "powershell"]);
+    expect(bad.status).toBe(2);
+    expect(bad.stderr).toContain("usage: corridor completion <bash|zsh|fish>");
+  });
+});

@@ -1025,3 +1025,228 @@ describe("chaos: crash + resume never re-moves money", () => {
 function intentKeyCell(cell: Cell): PaymentIntent {
   return intentFor(intentKey(cell));
 }
+
+describe("multi-failure chaos scenarios (#1056)", () => {
+  it("recovers from mid-quote timeout + anchor 503 burst and settles at most once across duplicate client retries", async () => {
+    const { createMockAdapter } = await import("@corridor/adapter-kit");
+    const { InMemoryIdempotencyStore, createMockSubmitter, execute } =
+      await import("@corridor/engine");
+    const { parseCorridor } = await import("@corridor/manifest");
+    const { StaticRouteResolver } = await import("@corridor/router");
+    const { fail } = await import("@corridor/types");
+
+    const parsed = parseCorridor({
+      id: "chaos-lane-1056",
+      source: { name: "S", asset: "USDC", endpoints: { home_domain: "s.example" } },
+      dest: {
+        name: "D",
+        asset: "iso4217:USD",
+        endpoints: {
+          home_domain: "d.example",
+          transfer_server_sep31: "https://d.example/sep31",
+          endpoints_verified_at: "1970-01-01",
+        },
+      },
+      fx: { path: ["USDC", "USD"], who_holds_risk: "receiving_anchor" },
+      compliance: { source_jurisdiction: "US", dest_jurisdiction: "US" },
+      settlement: { network: "testnet", asset_issuer: "GISSUER" },
+      recovery: { max_retries: 3, timeout_seconds: 60 },
+      proof: {
+        canary_completed_at: "1970-01-01T00:00:00Z",
+        stellar_tx_hash: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        anchor_transaction_id: "canary-chaos",
+        amount: "1",
+        max_age_days: 50000,
+      },
+    });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    const c = parsed.value;
+
+    const base = createMockAdapter();
+    let quoteAttempts = 0;
+    let openAttempts = 0;
+    let pollAttempts = 0;
+
+    const flakyAdapter = {
+      ...base,
+      async requestQuote(intent: Parameters<typeof base.requestQuote>[0], corridor: typeof c) {
+        quoteAttempts += 1;
+        if (quoteAttempts === 1) {
+          return fail("ANCHOR_UNAVAILABLE", "simulated mid-quote timeout", {
+            retryable: true,
+          });
+        }
+        return base.requestQuote(intent, corridor);
+      },
+      async openTransaction(
+        intent: Parameters<typeof base.openTransaction>[0],
+        quote: Parameters<typeof base.openTransaction>[1],
+        corridor: typeof c,
+      ) {
+        openAttempts += 1;
+        if (openAttempts === 1) {
+          return fail("ANCHOR_UNAVAILABLE", "simulated HTTP 503 burst on open", {
+            retryable: true,
+          });
+        }
+        return base.openTransaction(intent, quote, corridor);
+      },
+      async getTransaction(txId: string) {
+        pollAttempts += 1;
+        if (pollAttempts <= 2) {
+          return fail("ANCHOR_UNAVAILABLE", "simulated HTTP 503 burst on poll", {
+            retryable: true,
+          });
+        }
+        return base.getTransaction(txId);
+      },
+    };
+
+    const innerSubmitter = createMockSubmitter();
+    let submitCalls = 0;
+    const submitter = {
+      ...innerSubmitter,
+      async submit(req: Parameters<typeof innerSubmitter.submit>[0]) {
+        submitCalls += 1;
+        return innerSubmitter.submit(req);
+      },
+    };
+
+    let fakeNow = Date.now();
+    const deps = {
+      resolver: new StaticRouteResolver(() => flakyAdapter, {
+        trustManifestWithoutAttestation: true,
+      }),
+      submitter,
+      idempotency: new InMemoryIdempotencyStore(),
+      now: () => fakeNow,
+      sleep: async (ms: number) => {
+        fakeNow += ms;
+      },
+      trustManifestWithoutAttestation: true,
+      unsafeSkipPreSettleGate: true,
+    };
+
+    const makeIntent = (idempotencyKey: string) => ({
+      idempotencyKey,
+      corridorId: "chaos-lane-1056",
+      sender: { id: "sender-1" },
+      recipient: { id: "recipient-1" },
+      sourceAmount: { asset: "USDC", amount: "25.00" },
+    });
+
+    const t1 = await execute(makeIntent("chaos-quote-timeout-1"), c, deps);
+    const t2 = await execute(makeIntent("chaos-quote-timeout-1"), c, deps);
+    expect(t1.ok).toBe(false);
+    expect(t2.ok).toBe(false);
+    expect(submitCalls).toBe(0);
+
+    const o1 = await execute(makeIntent("chaos-open-503-1"), c, deps);
+    const o2 = await execute(makeIntent("chaos-open-503-1"), c, deps);
+    expect(o1.ok).toBe(false);
+    expect(o2.ok).toBe(false);
+    expect(submitCalls).toBe(0);
+
+    const p1 = await execute(makeIntent("chaos-poll-503-1"), c, deps);
+    const p2 = await execute(makeIntent("chaos-poll-503-1"), c, deps);
+    expect(p1.ok).toBe(true);
+    expect(p2.ok).toBe(true);
+    expect(submitCalls).toBe(1);
+  });
+
+  it("prevents double-settlement under transient DB reconnect errors and concurrent duplicate retries", async () => {
+    const { createMockAdapter } = await import("@corridor/adapter-kit");
+    const { InMemoryIdempotencyStore, createMockSubmitter, execute } =
+      await import("@corridor/engine");
+    const { parseCorridor } = await import("@corridor/manifest");
+    const { StaticRouteResolver } = await import("@corridor/router");
+
+    const parsed = parseCorridor({
+      id: "chaos-lane-db-1056",
+      source: { name: "S", asset: "USDC", endpoints: { home_domain: "s.example" } },
+      dest: {
+        name: "D",
+        asset: "iso4217:USD",
+        endpoints: {
+          home_domain: "d.example",
+          transfer_server_sep31: "https://d.example/sep31",
+          endpoints_verified_at: "1970-01-01",
+        },
+      },
+      fx: { path: ["USDC", "USD"], who_holds_risk: "receiving_anchor" },
+      compliance: { source_jurisdiction: "US", dest_jurisdiction: "US" },
+      settlement: { network: "testnet", asset_issuer: "GISSUER" },
+      recovery: { max_retries: 3, timeout_seconds: 60 },
+      proof: {
+        canary_completed_at: "1970-01-01T00:00:00Z",
+        stellar_tx_hash: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        anchor_transaction_id: "canary-chaos",
+        amount: "1",
+        max_age_days: 50000,
+      },
+    });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    const c = parsed.value;
+
+    const innerStore = new InMemoryIdempotencyStore();
+    let getCalls = 0;
+    const flakyStore = new Proxy(innerStore, {
+      get(target, prop, receiver) {
+        if (prop === "get") {
+          return async (key: string) => {
+            getCalls += 1;
+            if (getCalls === 1) throw new Error("simulated DB connection reset");
+            return target.get(key);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
+    const innerSubmitter = createMockSubmitter();
+    let submitCalls = 0;
+    const submitter = {
+      ...innerSubmitter,
+      async submit(req: Parameters<typeof innerSubmitter.submit>[0]) {
+        submitCalls += 1;
+        return innerSubmitter.submit(req);
+      },
+    };
+
+    let fakeNow = Date.now();
+    const deps = {
+      resolver: new StaticRouteResolver(() => createMockAdapter(), {
+        trustManifestWithoutAttestation: true,
+      }),
+      submitter,
+      idempotency: flakyStore,
+      now: () => fakeNow,
+      sleep: async (ms: number) => {
+        fakeNow += ms;
+      },
+      trustManifestWithoutAttestation: true,
+      unsafeSkipPreSettleGate: true,
+    };
+
+    const intent = {
+      idempotencyKey: "chaos-db-reconnect-1",
+      corridorId: "chaos-lane-db-1056",
+      sender: { id: "sender-1" },
+      recipient: { id: "recipient-1" },
+      sourceAmount: { asset: "USDC", amount: "25.00" },
+    };
+
+    await expect(execute(intent, c, deps)).rejects.toThrow("simulated DB connection reset");
+    expect(submitCalls).toBe(0);
+
+    const [a, b, d] = await Promise.all([
+      execute(intent, c, deps),
+      execute(intent, c, deps),
+      execute(intent, c, deps),
+    ]);
+
+    expect(submitCalls).toBe(1);
+    expect([a, b, d].some((r) => r.ok && r.value.state === "completed")).toBe(true);
+  });
+});

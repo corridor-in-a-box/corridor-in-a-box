@@ -10,6 +10,7 @@ import {
   isReferenceSource,
   minimumDataStatus,
   pairMatches,
+  resolveRateAvailabilityState,
   segmentsToSvgPath,
 } from "../web/lib/rates";
 
@@ -235,5 +236,82 @@ describe("rate history chart source", () => {
     for (const page of ["web/app/page.tsx", "web/app/corridors/[id]/page.tsx"]) {
       expect(read(page)).toMatch(/fetchRateSummaries\(\)/);
     }
+  });
+
+  it("renders accessible status/alert states on /rates and RateHistoryChart without simulated rates (#1044)", () => {
+    const ratesPage = read("web/app/rates/page.tsx");
+    const chart = read("web/components/RateHistoryChart.tsx");
+    expect(ratesPage).toContain("resolveRateAvailabilityState");
+    expect(ratesPage).toContain("role={availability.role}");
+    expect(ratesPage).toContain("Try again");
+    expect(ratesPage).not.toMatch(/seededRandom|Math\.random|mock-anchor/);
+    expect(chart).toContain("resolveRateAvailabilityState");
+    expect(chart).toContain("role={availability.role}");
+    expect(chart).toContain("Try again");
+  });
+});
+
+describe("accessible empty and error state classification (#1044)", () => {
+  it("reports role='status' when no rate summary source is configured", () => {
+    const state = resolveRateAvailabilityState({
+      ok: false,
+      configured: false,
+      error: "not_configured",
+      hasData: false,
+    });
+    expect(state.kind).toBe("unconfigured");
+    expect(state.role).toBe("status");
+    expect(state.retryable).toBe(false);
+    expect(state.description).toContain("RATE_SUMMARIES_URL");
+    expect(state.description).toMatch(/No assumed or placeholder rates/i);
+  });
+
+  it("reports retryable role='alert' when a configured rate summary source fails", () => {
+    for (const error of ["upstream_unavailable", "invalid_payload", "invalid_url"] as const) {
+      const state = resolveRateAvailabilityState({
+        ok: false,
+        configured: true,
+        error,
+        hasData: false,
+      });
+      expect(state.kind).toBe("error");
+      expect(state.role).toBe("alert");
+      expect(state.retryable).toBe(true);
+      expect(state.description).toContain(error);
+      expect(state.description).toMatch(/No stale or placeholder rates/i);
+    }
+  });
+
+  it("reports role='status' when configured source succeeds with zero samples", () => {
+    const general = resolveRateAvailabilityState({
+      ok: true,
+      configured: true,
+      hasData: false,
+    });
+    expect(general.kind).toBe("empty");
+    expect(general.role).toBe("status");
+    expect(general.retryable).toBe(false);
+    expect(general.title).toContain("No daily rate summaries published yet");
+
+    const perPair = resolveRateAvailabilityState({
+      ok: true,
+      configured: true,
+      hasData: false,
+      pairLabel: "USDC/NGN",
+    });
+    expect(perPair.kind).toBe("empty");
+    expect(perPair.role).toBe("status");
+    expect(perPair.title).toContain("USDC/NGN");
+  });
+
+  it("reports ready when configured source succeeds with data", () => {
+    const state = resolveRateAvailabilityState({
+      ok: true,
+      configured: true,
+      hasData: true,
+    });
+    expect(state.kind).toBe("ready");
+    expect(state.role).toBeUndefined();
+    expect(state.retryable).toBe(false);
   });
 });

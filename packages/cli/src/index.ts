@@ -47,6 +47,7 @@ import {
   formatBreakerRecord,
   formatBreakerReset,
   formatBreakerTable,
+  formatBreakerWatch,
   openBreakerSession,
   parseBreakerArgs,
   type BreakerCommand,
@@ -65,6 +66,7 @@ import {
   type RegistryNetwork,
 } from "./plan-registry.js";
 import { routesCommand } from "./routes.js";
+import { keysCommand } from "./keys.js";
 
 /** The first line is the main usage text; the breaker help follows it. */
 const USAGE = [
@@ -76,6 +78,8 @@ const USAGE = [
   '       corridor breaker <status [corridorId] | reset <corridorId> --reason "…">',
   "       corridor new <domain> [--from-registry] [--source-asset <asset>] [--network <public|testnet>] [--out <file>] [--allow-not-runnable]",
   "       corridor new --from-registry <domain> [options]",
+  "       corridor keys check <domain> [--contract <C...>] [--network <testnet|public>] [--rpc <url>] [--json]",
+  "       corridor completion <bash|zsh|fish>",
   "",
   "corridor breaker — inspect and reopen halted lanes (reads DATABASE_URL):",
   BREAKER_USAGE,
@@ -99,7 +103,9 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === "new") return newCommand(argv.slice(1));
   if (cmd === "profile") return profileCommand(argv.slice(1));
   if (cmd === "routes") return routesCommand(argv.slice(1));
+  if (cmd === "completion") return completionCommand(argv.slice(1));
   if (cmd === "diff") return diffCommand(argv.slice(1));
+  if (cmd === "keys") return keysCommand(argv.slice(1));
   if (!cmd || (cmd !== "validate" && cmd !== "plan" && cmd !== "lint" && cmd !== "canary")) {
     console.error(USAGE);
     return EXIT_USAGE;
@@ -336,6 +342,13 @@ async function breakerCommand(argv: string[]): Promise<number> {
     if (command.kind === "status") {
       return await breakerStatus(store, command);
     }
+    if (command.kind === "watch") {
+      const records = await store.list();
+      console.log(
+        formatBreakerWatch(records, { onlyHalted: command.onlyHalted, json: command.json }),
+      );
+      return EXIT_OK;
+    }
     return await breakerReset(store, command);
   } finally {
     // The pool keeps the process alive, so this is not optional tidiness: an
@@ -424,6 +437,130 @@ async function withStore(
   } finally {
     await opened.close();
   }
+}
+
+const COMPLETION_COMMANDS = [
+  "validate",
+  "plan",
+  "lint",
+  "canary",
+  "new",
+  "runs",
+  "resolve",
+  "breaker",
+  "profile",
+  "routes",
+  "diff",
+  "keys",
+  "doctor",
+  "completion",
+] as const;
+
+const COMPLETION_FLAGS: Record<string, readonly string[]> = {
+  validate: [],
+  plan: ["--json", "--registry", "--network"],
+  lint: [],
+  canary: ["--amount", "--network", "--skip-doctor", "--write", "--dry-run"],
+  new: ["--from-registry", "--source-asset", "--network", "--out", "--allow-not-runnable"],
+  runs: ["list", "--state"],
+  resolve: ["--outcome", "--note"],
+  breaker: ["status", "reset", "--reason"],
+  profile: ["validate", "--json"],
+  routes: [
+    "--amount",
+    "--to",
+    "--country",
+    "--from",
+    "--labels",
+    "--network",
+    "--dir",
+    "--offline",
+    "--json",
+  ],
+  diff: [],
+  keys: ["check", "--contract", "--network", "--rpc", "--json"],
+  doctor: ["--live", "--network"],
+  completion: ["bash", "zsh", "fish"],
+};
+
+function generateCompletion(shell: "bash" | "zsh" | "fish"): string {
+  const cmds = COMPLETION_COMMANDS.join(" ");
+  if (shell === "bash") {
+    const cases = Object.entries(COMPLETION_FLAGS)
+      .map(
+        ([cmd, flags]) =>
+          `      ${cmd}) COMPREPLY=( $(compgen -W "${flags.join(" ")}" -- "$cur") ); return 0 ;;`,
+      )
+      .join("\n");
+    return [
+      "# bash completion for corridor",
+      "_corridor_completions() {",
+      '  local cur="${COMP_WORDS[COMP_CWORD]}"',
+      '  local cmd="${COMP_WORDS[1]}"',
+      "  if [[ $COMP_CWORD -eq 1 ]]; then",
+      `    COMPREPLY=( $(compgen -W "${cmds}" -- "$cur") )`,
+      "    return 0",
+      "  fi",
+      '  case "$cmd" in',
+      cases,
+      "  esac",
+      "}",
+      "complete -F _corridor_completions corridor",
+      "",
+    ].join("\n");
+  }
+
+  if (shell === "zsh") {
+    const cmdList = COMPLETION_COMMANDS.map((c) => `'${c}'`).join(" ");
+    const cases = Object.entries(COMPLETION_FLAGS)
+      .map(
+        ([cmd, flags]) => `    ${cmd}) _arguments ${flags.map((f) => `'${f}'`).join(" ")} ;;`,
+      )
+      .join("\n");
+    return [
+      "#compdef corridor",
+      "_corridor() {",
+      "  local -a commands",
+      `  commands=(${cmdList})`,
+      "  if (( CURRENT == 2 )); then",
+      "    _describe 'command' commands",
+      "    return",
+      "  fi",
+      '  case "$words[2]" in',
+      cases,
+      "  esac",
+      "}",
+      "compdef _corridor corridor",
+      "",
+    ].join("\n");
+  }
+
+  // fish
+  const lines = [
+    "# fish completion for corridor",
+    ...COMPLETION_COMMANDS.map(
+      (c) => `complete -c corridor -n "__fish_use_subcommand" -a "${c}"`,
+    ),
+    ...Object.entries(COMPLETION_FLAGS).flatMap(([cmd, flags]) =>
+      flags.map((f) =>
+        f.startsWith("--")
+          ? `complete -c corridor -n "__fish_seen_subcommand_from ${cmd}" -l "${f.slice(2)}"`
+          : `complete -c corridor -n "__fish_seen_subcommand_from ${cmd}" -a "${f}"`,
+      ),
+    ),
+    "",
+  ];
+  return lines.join("\n");
+}
+
+function completionCommand(args: string[]): number {
+  const [shell] = args;
+  if (shell !== "bash" && shell !== "zsh" && shell !== "fish") {
+    console.error("usage: corridor completion <bash|zsh|fish>");
+    return EXIT_USAGE;
+  }
+  process.stdout.write(generateCompletion(shell));
+  return EXIT_OK;
 }
 
 void main(process.argv.slice(2))
