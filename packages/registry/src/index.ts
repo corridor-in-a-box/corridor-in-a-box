@@ -57,6 +57,7 @@ export enum RegistryContractError {
   DuplicateAsset = 9,
   InvalidCountry = 10,
   InvalidAmount = 11,
+  InvalidSuspensionEnd = 12,
 }
 
 /**
@@ -149,6 +150,26 @@ export interface AnchorReceiveList {
    */
   readonly attestedLedger: number;
   readonly attester: string;
+}
+
+/** Why the admin suspended an anchor, by its on-chain code. Mirrors `SuspensionReason`. */
+export const SUSPENSION_REASONS = {
+  1: "stale_toml",
+  2: "sep31_down",
+  3: "admin_hold",
+} as const;
+
+export type SuspensionReason = (typeof SUSPENSION_REASONS)[keyof typeof SUSPENSION_REASONS];
+
+/** A suspension in force. DECLARED by the registry admin, not observed by a probe. */
+export interface AnchorSuspension {
+  readonly domain: string;
+  /** `unknown` when the contract has a reason code this client does not. */
+  readonly reason: SuspensionReason | "unknown";
+  /** Unix seconds at which it ends. A bigint: the contract stores a u64. */
+  readonly suspendedUntil: bigint;
+  /** Ledger at which the admin recorded it. */
+  readonly suspendedLedger: number;
 }
 
 export interface HistoryOptions {
@@ -288,6 +309,14 @@ interface RawReceiveList {
   assets: RawReceiveAsset[];
   attested_ledger: number;
   attester: string;
+}
+
+/** Raw shape of `suspension`'s return value when one is in force. */
+interface RawSuspension {
+  domain: string;
+  reason: number;
+  suspended_until: bigint;
+  suspended_ledger: number;
 }
 
 /**
@@ -471,6 +500,32 @@ export class AnchorRegistry {
       nativeToScValString(code),
     );
     return raw === null || raw === undefined ? null : receiveAssetLimits(raw);
+  }
+
+  /**
+   * The suspension in force for a domain, or `null` when it is not suspended.
+   *
+   * The contract compares the end against the ledger's own clock, so one that has
+   * run out reads as `null`. So does a registry deployed before suspensions
+   * existed: nobody can have suspended anything in it. Any other failure is
+   * rethrown, because "could not check" must not read as "not suspended".
+   */
+  async getSuspension(domain: string): Promise<AnchorSuspension | null> {
+    let raw: RawSuspension | null;
+    try {
+      raw = await this.read<RawSuspension | null>("suspension", nativeToScValString(domain));
+    } catch (e) {
+      if (String(e instanceof Error ? e.message : e).includes(MISSING_METHOD)) return null;
+      throw e;
+    }
+    if (raw === null || raw === undefined) return null;
+    const reasons: Readonly<Record<number, SuspensionReason>> = SUSPENSION_REASONS;
+    return {
+      domain: raw.domain,
+      reason: reasons[raw.reason] ?? "unknown",
+      suspendedUntil: BigInt(raw.suspended_until),
+      suspendedLedger: raw.suspended_ledger,
+    };
   }
 
   /** SHA-256 of the stellar.toml the latest attestation was made from. */

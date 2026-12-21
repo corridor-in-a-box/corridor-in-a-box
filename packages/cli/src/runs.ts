@@ -1,29 +1,16 @@
 // Held-run operator commands. Kept free of process/argv side effects so tests
 // can drive them against an in-memory IdempotencyStore.
 
-import type { IdempotencyStore, ResolutionOutcome, StoredRun } from "@corridor/engine";
+import {
+  ALL_STATES,
+  type IdempotencyStore,
+  type ResolutionOutcome,
+  type StoredRun,
+} from "@corridor/engine";
 
 export type RunState = StoredRun["state"];
 
-export const VALID_RUN_STATES: readonly RunState[] = [
-  "created",
-  "quoted",
-  "compliant",
-  "opened",
-  "funding",
-  "funded",
-  "verifying",
-  "settling",
-  "retrying",
-  "settled",
-  "reconciled",
-  "completed",
-  "recovering",
-  "refund_pending",
-  "refunded",
-  "held",
-  "failed",
-] as const;
+export const VALID_RUN_STATES: readonly RunState[] = ALL_STATES;
 
 const VALID_RUN_STATE_SET = new Set<string>(VALID_RUN_STATES);
 

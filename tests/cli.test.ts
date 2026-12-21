@@ -1,12 +1,19 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { InMemoryIdempotencyStore } from "@corridor/engine";
 import type { BreakerRecord, RunResult, SettlementRequest } from "@corridor/engine";
+import { Keypair } from "@stellar/stellar-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { liveness, loadCorridor, parseCorridor, type Corridor } from "@corridor/manifest";
+import {
+  liveness,
+  loadCorridor,
+  parseCorridor,
+  parseCorridorYaml,
+  type Corridor,
+} from "@corridor/manifest";
 import { ok } from "@corridor/types";
 import type { SettlementFacts } from "@corridor/stellar";
 import { finalizeCanary, type PaymentVerifier } from "../packages/cli/src/proof";
@@ -23,6 +30,13 @@ import {
   formatBreakerTable,
   parseBreakerArgs,
 } from "../packages/cli/src/breaker";
+import {
+  formatDoctor,
+  parseDoctorArgs,
+  runDoctor,
+  type DoctorDeps,
+} from "../packages/cli/src/doctor";
+import { categorize, diffCorridors, formatCorridorDiff } from "../packages/cli/src/diff";
 import {
   compareManifestToToml,
   formatLintResult,
@@ -147,10 +161,15 @@ function fixtureCopy(): string {
 }
 
 describe("corridor CLI", () => {
-  it("requires held state for run listing", () => {
-    const r = run(["runs", "list", "--state", "completed"]);
-    expect(r.status).toBe(2);
-    expect(r.stderr).toContain("corridor runs list --state held");
+  it("validates --state for run listing against canonical engine states", () => {
+    const bad = run(["runs", "list", "--state", "not_a_state"]);
+    expect(bad.status).toBe(2);
+    expect(bad.stderr).toContain("invalid --state");
+    expect(bad.stderr).toContain("Allowed values:");
+
+    const nonHeld = run(["runs", "list", "--state", "completed"], { DATABASE_URL: "" });
+    expect(nonHeld.status).toBe(1);
+    expect(nonHeld.stderr).toContain("DATABASE_URL is required");
   });
 
   it("requires an outcome and note to resolve a run", () => {
@@ -1128,6 +1147,286 @@ describe("corridor lint", () => {
   });
 });
 
+describe("corridor diff (#1040)", () => {
+  const PROVEN = join(REPO_ROOT, "tests/fixtures/proven.corridor.yaml");
+  const yaml = readFileSync(PROVEN, "utf8");
+
+  /** The proven fixture with each `[from, to]` replaced; every `from` must be there. */
+  function edited(...edits: readonly (readonly [string, string])[]): string {
+    return edits.reduce((text, [from, to]) => {
+      if (!text.includes(from)) throw new Error(`fixture has no "${from}"`);
+      return text.replace(from, to);
+    }, yaml);
+  }
+  function parsed(text: string): Corridor {
+    const r = parseCorridorYaml(text);
+    if (!r.ok) throw new Error(r.error.message);
+    return r.value;
+  }
+  const changesFor = (...edits: readonly (readonly [string, string])[]) =>
+    diffCorridors(parsed(yaml), parsed(edited(...edits))).map((c) => [c.path, c.category]);
+
+  it("puts endpoints, protocol-level trust and settlement under security-critical", () => {
+    expect(
+      changesFor(
+        [
+          "transfer_server_sep31: http://localhost:8080",
+          "transfer_server_sep31: http://evil.example",
+        ],
+        ["network: testnet", "network: testnet\n  max_slippage_bps: 900"],
+        ["GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5", "GOTHERISSUER"],
+      ),
+    ).toEqual([
+      ["dest.endpoints.transfer_server_sep31", "security-critical"],
+      ["settlement.asset_issuer", "security-critical"],
+      ["settlement.max_slippage_bps", "security-critical"],
+    ]);
+  });
+
+  it("puts rates, amounts and the proof behind the canary cap under pricing/limits", () => {
+    expect(
+      changesFor(
+        ["quote_ttl_seconds: 60", "quote_ttl_seconds: 90"],
+        ["recovery:", 'limits:\n  max_amount: "500"\n\nrecovery:'],
+        ['amount: "50.00"', 'amount: "75.00"'],
+      ),
+    ).toEqual([
+      ["fx.quote_ttl_seconds", "pricing/limits"],
+      ["limits.max_amount", "pricing/limits"],
+      ["proof.amount", "pricing/limits"],
+    ]);
+  });
+
+  it("puts names and notes under metadata, after anything more serious", () => {
+    expect(
+      changesFor(
+        ["id: proven-fixture", "id: proven-fixture\nstatus_note: renamed"],
+        ["name: Fixture Receiving Anchor", "name: New Name"],
+        ["bridge_asset: USDC", "bridge_asset: EURC"],
+      ),
+    ).toEqual([
+      ["settlement.bridge_asset", "security-critical"],
+      ["dest.name", "metadata"],
+      ["status_note", "metadata"],
+    ]);
+  });
+
+  it("treats a field it does not know as security-critical", () => {
+    expect(categorize("dest.added_later")).toBe("security-critical");
+    expect(categorize("new_section.field")).toBe("security-critical");
+  });
+
+  it("sees no change in a legacy-to-explicit migration, a spelled-out default or a comment", () => {
+    const legacy = parsed(edited(["  protocol: sep31\n", ""]));
+    const explicit = parsed(
+      edited(["max_retries: 3", "max_retries: 3 # unchanged\n  refund_wait_seconds: 86400"]),
+    );
+    expect(diffCorridors(legacy, explicit)).toEqual([]);
+    expect(formatCorridorDiff([])).toBe("no semantic changes");
+  });
+
+  describe("exit codes (spawned CLI)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "corridor-diff-"));
+    const write = (name: string, text: string): string => {
+      const file = join(dir, name);
+      writeFileSync(file, text);
+      return file;
+    };
+
+    it("exits 3 on a security-critical change and prints both values", () => {
+      const evil = write(
+        "evil.corridor.yaml",
+        edited(["web_auth: http://localhost:8080/auth", "web_auth: http://evil.example/auth"]),
+      );
+      const r = run(["diff", PROVEN, evil]);
+      expect(r.status).toBe(3);
+      expect(r.stdout).toBe(
+        "security-critical (1)\n" +
+          '  dest.endpoints.web_auth: "http://localhost:8080/auth" -> "http://evil.example/auth"\n',
+      );
+    });
+
+    it("exits 0 when nothing critical changed", () => {
+      const renamed = write(
+        "renamed.corridor.yaml",
+        edited(["name: Fixture Receiving Anchor", "name: New Name"]),
+      );
+      const r = run(["diff", PROVEN, renamed]);
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain("metadata (1)");
+    });
+
+    it("exits 1 and names the file when one cannot be read", () => {
+      const missing = join(dir, "missing.corridor.yaml");
+      const r = run(["diff", PROVEN, missing]);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`✗ ${missing}: MANIFEST_INVALID`);
+    });
+
+    it("exits 2 without two files", () => {
+      const r = run(["diff", PROVEN]);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain("usage: corridor diff");
+    });
+  });
+});
+
+describe("corridor doctor (#1033)", () => {
+  // Generated for this file; the account was never funded on any network.
+  const SEED = Keypair.random().secret();
+  const TESTNET = "Test SDF Network ; September 2015";
+  const CLEAN = {
+    CORRIDORS_DIR: "",
+    CORRIDOR_SIGNER: "",
+    CORRIDOR_SIGNER_SECRET: "",
+    HORIZON_URL: "",
+    SOROBAN_RPC_URL: "",
+    STELLAR_NETWORK_PASSPHRASE: "",
+    CORRIDOR_API_KEYS: "",
+  };
+
+  describe("exit codes (spawned CLI, offline)", () => {
+    it("exits 0 with warnings when nothing is set", () => {
+      const r = run(["doctor"], CLEAN);
+      expect(r.stdout).toMatch(/^PASS {2}Node\.js/m);
+      expect(r.stdout).toMatch(/^PASS {2}manifests .*valid in corridors$/m);
+      expect(r.stdout).toMatch(/^WARN {2}CORRIDOR_SIGNER_SECRET/m);
+      expect(r.stdout).toMatch(/^WARN {2}DATABASE_URL/m);
+      expect(r.stdout).toContain("0 failed");
+      expect(r.stdout).toContain("add --live");
+      expect(r.status).toBe(0);
+    });
+
+    it("exits 1 and names an invalid manifest", () => {
+      const r = run(["doctor"], { ...CLEAN, CORRIDORS_DIR: "tests/fixtures" });
+      expect(r.stdout).toMatch(/^FAIL {2}manifests +invalid\.corridor\.yaml: /m);
+      expect(r.status).toBe(1);
+    });
+
+    it("never prints a secret", () => {
+      const r = run(["doctor"], {
+        ...CLEAN,
+        CORRIDOR_SIGNER_SECRET: SEED,
+        DATABASE_URL: "postgres://user:hunter2@db.invalid/x",
+        CORRIDOR_API_KEYS: "acme:1:topsecret",
+        SOROBAN_RPC_URL: "https://me:pw123@rpc.invalid/v1/apikey456?token=tok789",
+      });
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain("https://rpc.invalid)");
+      for (const secret of [SEED, "hunter2", "topsecret", "pw123", "apikey456", "tok789"]) {
+        expect(r.stdout + r.stderr).not.toContain(secret);
+      }
+    });
+
+    it("exits 2 on a bad argument", () => {
+      expect(run(["doctor", "--nope"]).status).toBe(2);
+    });
+  });
+
+  it("parses its options", () => {
+    expect(parseDoctorArgs([])).toEqual({
+      ok: true,
+      value: { live: false, network: "testnet" },
+    });
+    expect(parseDoctorArgs(["--live", "--network", "public"])).toEqual({
+      ok: true,
+      value: { live: true, network: "public" },
+    });
+    expect(parseDoctorArgs(["--live", "--network"]).ok).toBe(false);
+    expect(parseDoctorArgs(["--network=public"]).ok).toBe(false);
+  });
+
+  const offline = async (env: NodeJS.ProcessEnv, deps: DoctorDeps = {}) =>
+    formatDoctor(await runDoctor({ live: false, network: "testnet" }, { ...deps, env }));
+
+  it("fails an old Node, a bad seed, a bad URL and a missing manifest directory", async () => {
+    const out = await offline(
+      {
+        CORRIDORS_DIR: "no-such-dir",
+        CORRIDOR_SIGNER_SECRET: "SNOPE",
+        HORIZON_URL: "horizon",
+      },
+      { nodeVersion: "20.11.0" },
+    );
+    expect(out).toMatch(/FAIL {2}Node\.js/);
+    expect(out).toMatch(/FAIL {2}manifests .*no-such-dir/);
+    expect(out).toMatch(/FAIL {2}CORRIDOR_SIGNER_SECRET/);
+    expect(out).toMatch(/FAIL {2}HORIZON_URL/);
+    expect(out).not.toContain("SNOPE");
+  });
+
+  it("needs Vault's settings, not a seed, with CORRIDOR_SIGNER=vault", async () => {
+    const env = { CORRIDOR_SIGNER: "vault", VAULT_ADDR: "https://vault.invalid" };
+    expect(await offline(env)).toMatch(
+      /FAIL {2}signer .*needs VAULT_TOKEN, VAULT_TRANSIT_KEY/,
+    );
+    expect(await offline({ ...env, VAULT_TOKEN: "t", VAULT_TRANSIT_KEY: "k" })).toMatch(
+      /PASS {2}signer/,
+    );
+  });
+
+  describe("--live", () => {
+    /** Horizon and RPC on `passphrase`; Horizon is a GET, RPC a POST. */
+    const stellar =
+      (passphrase: string, health = "healthy"): typeof fetch =>
+      async (_url, init) => {
+        if (!init?.body) {
+          return Response.json({ network_passphrase: passphrase, history_latest_ledger: 42 });
+        }
+        const { method } = JSON.parse(String(init.body)) as { method: string };
+        return Response.json({
+          result:
+            method === "getHealth" ? { status: health, latestLedger: 43 } : { passphrase },
+        });
+      };
+    const check = async (deps: DoctorDeps, network: "testnet" | "public" = "testnet") =>
+      formatDoctor(await runDoctor({ live: true, network }, { env: {}, ...deps }));
+
+    it("passes endpoints that answer for the network, and skips Postgres when unset", async () => {
+      const out = await check({ fetch: stellar(TESTNET) });
+      expect(out).toMatch(/PASS {2}Horizon .*ledger 42/);
+      expect(out).toMatch(/PASS {2}Soroban RPC .*ledger 43/);
+      expect(out).not.toContain("Postgres");
+    });
+
+    it("fails endpoints on the wrong network, and an unhealthy RPC", async () => {
+      const wrong = await check({ fetch: stellar(TESTNET) }, "public");
+      expect(wrong).toMatch(/FAIL {2}Horizon .*not public/);
+      expect(wrong).toMatch(/FAIL {2}Soroban RPC .*not public/);
+      const sick = await check({ fetch: stellar(TESTNET, "behind") });
+      expect(sick).toMatch(/FAIL {2}Soroban RPC .*behind/);
+    });
+
+    it("reports why a connection failed", async () => {
+      const out = await check({
+        env: { DATABASE_URL: "postgres://u:hunter2@db.invalid/x" },
+        fetch: async () => {
+          throw new TypeError("fetch failed", { cause: new Error("ENOTFOUND horizon") });
+        },
+        pingDatabase: async () => {
+          throw Object.assign(new AggregateError([]), { code: "ECONNREFUSED" });
+        },
+      });
+      expect(out).toMatch(/FAIL {2}Horizon .*ENOTFOUND/);
+      expect(out).toMatch(/FAIL {2}Postgres .*ECONNREFUSED/);
+      expect(out).not.toContain("hunter2");
+    });
+
+    it("does not pass a server that answers with something else", async () => {
+      const out = await check({ fetch: async () => new Response("<html>") });
+      expect(out).toMatch(/FAIL {2}Horizon .*not like a Stellar endpoint/);
+    });
+
+    it("pings the database it was given", async () => {
+      const pingDatabase = vi.fn(async () => {});
+      const env = { DATABASE_URL: "postgres://localhost/x" };
+      const out = await check({ env, fetch: stellar(TESTNET), pingDatabase });
+      expect(pingDatabase).toHaveBeenCalledWith(env.DATABASE_URL);
+      expect(out).toMatch(/PASS {2}Postgres +connected/);
+    });
+  });
+});
+
 describe("corridor routes (#619)", () => {
   describe("argument validation (spawned CLI, no network)", () => {
     it("exits 2 when --amount is missing", () => {
@@ -1556,5 +1855,93 @@ describe("corridor runs --corridor and --state filters (#1034)", () => {
       errSpy.mockRestore();
       logSpy.mockRestore();
     }
+  });
+});
+
+describe("corridor breaker watch (#1036)", () => {
+  it("parses watch flags and formats healthy, partially halted, and all-halted states in table and JSON modes", async () => {
+    const { formatBreakerWatch } = await import("../packages/cli/src/breaker");
+
+    expect(parseBreakerArgs(["watch"])).toEqual({
+      ok: true,
+      command: { kind: "watch", onlyHalted: false, json: false },
+    });
+    expect(parseBreakerArgs(["watch", "--only-halted", "--json"])).toEqual({
+      ok: true,
+      command: { kind: "watch", onlyHalted: true, json: true },
+    });
+
+    const nowMs = 1_800_000_060_000;
+    const healthy: BreakerRecord = {
+      corridorId: "ng-cowrie",
+      state: "closed",
+      consecutiveFailures: 0,
+      updatedAt: nowMs - 10_000,
+    };
+    const halted: BreakerRecord = {
+      corridorId: "mx-example",
+      state: "open",
+      consecutiveFailures: 3,
+      trippedAt: nowMs - 60_000,
+      lastError: "anchor 503",
+      updatedAt: nowMs - 60_000,
+    };
+
+    // Healthy only
+    expect(formatBreakerWatch([healthy], { onlyHalted: true, nowMs })).toContain(
+      "no halted corridors",
+    );
+
+    // Partially halted (table)
+    const table = formatBreakerWatch([healthy, halted], { nowMs });
+    expect(table).toContain("ng-cowrie | CLOSED | 0 | — | —");
+    expect(table).toContain("mx-example | OPEN | 3 | 60s | anchor 503");
+
+    // All halted (JSON with --only-halted)
+    const json = JSON.parse(
+      formatBreakerWatch([healthy, halted], { onlyHalted: true, json: true, nowMs }),
+    ) as {
+      total: number;
+      halted: number;
+      corridors: { corridorId: string; breakerState: string }[];
+    };
+    expect(json.total).toBe(2);
+    expect(json.halted).toBe(1);
+    expect(json.corridors).toHaveLength(1);
+    expect(json.corridors[0]?.corridorId).toBe("mx-example");
+    expect(json.corridors[0]?.breakerState).toBe("OPEN");
+  });
+});
+
+describe("corridor completion (#1039)", () => {
+  it.each(["bash", "zsh", "fish"] as const)(
+    "generates a completion script for %s listing all top-level commands",
+    (shell) => {
+      const res = run(["completion", shell]);
+      expect(res.status, res.stderr).toBe(0);
+      for (const cmd of [
+        "validate",
+        "plan",
+        "lint",
+        "canary",
+        "new",
+        "runs",
+        "resolve",
+        "breaker",
+        "profile",
+        "routes",
+        "completion",
+      ]) {
+        expect(res.stdout).toContain(cmd);
+      }
+      expect(res.stdout).toContain("corridor");
+    },
+  );
+
+  it("exits with usage code 2 when shell is missing or unsupported", () => {
+    expect(run(["completion"]).status).toBe(2);
+    const bad = run(["completion", "powershell"]);
+    expect(bad.status).toBe(2);
+    expect(bad.stderr).toContain("usage: corridor completion <bash|zsh|fish>");
   });
 });

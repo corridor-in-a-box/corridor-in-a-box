@@ -19,7 +19,9 @@ export function jwtExpiryMs(token: string): number | undefined {
   if (!payload) return undefined;
   try {
     const json = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    return typeof json.exp === "number" ? json.exp * 1000 : undefined;
+    return typeof json.exp === "number" && Number.isFinite(json.exp)
+      ? json.exp * 1000
+      : undefined;
   } catch {
     return undefined;
   }
@@ -29,6 +31,7 @@ export function jwtExpiryMs(token: string): number | undefined {
 export class Sep10Client {
   private readonly fetchImpl: FetchLike;
   private cachedToken?: { token: string; expMs: number };
+  private inFlight?: Promise<Outcome<string | undefined>>;
 
   constructor(
     private readonly webAuth: string | undefined,
@@ -54,12 +57,27 @@ export class Sep10Client {
       return ok(this.cachedToken.token);
     }
 
+    if (this.inFlight) return this.inFlight;
+
+    const pending = this.authenticate(this.webAuth, this.signer).finally(() => {
+      if (this.inFlight === pending) {
+        this.inFlight = undefined;
+      }
+    });
+    this.inFlight = pending;
+    return pending;
+  }
+
+  private async authenticate(
+    webAuth: string,
+    signer: Sep10Signer,
+  ): Promise<Outcome<string | undefined>> {
     const authFailed = (why: string) =>
       fail("ANCHOR_UNAVAILABLE", `SEP-10 auth failed (${why})`, { retryable: true });
 
     try {
-      const url = new URL(this.webAuth);
-      url.searchParams.set("account", this.signer.account);
+      const url = new URL(webAuth);
+      url.searchParams.set("account", signer.account);
       url.searchParams.set("home_domain", this.homeDomain);
       const challengeRes = await this.fetchImpl(url.toString());
       if (!challengeRes.ok) return authFailed(`challenge HTTP ${challengeRes.status}`);
@@ -71,11 +89,11 @@ export class Sep10Client {
         return authFailed("challenge response missing transaction/network_passphrase");
       }
 
-      const signed = await this.signer.signChallenge(
+      const signed = await signer.signChallenge(
         challenge.transaction,
         challenge.network_passphrase,
       );
-      const tokenRes = await this.fetchImpl(this.webAuth, {
+      const tokenRes = await this.fetchImpl(webAuth, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ transaction: signed }),
@@ -84,7 +102,8 @@ export class Sep10Client {
       const { token } = (await tokenRes.json()) as { token?: string };
       if (!token) return authFailed("token response missing `token`");
 
-      this.cachedToken = { token, expMs: jwtExpiryMs(token) ?? now + 15 * 60_000 };
+      const expMs = jwtExpiryMs(token);
+      this.cachedToken = expMs !== undefined ? { token, expMs } : undefined;
       return ok(token);
     } catch (cause) {
       return fail("ANCHOR_UNAVAILABLE", "SEP-10 auth request failed", {

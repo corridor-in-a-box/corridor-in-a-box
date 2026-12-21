@@ -58,6 +58,180 @@
     }
   },
   {
+    "id": "ar-latamex",
+    "status_note": "REAL endpoints — Latamex (pubnet-sep.latamex.com, Argentina), probed 2026-12-17: toml_fetch passes, sep10_auth failed (fetch failed) and sep6_info returned HTTP 403. UNVERIFIED; no payment attempted.",
+    "source": {
+      "name": "USD Sending Anchor",
+      "asset": "USDC",
+      "protocol": "prefunded",
+      "endpoints": {
+        "home_domain": "sending-anchor.example"
+      }
+    },
+    "dest": {
+      "name": "Latamex (Argentina)",
+      "asset": "iso4217:ARS",
+      "protocol": "sep6",
+      "endpoints": {
+        "home_domain": "pubnet-sep.latamex.com",
+        "transfer_server": "https://transfer-server.zetl.network",
+        "web_auth": "https://transfer-server.zetl.network/auth"
+      }
+    },
+    "fx": {
+      "path": [
+        "USD",
+        "USDC",
+        "ARS"
+      ],
+      "quote_source": "external",
+      "who_holds_risk": "receiving_anchor",
+      "quote_ttl_seconds": 60,
+      "min_quote_remaining_seconds": 45
+    },
+    "compliance": {
+      "source_jurisdiction": "US",
+      "dest_jurisdiction": "AR",
+      "travel_rule_profile": "default",
+      "sep12_receiver_type": "sep31-receiver",
+      "sep12_sender_type": "sep31-sender"
+    },
+    "settlement": {
+      "bridge_asset": "USDC",
+      "network": "public",
+      "asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+    },
+    "recovery": {
+      "max_retries": 3,
+      "timeout_seconds": 900,
+      "refund_wait_seconds": 86400,
+      "rollback": "refund_sender",
+      "reconcile": {
+        "external_stall_seconds": 21600
+      },
+      "breaker": {
+        "consecutive_failures": 3
+      }
+    }
+  },
+  {
+    "id": "br-ntokens",
+    "status_note": "REAL endpoints — nTokens (ntokens.com, Brazil), probed 2026-12-17: toml_fetch and sep6_info pass, sep10_auth and sep31_info failed (fetch failed). UNVERIFIED; no payment attempted.",
+    "source": {
+      "name": "USD Sending Anchor",
+      "asset": "USDC",
+      "protocol": "prefunded",
+      "endpoints": {
+        "home_domain": "sending-anchor.example"
+      }
+    },
+    "dest": {
+      "name": "nTokens (Brazil)",
+      "asset": "iso4217:BRL",
+      "protocol": "sep31",
+      "endpoints": {
+        "home_domain": "ntokens.com",
+        "transfer_server_sep31": "https://ntokens-box.bpventures.us/sep31",
+        "web_auth": "https://ntokens-box.bpventures.us/auth",
+        "kyc_server": "https://ntokens-box.bpventures.us/kyc"
+      }
+    },
+    "fx": {
+      "path": [
+        "USD",
+        "USDC",
+        "BRL"
+      ],
+      "quote_source": "external",
+      "who_holds_risk": "receiving_anchor",
+      "quote_ttl_seconds": 60,
+      "min_quote_remaining_seconds": 45
+    },
+    "compliance": {
+      "source_jurisdiction": "US",
+      "dest_jurisdiction": "BR",
+      "travel_rule_profile": "default",
+      "sep12_receiver_type": "sep31-receiver",
+      "sep12_sender_type": "sep31-sender"
+    },
+    "settlement": {
+      "bridge_asset": "USDC",
+      "network": "public",
+      "asset_issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN"
+    },
+    "recovery": {
+      "max_retries": 3,
+      "timeout_seconds": 900,
+      "refund_wait_seconds": 86400,
+      "rollback": "refund_sender",
+      "reconcile": {
+        "external_stall_seconds": 21600
+      },
+      "breaker": {
+        "consecutive_failures": 3
+      }
+    }
+  },
+  {
+    "id": "cl-kbtrading",
+    "status_note": "REAL — KB Trading (kbtrading.org, CLPX Chilean Peso), probed 2026-12-17: SEP-10/12/31 all answer (receives CLPX). No payment attempted.",
+    "source": {
+      "name": "USD Sending Anchor",
+      "asset": "USDC",
+      "protocol": "prefunded",
+      "endpoints": {
+        "home_domain": "sending-anchor.example"
+      }
+    },
+    "dest": {
+      "name": "KB Trading (Chile)",
+      "asset": "iso4217:CLP",
+      "protocol": "sep31",
+      "endpoints": {
+        "home_domain": "kbtrading.org",
+        "transfer_server_sep31": "https://kbtrading.org/sep31",
+        "web_auth": "https://kbtrading.org/auth",
+        "kyc_server": "https://kbtrading.org/kyc",
+        "endpoints_verified_at": "2026-12-17"
+      }
+    },
+    "fx": {
+      "path": [
+        "USD",
+        "CLPX",
+        "CLP"
+      ],
+      "quote_source": "external",
+      "who_holds_risk": "receiving_anchor",
+      "quote_ttl_seconds": 60,
+      "min_quote_remaining_seconds": 45
+    },
+    "compliance": {
+      "source_jurisdiction": "US",
+      "dest_jurisdiction": "CL",
+      "travel_rule_profile": "default",
+      "sep12_receiver_type": "sep31-receiver",
+      "sep12_sender_type": "sep31-sender"
+    },
+    "settlement": {
+      "bridge_asset": "CLPX",
+      "network": "public",
+      "asset_issuer": "GDYSPBVZHPQTYMGSYNOHRZQNLB3ZWFVQ2F7EP7YBOLRGD42XIC3QUX5G"
+    },
+    "recovery": {
+      "max_retries": 3,
+      "timeout_seconds": 900,
+      "refund_wait_seconds": 86400,
+      "rollback": "refund_sender",
+      "reconcile": {
+        "external_stall_seconds": 21600
+      },
+      "breaker": {
+        "consecutive_failures": 3
+      }
+    }
+  },
+  {
     "id": "mock",
     "status_note": "LOCAL MOCK — examples/mock-anchor on localhost:8089. Fictional; scriptable failures. Not a real anchor.",
     "source": {
