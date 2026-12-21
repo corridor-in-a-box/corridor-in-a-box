@@ -49,6 +49,7 @@ pnpm lint        # eslint + prettier
 pnpm typecheck   # whole monorepo, one tsc pass
 pnpm test        # vitest: engine, manifest, money, sep31, stellar, service
 pnpm example     # run a payment end-to-end (mocked anchor + settle)
+pnpm cli doctor --live   # check your setup: env vars, manifests, Horizon, RPC, Postgres
 pnpm cli plan corridors/reference.corridor.yaml   # offline liveness check
 \`\`\`
 
@@ -267,11 +268,17 @@ Body is a \`PaymentIntent\`:
 ## Other endpoints
 
 - \`POST /routes\` — plan and rank route options for a payment before paying.
+- \`POST /routes/compare\` — the same planner for wallets: \`sourceAsset\`, \`amount\`, \`destinationCountry\` and \`destinationCurrency\` in; ranked \`options\` (fees, estimated arrival) and \`rejected\` routes with their reasons out.
 - \`GET /payments/:key\` — current run state (scoped to authenticated tenant).
 - \`GET /healthz\` — liveness (public, unmetered).
 - \`GET /readyz\` — readiness: 200 when every check passes, 503 while draining or when one fails (public, unmetered).
 - \`POST /callbacks/sep31/:corridorId\` — the receiving anchor's signed callback; wakes the reconcile loop for that transaction.
 - \`GET /metrics\` — Prometheus text exposition format (public, unmetered; served when \`metricsText\` is configured).
+
+Optional **payment-status webhooks** push \`payment.settled\`, \`payment.completed\`,
+\`payment.held\` and \`payment.failed\` to one public \`https://\` URL, signed with
+HMAC-SHA256 in \`X-Corridor-Signature\` and retried with bounded backoff; each carries
+an \`eventId\` to dedupe on. Check deliveries with \`verifyWebhookSignature\`.
 
 Optional bearer **API-key** auth and an in-memory **token-bucket** rate limiter
 are configured on the service context. For more than one replica, inject

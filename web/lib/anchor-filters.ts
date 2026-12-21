@@ -32,10 +32,44 @@ export const SEP_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "10", label: "SEP-10 auth" },
 ];
 
+const VALID_SEP_VALUES = new Set(SEP_OPTIONS.map((o) => o.value));
+const COUNTRY_CODE_RE = /^[A-Z]{2}$/;
+const ASSET_CODE_RE = /^[A-Za-z0-9:_-]{1,32}$/;
+
+function stripControlChars(input: string): string {
+  let out = "";
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) out += input[i];
+  }
+  return out;
+}
+
 export function parseFilters(search: string): AnchorFilters {
   const params = new URLSearchParams(search);
   const get = (key: string) => params.get(key)?.trim() ?? "";
-  return { sep: get("sep"), asset: get("asset"), country: get("country").toUpperCase(), q: get("q") };
+  return sanitizeFilters({
+    sep: get("sep"),
+    asset: get("asset"),
+    country: get("country").toUpperCase(),
+    q: get("q"),
+  });
+}
+
+/**
+ * Sanitize untrusted URL filter values cleanly to safe defaults.
+ */
+export function sanitizeFilters(filters: AnchorFilters): AnchorFilters {
+  const rawSep = filters.sep.trim();
+  const rawAsset = filters.asset.trim();
+  const rawCountry = filters.country.trim().toUpperCase();
+  const rawQ = stripControlChars(filters.q.trim()).slice(0, 64);
+  return {
+    sep: VALID_SEP_VALUES.has(rawSep) ? rawSep : "",
+    asset: ASSET_CODE_RE.test(rawAsset) ? rawAsset : "",
+    country: COUNTRY_CODE_RE.test(rawCountry) ? rawCountry : "",
+    q: rawQ,
+  };
 }
 
 /** The query string for `filters`, built from the current one so `?network=` survives. */

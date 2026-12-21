@@ -185,7 +185,7 @@ export class HttpStubAdapter implements AnchorAdapter {
   }
 
   async openTransaction(
-    _intent: PaymentIntent,
+    intent: PaymentIntent,
     quote: Quote,
     corridor: Corridor,
   ): Promise<Outcome<OpenTransaction>> {
@@ -197,6 +197,7 @@ export class HttpStubAdapter implements AnchorAdapter {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
+          idempotency_key: intent.idempotencyKey,
           amount: quote.sourceAmount.amount,
           asset: quote.sourceAmount.asset,
         }),

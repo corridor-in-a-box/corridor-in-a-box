@@ -10,6 +10,7 @@ import {
   buildEstimatedOption,
   canonicalDecimal,
   compareDecimals,
+  evaluateRatePercentile,
   percentile,
   percentileRank,
   windowed,
@@ -210,5 +211,59 @@ describe("estimated price uses the shared helpers (#597, RFC 0004 D3)", () => {
       );
       expect(compareDecimals(out.price.p25Rate, want), JSON.stringify(history)).toBe(0);
     }
+  });
+});
+
+describe("evaluateRatePercentile (#989)", () => {
+  it("returns null percentile and isUnusuallyPoor=false when history has fewer than 5 samples", () => {
+    expect(evaluateRatePercentile("0.50", [])).toEqual({
+      percentile: null,
+      isUnusuallyPoor: false,
+    });
+    expect(evaluateRatePercentile("0.50", ["1.0", "1.1", "1.2", "1.3"])).toEqual({
+      percentile: null,
+      isUnusuallyPoor: false,
+    });
+  });
+
+  it("flags quotes below the 5th percentile as unusually poor and passes healthy quotes", () => {
+    // 20 samples from 101..120
+    const history = Array.from({ length: 20 }, (_, i) => String(101 + i));
+
+    const poor = evaluateRatePercentile("99.5", history);
+    expect(poor.percentile).toBe(0);
+    expect(poor.isUnusuallyPoor).toBe(true);
+
+    const atP5 = evaluateRatePercentile("102", history);
+    expect(atP5.percentile).toBe(5);
+    expect(atP5.isUnusuallyPoor).toBe(false);
+
+    const median = evaluateRatePercentile("111", history);
+    expect(median.percentile).toBe(50);
+    expect(median.isUnusuallyPoor).toBe(false);
+  });
+
+  it("filters timestamped samples to the 7-day window and ignores outliers", () => {
+    const now = Date.UTC(2026, 10, 25);
+    const history: RateSample[] = [
+      // 4 recent valid samples + 1 stale (> 7 days) + 1 outlier => only 4 usable (< 5)
+      { rate: "100", timestampMs: now - 1 * DAY },
+      { rate: "101", timestampMs: now - 2 * DAY },
+      { rate: "102", timestampMs: now - 3 * DAY },
+      { rate: "103", timestampMs: now - 4 * DAY },
+      { rate: "104", timestampMs: now - 8 * DAY },
+      { rate: "105", timestampMs: now - 1 * DAY, outlier: true },
+    ];
+    expect(evaluateRatePercentile("50", history, { nowMs: now })).toEqual({
+      percentile: null,
+      isUnusuallyPoor: false,
+    });
+
+    // Adding a 5th recent valid sample activates the guard
+    history.push({ rate: "104", timestampMs: now - 5 * DAY });
+    expect(evaluateRatePercentile("50", history, { nowMs: now })).toEqual({
+      percentile: 0,
+      isUnusuallyPoor: true,
+    });
   });
 });

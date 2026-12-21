@@ -1,4 +1,5 @@
 import { PaymentRunner } from "@/components/PaymentRunner";
+import { PaymentRunHistory } from "@/components/PaymentRunHistory";
 
 export const metadata = {
   title: "Run a payment — corridor-in-a-box",
@@ -22,6 +23,7 @@ export default async function PaymentsPage({
         </p>
       </div>
       <PaymentRunner initialCorridor={corridor} />
+      <PaymentRunHistory runs={[]} />
     </div>
   );
 }
