@@ -230,3 +230,82 @@ describe("preflightRegistry (#584)", () => {
     expect(r.error).toContain('no registry deployed on "futurenet"');
   });
 });
+
+describe("preflight TTL & quorum health checks (#1038)", () => {
+  it("validates >= 30 days TTL remaining and quorum satisfiability in text and JSON modes", async () => {
+    const {
+      LEDGERS_PER_DAY,
+      checkContractTtl,
+      checkQuorumHealth,
+      formatPreflightHealthChecks,
+    } = await import("../packages/registry/src/preflight");
+
+    const okTtl = checkContractTtl(1_000_000 + LEDGERS_PER_DAY * 45, 1_000_000);
+    expect(okTtl.passed).toBe(true);
+    expect(okTtl.detail).toContain("45 days");
+
+    const lowTtl = checkContractTtl(1_000_000 + LEDGERS_PER_DAY * 12, 1_000_000);
+    expect(lowTtl.passed).toBe(false);
+    expect(lowTtl.detail).toContain("12 days");
+
+    const okQuorum = checkQuorumHealth(3, 2);
+    expect(okQuorum.passed).toBe(true);
+
+    const badQuorum = checkQuorumHealth(1, 2);
+    expect(badQuorum.passed).toBe(false);
+
+    const text = formatPreflightHealthChecks([okTtl, badQuorum], false);
+    expect(text).toContain("✓ contract.ttl:");
+    expect(text).toContain("✗ registry.quorum:");
+
+    const json = JSON.parse(formatPreflightHealthChecks([okTtl, okQuorum], true)) as {
+      ok: boolean;
+      checks: { name: string; passed: boolean }[];
+    };
+    expect(json.ok).toBe(true);
+    expect(json.checks).toHaveLength(2);
+  });
+
+  it("wires TTL and quorum checks into preflightRegistry results", async () => {
+    const { LEDGERS_PER_DAY } = await import("@corridor/registry");
+    const { server } = stub({});
+    const okRes = await preflightRegistry({
+      network: "testnet",
+      registryId: REGISTRY,
+      attesterId: ATTESTER,
+      rpcUrl: "https://rpc.invalid",
+      networkPassphrase: "Test SDF Network ; September 2015",
+      server,
+      retryDelayMs: 0,
+      readHealth: async () => ({
+        liveUntilLedger: 1_000_000 + LEDGERS_PER_DAY * 60,
+        currentLedger: 1_000_000,
+        activeAttesters: 3,
+        requiredQuorum: 2,
+      }),
+    });
+    expect(okRes.ok).toBe(true);
+    expect(okRes.checks?.map((c) => c.name)).toEqual(["contract.ttl", "registry.quorum"]);
+    expect(okRes.checks?.every((c) => c.passed)).toBe(true);
+
+    const lowRes = await preflightRegistry({
+      network: "testnet",
+      registryId: REGISTRY,
+      attesterId: ATTESTER,
+      rpcUrl: "https://rpc.invalid",
+      networkPassphrase: "Test SDF Network ; September 2015",
+      server,
+      retryDelayMs: 0,
+      readHealth: async () => ({
+        liveUntilLedger: 1_000_000 + LEDGERS_PER_DAY * 5,
+        currentLedger: 1_000_000,
+        activeAttesters: 1,
+        requiredQuorum: 2,
+      }),
+    });
+    expect(lowRes.ok).toBe(false);
+    expect(lowRes.blocking).toBe(true);
+    expect(lowRes.error).toContain("5 days");
+    expect(lowRes.error).toContain("quorum unsatisfied");
+  });
+});

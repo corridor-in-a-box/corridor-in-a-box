@@ -388,3 +388,187 @@ export async function sweepAnchors(
 
   return results;
 }
+
+export type ProbeDiffSeverity = "breaking" | "degraded" | "improved";
+
+export interface ProbeSnapshotEntry {
+  readonly domain: string;
+  readonly tomlHash?: string;
+  readonly signingKey?: string;
+  readonly usableSep31?: boolean;
+  readonly servesSep31?: boolean;
+  readonly seps?: readonly SepNumber[];
+  readonly servesSep6?: boolean;
+  readonly receiveAssets?: readonly string[];
+}
+
+export interface ProbeDiffChange {
+  readonly severity: ProbeDiffSeverity;
+  readonly domain: string;
+  readonly field: string;
+  readonly previous?: unknown;
+  readonly current?: unknown;
+  readonly message: string;
+}
+
+export interface ProbeDiffSummary {
+  readonly breaking: readonly ProbeDiffChange[];
+  readonly degraded: readonly ProbeDiffChange[];
+  readonly improved: readonly ProbeDiffChange[];
+  readonly hasRegressions: boolean;
+}
+
+function effectiveSep31(entry: ProbeSnapshotEntry): boolean | undefined {
+  return entry.usableSep31 ?? entry.servesSep31;
+}
+
+function effectiveSep6(entry: ProbeSnapshotEntry): boolean | undefined {
+  if (entry.seps !== undefined) return entry.seps.includes(6);
+  return entry.servesSep6;
+}
+
+/**
+ * Compare a previous fleet probe snapshot against the current snapshot and
+ * classify changes into `breaking`, `degraded`, and `improved` (#1020).
+ * Accepts real `SweepReportEntry` snapshots from `buildSweepReport` directly.
+ */
+export function diffProbeReports(
+  previous: readonly ProbeSnapshotEntry[],
+  current: readonly ProbeSnapshotEntry[],
+): ProbeDiffSummary {
+  const prevByDomain = new Map(previous.map((e) => [e.domain, e]));
+  const currDomains = new Set(current.map((e) => e.domain));
+  const breaking: ProbeDiffChange[] = [];
+  const degraded: ProbeDiffChange[] = [];
+  const improved: ProbeDiffChange[] = [];
+
+  for (const prev of previous) {
+    if (!currDomains.has(prev.domain)) {
+      breaking.push({
+        severity: "breaking",
+        domain: prev.domain,
+        field: "domain",
+        previous: prev.domain,
+        current: undefined,
+        message: `${prev.domain}: anchor missing from current snapshot`,
+      });
+    }
+  }
+
+  for (const curr of current) {
+    const prev = prevByDomain.get(curr.domain);
+    const currSep31 = effectiveSep31(curr);
+    if (!prev) {
+      if (currSep31) {
+        improved.push({
+          severity: "improved",
+          domain: curr.domain,
+          field: "usableSep31",
+          previous: undefined,
+          current: true,
+          message: `${curr.domain}: new anchor serving SEP-31`,
+        });
+      }
+      continue;
+    }
+
+    if (prev.tomlHash && curr.tomlHash && prev.tomlHash !== curr.tomlHash) {
+      breaking.push({
+        severity: "breaking",
+        domain: curr.domain,
+        field: "tomlHash",
+        previous: prev.tomlHash,
+        current: curr.tomlHash,
+        message: `${curr.domain}: stellar.toml hash changed (${prev.tomlHash} -> ${curr.tomlHash})`,
+      });
+    }
+
+    if (prev.signingKey && curr.signingKey && prev.signingKey !== curr.signingKey) {
+      breaking.push({
+        severity: "breaking",
+        domain: curr.domain,
+        field: "signingKey",
+        previous: prev.signingKey,
+        current: curr.signingKey,
+        message: `${curr.domain}: SIGNING_KEY changed`,
+      });
+    }
+
+    const prevSep31 = effectiveSep31(prev);
+    if (prevSep31 === true && currSep31 === false) {
+      breaking.push({
+        severity: "breaking",
+        domain: curr.domain,
+        field: "usableSep31",
+        previous: true,
+        current: false,
+        message: `${curr.domain}: SEP-31 endpoint went down`,
+      });
+    } else if (prevSep31 === false && currSep31 === true) {
+      improved.push({
+        severity: "improved",
+        domain: curr.domain,
+        field: "usableSep31",
+        previous: false,
+        current: true,
+        message: `${curr.domain}: SEP-31 endpoint recovered`,
+      });
+    }
+
+    const prevSep6 = effectiveSep6(prev);
+    const currSep6 = effectiveSep6(curr);
+    if (prevSep6 === true && currSep6 === false) {
+      degraded.push({
+        severity: "degraded",
+        domain: curr.domain,
+        field: "sep6",
+        previous: true,
+        current: false,
+        message: `${curr.domain}: SEP-6 endpoint went down`,
+      });
+    } else if (prevSep6 === false && currSep6 === true) {
+      improved.push({
+        severity: "improved",
+        domain: curr.domain,
+        field: "sep6",
+        previous: false,
+        current: true,
+        message: `${curr.domain}: SEP-6 endpoint recovered`,
+      });
+    }
+
+    const prevAssets = new Set(prev.receiveAssets ?? []);
+    const currAssets = new Set(curr.receiveAssets ?? []);
+    for (const a of prevAssets) {
+      if (!currAssets.has(a)) {
+        degraded.push({
+          severity: "degraded",
+          domain: curr.domain,
+          field: "receiveAssets",
+          previous: a,
+          current: undefined,
+          message: `${curr.domain}: receive asset ${a} removed`,
+        });
+      }
+    }
+    for (const a of currAssets) {
+      if (!prevAssets.has(a)) {
+        improved.push({
+          severity: "improved",
+          domain: curr.domain,
+          field: "receiveAssets",
+          previous: undefined,
+          current: a,
+          message: `${curr.domain}: receive asset ${a} added`,
+        });
+      }
+    }
+  }
+
+  return {
+    breaking,
+    degraded,
+    improved,
+    hasRegressions: breaking.length > 0 || degraded.length > 0,
+  };
+}

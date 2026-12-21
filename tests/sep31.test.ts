@@ -1743,3 +1743,157 @@ describe("amountRangeCheck gate check (sep31.amount.range)", () => {
     });
   });
 });
+
+describe("Retry-After header awareness for HTTP 429 and 503 (#997)", () => {
+  it("parses delta-seconds and HTTP-date Retry-After headers and clamps extreme values", async () => {
+    const { DEFAULT_MAX_RETRY_AFTER_MS, parseRetryAfterMs } = await import("@corridor/sep31");
+    const now = Date.UTC(2026, 11, 17, 12, 0, 0);
+
+    expect(parseRetryAfterMs("5", now)).toBe(5_000);
+    expect(parseRetryAfterMs("999999", now)).toBe(DEFAULT_MAX_RETRY_AFTER_MS);
+    expect(parseRetryAfterMs("Thu, 17 Dec 2026 12:00:12 GMT", now)).toBe(12_000);
+    expect(parseRetryAfterMs("Thu, 17 Dec 2026 11:59:00 GMT", now)).toBe(0);
+    expect(parseRetryAfterMs("not-a-date", now)).toBeUndefined();
+    expect(parseRetryAfterMs(null, now)).toBeUndefined();
+  });
+
+  it("retries mocked 429 and 503 responses honoring clamped Retry-After waits", async () => {
+    const { fetchWithRetryAfter } = await import("@corridor/sep31");
+    const waits: number[] = [];
+    let calls = 0;
+    const now = Date.UTC(2026, 11, 17, 12, 0, 0);
+
+    const mockFetch = (async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          ok: false,
+          status: 429,
+          headers: new Headers({ "retry-after": "3" }),
+        } as Response;
+      }
+      if (calls === 2) {
+        return {
+          ok: false,
+          status: 503,
+          headers: new Headers({ "retry-after": "9999" }),
+        } as Response;
+      }
+      return { ok: true, status: 200, headers: new Headers() } as Response;
+    }) as unknown as typeof fetch;
+
+    const res = await fetchWithRetryAfter(
+      mockFetch,
+      "https://anchor.example/sep31/transactions/1",
+      undefined,
+      {
+        maxRetries: 2,
+        maxWaitMs: 10_000,
+        now: () => now,
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+      },
+    );
+
+    expect(res.status).toBe(200);
+    expect(calls).toBe(3);
+    expect(waits).toEqual([3_000, 10_000]);
+  });
+
+  it("retries getTransaction and getInfo through Sep31Adapter without retrying POST /transactions", async () => {
+    const c = corridor({ transfer_server_sep31: "https://d.example/sep31" });
+    const waits: number[] = [];
+    let getCalls = 0;
+    let infoCalls = 0;
+    let postCalls = 0;
+
+    const mockFetch = (async (input: string | URL, init?: RequestInit) => {
+      const url = input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "GET" && url.includes("/transactions/tx-retry")) {
+        getCalls += 1;
+        if (getCalls === 1) {
+          return {
+            ok: false,
+            status: 429,
+            headers: new Headers({ "retry-after": "2" }),
+            json: async () => ({}),
+          } as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ transaction: { id: "tx-retry", status: "completed" } }),
+        } as Response;
+      }
+      if (method === "GET" && url.includes("/info")) {
+        infoCalls += 1;
+        if (infoCalls === 1) {
+          return {
+            ok: false,
+            status: 503,
+            headers: new Headers({ "retry-after": "1" }),
+            json: async () => ({}),
+          } as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ receive: { USDC: {} } }),
+        } as Response;
+      }
+      if (method === "POST" && url.endsWith("/transactions")) {
+        postCalls += 1;
+        return {
+          ok: false,
+          status: 503,
+          headers: new Headers({ "retry-after": "1" }),
+          json: async () => ({ error: "temporarily unavailable" }),
+        } as Response;
+      }
+      return {
+        ok: false,
+        status: 404,
+        headers: new Headers(),
+        json: async () => ({}),
+      } as Response;
+    }) as unknown as typeof fetch;
+
+    const adapter = new Sep31Adapter(c, {
+      fetchImpl: mockFetch,
+      retryAfter: {
+        maxRetries: 2,
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+      },
+    });
+
+    const tx = await adapter.getTransaction("tx-retry");
+    expect(tx.ok).toBe(true);
+    expect(getCalls).toBe(2);
+
+    const info = await adapter.getInfo();
+    expect(info.ok).toBe(true);
+    expect(infoCalls).toBe(2);
+
+    const opened = await adapter.openTransaction(
+      intent,
+      {
+        id: "q-1",
+        sourceAmount: { asset: "USDC", amount: "100" },
+        destAmount: { asset: "iso4217:ARS", amount: "100000" },
+        price: "1000",
+        expiresAt: Date.now() + 60_000,
+        firm: true,
+      },
+      c,
+    );
+    expect(opened.ok).toBe(false);
+    expect(postCalls).toBe(1);
+    expect(waits).toEqual([2_000, 1_000]);
+  });
+});

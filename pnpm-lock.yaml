@@ -199,6 +199,9 @@ importers:
       '@corridor/probe':
         specifier: workspace:*
         version: link:../probe
+      '@corridor/receipts':
+        specifier: workspace:*
+        version: link:../receipts
       '@corridor/router':
         specifier: workspace:*
         version: link:../router

@@ -1108,6 +1108,59 @@ describe("probeAnchor User-Agent (#663)", () => {
   });
 });
 
+describe("probeSep38Coverage SEP-38 /info asset coverage & CORS (#1018)", () => {
+  it("captures sep38AssetsCount and corsAllowOrigin from GET /info", async () => {
+    const { probeSep38Coverage } = await import("@corridor/probe");
+
+    const res = await probeSep38Coverage("https://anchor.example/sep38", (async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ "access-control-allow-origin": "*" }),
+      json: async () => ({
+        assets: [
+          { asset: "stellar:USDC:GISSUER" },
+          { asset: "iso4217:NGN" },
+          { asset: "iso4217:USD" },
+        ],
+      }),
+    })) as unknown as typeof fetch);
+
+    expect(res).toEqual({
+      ok: true,
+      sep38AssetsCount: 3,
+      corsAllowOrigin: "*",
+      assets: ["stellar:USDC:GISSUER", "iso4217:NGN", "iso4217:USD"],
+      status: 200,
+    });
+  });
+
+  it("handles missing CORS header and HTTP errors cleanly without throwing", async () => {
+    const { probeSep38Coverage } = await import("@corridor/probe");
+
+    const errRes = await probeSep38Coverage("https://anchor.example/sep38", (async () => ({
+      ok: false,
+      status: 503,
+      headers: new Headers(),
+      json: async () => ({}),
+    })) as unknown as typeof fetch);
+    expect(errRes).toEqual({
+      ok: false,
+      sep38AssetsCount: 0,
+      assets: [],
+      status: 503,
+    });
+
+    const netErr = await probeSep38Coverage("https://anchor.example/sep38", (async () => {
+      throw new Error("ECONNRESET");
+    }) as unknown as typeof fetch);
+    expect(netErr).toEqual({
+      ok: false,
+      sep38AssetsCount: 0,
+      assets: [],
+    });
+  });
+});
+
 describe("url-safety SSRF protection (#1012)", () => {
   it("blocks IPv4 private/loopback/metadata, IPv6 loopback/link-local/ULA/mapped, and non-HTTPS URLs", async () => {
     const { isSafeUrl } = await import("../packages/probe/src/url-safety");

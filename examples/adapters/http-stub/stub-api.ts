@@ -54,6 +54,7 @@ export function createStubFetchImpl(opts: StubApiOptions = {}): typeof fetch {
   const pollsBeforeSettled = opts.pollsBeforeSettled ?? 0;
 
   const orders = new Map<string, StubOrder>();
+  const ordersByKey = new Map<string, string>();
   let counter = 0;
 
   const json = (status: number, body: unknown): Response =>
@@ -116,6 +117,22 @@ export function createStubFetchImpl(opts: StubApiOptions = {}): typeof fetch {
       if (!isValidAmount(amount)) {
         return json(400, { error: "amount must be a decimal string" });
       }
+      const idempotencyKey =
+        typeof body.idempotency_key === "string" && body.idempotency_key.length > 0
+          ? body.idempotency_key
+          : undefined;
+      if (idempotencyKey) {
+        const existingId = ordersByKey.get(idempotencyKey);
+        const existing = existingId ? orders.get(existingId) : undefined;
+        if (existing) {
+          return json(200, {
+            order_id: existing.orderId,
+            deposit_account: existing.depositAccount,
+            memo: existing.memo,
+            amount: existing.amount,
+          });
+        }
+      }
       counter += 1;
       const orderId = `stub_order_${counter}`;
       const order: StubOrder = {
@@ -126,6 +143,7 @@ export function createStubFetchImpl(opts: StubApiOptions = {}): typeof fetch {
         polls: 0,
       };
       orders.set(orderId, order);
+      if (idempotencyKey) ordersByKey.set(idempotencyKey, orderId);
       return json(201, {
         order_id: order.orderId,
         deposit_account: order.depositAccount,

@@ -2428,6 +2428,196 @@ describe("StellarPathPaymentStrategy", () => {
   });
 });
 
+describe("wrapInFeeBumpTransaction (#1010)", () => {
+  it("wraps an inner transaction in a signed FeeBumpTransaction using any ExternalSigner and tracks both hashes", async () => {
+    const { matchesFeeBumpHashes, wrapInFeeBumpTransaction } =
+      await import("@corridor/stellar");
+    const innerKp = Keypair.random();
+    const sponsorKp = Keypair.random();
+    const destKp = Keypair.random();
+
+    const innerTx = new TransactionBuilder(new Account(innerKp.publicKey(), "10"), {
+      fee: BASE_FEE,
+      networkPassphrase: Networks.TESTNET,
+    })
+      .addOperation(
+        Operation.payment({
+          destination: destKp.publicKey(),
+          asset: Asset.native(),
+          amount: "5.0000000",
+        }),
+      )
+      .setTimeout(300)
+      .build();
+    innerTx.sign(innerKp);
+
+    // KMS-style ExternalSigner (no Keypair exposed)
+    const sponsorSigner: ExternalSigner = {
+      publicKey: sponsorKp.publicKey(),
+      sign: async (data) => sponsorKp.sign(Buffer.from(data)),
+    };
+
+    const wrapped = await wrapInFeeBumpTransaction(
+      innerTx,
+      sponsorSigner,
+      Networks.TESTNET,
+      "2000",
+    );
+
+    expect(wrapped.transaction).toBeInstanceOf(FeeBumpTransaction);
+    expect(wrapped.transaction.signatures).toHaveLength(1);
+    expect(wrapped.transaction.innerTransaction.signatures).toHaveLength(1);
+    expect(wrapped.innerHash).toBe(Buffer.from(innerTx.hash()).toString("hex"));
+    expect(wrapped.outerHash).not.toBe(wrapped.innerHash);
+
+    const parsed = TransactionBuilder.fromXDR(wrapped.xdr, Networks.TESTNET);
+    expect(parsed).toBeInstanceOf(FeeBumpTransaction);
+    expect(parsed.signatures).toHaveLength(1);
+
+    expect(matchesFeeBumpHashes(wrapped.innerHash, wrapped)).toBe(true);
+    expect(matchesFeeBumpHashes(wrapped.outerHash, wrapped)).toBe(true);
+    expect(matchesFeeBumpHashes("deadbeef", wrapped)).toBe(false);
+  });
+});
+
+describe("submitWithSequenceResync on tx_bad_seq (#1008)", () => {
+  const badSeqError = () =>
+    new TransactionFailedError("tx_bad_seq", {
+      data: { extras: { result_codes: { transaction: "tx_bad_seq", operations: [] } } },
+    });
+
+  it("reloads sequence and retries up to 2 times on confirmed tx_bad_seq", async () => {
+    const { isTxBadSeqError, submitWithSequenceResync } = await import("@corridor/stellar");
+    expect(isTxBadSeqError(badSeqError())).toBe(true);
+    expect(isTxBadSeqError(new Error("timeout"))).toBe(false);
+
+    let attempts = 0;
+    const result = await submitWithSequenceResync(async () => {
+      attempts += 1;
+      if (attempts <= 2) throw badSeqError();
+      return "hash-ok";
+    }, 2);
+    expect(result).toBe("hash-ok");
+    expect(attempts).toBe(3);
+
+    // Exhausting the 2-retry cap rethrows tx_bad_seq.
+    let exhausted = 0;
+    await expect(
+      submitWithSequenceResync(async () => {
+        exhausted += 1;
+        throw badSeqError();
+      }, 2),
+    ).rejects.toThrow("tx_bad_seq");
+    expect(exhausted).toBe(3);
+  });
+
+  it("never blindly retries ambiguous timeout errors", async () => {
+    const { submitWithSequenceResync } = await import("@corridor/stellar");
+    let attempts = 0;
+    await expect(
+      submitWithSequenceResync(async () => {
+        attempts += 1;
+        throw new Error("ETIMEDOUT");
+      }, 2),
+    ).rejects.toThrow("ETIMEDOUT");
+    expect(attempts).toBe(1);
+  });
+});
+
+describe("buildStrictReceivePathPayment (#1011)", () => {
+  const DEST = Keypair.random().publicKey();
+  const USDC = new Asset("USDC", ISSUER);
+  const EURC = new Asset("EURC", Keypair.random().publicKey());
+
+  it("preserves direct payment operation when source and destination assets match", async () => {
+    const { buildStrictReceivePathPayment } = await import("@corridor/stellar");
+    let fetchCalled = false;
+    const res = await buildStrictReceivePathPayment({
+      horizonUrl: "https://horizon-testnet.stellar.org",
+      sourceAsset: USDC,
+      destAsset: USDC,
+      destAmount: "50.0000000",
+      destination: DEST,
+      referenceSendAmount: "50.0000000",
+      maxSlippageBps: 100,
+      fetchImpl: (async () => {
+        fetchCalled = true;
+        throw new Error("should not call Horizon for same-asset payment");
+      }) as unknown as typeof fetch,
+    });
+
+    expect(fetchCalled).toBe(false);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.value.mode).toBe("direct_payment");
+      expect(Operation.fromXDRObject(res.value.operation).type).toBe("payment");
+    }
+  });
+
+  it("builds pathPaymentStrictReceive with exact destAmount when within maxSlippageBps", async () => {
+    const { buildStrictReceivePathPayment } = await import("@corridor/stellar");
+    const res = await buildStrictReceivePathPayment({
+      horizonUrl: "https://horizon-testnet.stellar.org",
+      sourceAsset: USDC,
+      destAsset: EURC,
+      destAmount: "100.0000000",
+      destination: DEST,
+      referenceSendAmount: "100.0000000",
+      maxSlippageBps: 100, // sendMax = 101.0000000
+      fetchImpl: (async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          _embedded: {
+            records: [
+              { source_amount: "100.8000000", path: [{ asset_type: "native" }] },
+              { source_amount: "100.4000000", path: [] },
+            ],
+          },
+        }),
+      })) as unknown as typeof fetch,
+    });
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.value.mode).toBe("path_payment_strict_receive");
+      expect(res.value.estimatedSendAmount).toBe("100.4000000");
+      expect(res.value.sendMax).toBe("101");
+      expect(Operation.fromXDRObject(res.value.operation).type).toBe(
+        "pathPaymentStrictReceive",
+      );
+    }
+  });
+
+  it("rejects paths exceeding configured maxSlippageBps", async () => {
+    const { buildStrictReceivePathPayment } = await import("@corridor/stellar");
+    const res = await buildStrictReceivePathPayment({
+      horizonUrl: "https://horizon-testnet.stellar.org",
+      sourceAsset: USDC,
+      destAsset: EURC,
+      destAmount: "100.0000000",
+      destination: DEST,
+      referenceSendAmount: "100.0000000",
+      maxSlippageBps: 50, // sendMax = 100.5
+      fetchImpl: (async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          _embedded: {
+            records: [{ source_amount: "102.0000000", path: [] }],
+          },
+        }),
+      })) as unknown as typeof fetch,
+    });
+
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error.code).toBe("SETTLEMENT_FAILED");
+      expect(res.error.message).toContain("maxSlippageBps");
+    }
+  });
+});
+
 describe("dynamic Horizon /fee_stats p75 base fee estimation (#1006)", () => {
   it("uses fee_charged.p75 during normal and surge conditions, clamped to [100, maxFeeStroops]", async () => {
     // Normal traffic below minimum -> clamped up to 100 stroops

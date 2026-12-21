@@ -16,6 +16,7 @@ import {
 } from "@corridor/engine";
 import { fail, ok, type PaymentIntent } from "@corridor/types";
 import { StaticRouteResolver } from "@corridor/router";
+import { Sep38MultiContextQuoteAdapter } from "@corridor/sep31";
 
 interface FakeResponse {
   ok: boolean;
@@ -485,5 +486,170 @@ describe("supplied locked quote expiry (#623)", () => {
     expect(r.ok).toBe(true);
     expect(requestQuoteCalls).toBe(0);
     expect(submitCalls).toBe(1);
+  });
+});
+
+describe("Sep38MultiContextQuoteAdapter", () => {
+  it("returns a firm quote with context=sep31 and provenance=sep38_firm", async () => {
+    const { fn, calls } = fakeFetch({
+      "POST /sep38/quote": res({
+        id: "q-firm-1",
+        price: "0.001",
+        total_price: "0.001",
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        sell_asset: "stellar:USDC:GISSUER",
+        buy_asset: "iso4217:ARS",
+        sell_amount: "100",
+        buy_amount: "100000",
+      }),
+    });
+    const adapter = new Sep38MultiContextQuoteAdapter({ fetchImpl: fn });
+    const r = await adapter.quote(sampleIntent, corridorFixture());
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.value.firm).toBe(true);
+      expect(r.value.provenance).toBe("sep38_firm");
+      expect(r.value.destAmount.amount).toBe("100000");
+    }
+    expect(calls[0].body).toMatchObject({
+      context: "sep31",
+      sell_asset: "stellar:USDC:GISSUER",
+      buy_asset: "iso4217:ARS",
+      sell_amount: "100",
+    });
+  });
+
+  it("falls back to indicative GET /price when POST /quote returns 404/405/501", async () => {
+    const { fn, calls } = fakeFetch({
+      "POST /sep38/quote": res({ error: "not supported" }, false, 405),
+      "GET /sep38/price?": res({
+        price: "0.001",
+        total_price: "0.001",
+        sell_asset: "stellar:USDC:GISSUER",
+        buy_asset: "iso4217:ARS",
+        sell_amount: "100",
+        buy_amount: "100000",
+      }),
+    });
+    const adapter = new Sep38MultiContextQuoteAdapter({ fetchImpl: fn });
+    const r = await adapter.quote(sampleIntent, corridorFixture());
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.value.firm).toBe(false);
+      expect(r.value.provenance).toBe("sep38_indicative");
+      expect(r.value.destAmount.amount).toBe("100000");
+    }
+    expect(calls.length).toBe(2);
+    expect(calls[1].url).toContain("context=sep31");
+  });
+
+  it("falls back to indicative GET /prices when both /quote and /price are unsupported", async () => {
+    const { fn, calls } = fakeFetch({
+      "POST /sep38/quote": res({}, false, 404),
+      "GET /sep38/price?": res({}, false, 404),
+      "GET /sep38/prices?": res({
+        buy_assets: [
+          { asset: "iso4217:BRL", price: "0.2", decimals: 2 },
+          { asset: "iso4217:ARS", price: "0.001", decimals: 2 },
+        ],
+      }),
+    });
+    const adapter = new Sep38MultiContextQuoteAdapter({ fetchImpl: fn });
+    const r = await adapter.quote(sampleIntent, corridorFixture());
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.value.firm).toBe(false);
+      expect(r.value.provenance).toBe("sep38_indicative");
+      expect(r.value.destAmount.amount).toBe("100000");
+    }
+    expect(calls.length).toBe(3);
+    expect(calls[2].url).toContain("context=sep31");
+  });
+
+  it("rejects mismatched sell_asset or buy_asset on firm and indicative responses", async () => {
+    const { fn: badSell } = fakeFetch({
+      "POST /sep38/quote": res({
+        id: "q-bad-sell",
+        price: "1",
+        total_price: "1",
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        sell_asset: "stellar:EURC:GOTHER",
+        buy_asset: "iso4217:ARS",
+        sell_amount: "100",
+        buy_amount: "100",
+      }),
+    });
+    const r1 = await new Sep38MultiContextQuoteAdapter({ fetchImpl: badSell }).quote(
+      sampleIntent,
+      corridorFixture(),
+    );
+    expect(r1.ok).toBe(false);
+    if (!r1.ok) expect(r1.error.message).toContain("sell_asset");
+
+    const { fn: badBuy } = fakeFetch({
+      "POST /sep38/quote": res({}, false, 404),
+      "GET /sep38/price?": res({
+        price: "1",
+        total_price: "1",
+        sell_asset: "stellar:USDC:GISSUER",
+        buy_asset: "iso4217:BRL",
+        sell_amount: "100",
+        buy_amount: "100",
+      }),
+    });
+    const r2 = await new Sep38MultiContextQuoteAdapter({ fetchImpl: badBuy }).quote(
+      sampleIntent,
+      corridorFixture(),
+    );
+    expect(r2.ok).toBe(false);
+    if (!r2.ok) expect(r2.error.message).toContain("buy_asset");
+  });
+
+  it("rejects quotes that violate total_price * buy_amount == sell_amount decimal invariant", async () => {
+    const { fn } = fakeFetch({
+      "POST /sep38/quote": res({
+        id: "q-inconsistent",
+        price: "1.0",
+        total_price: "2.0",
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        sell_asset: "stellar:USDC:GISSUER",
+        buy_asset: "iso4217:ARS",
+        sell_amount: "100",
+        buy_amount: "100",
+      }),
+    });
+    const r = await new Sep38MultiContextQuoteAdapter({ fetchImpl: fn }).quote(
+      sampleIntent,
+      corridorFixture(),
+    );
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error.message).toContain("internally inconsistent");
+  });
+
+  it("falls back to GET /price for indicative-only anchors (501 on POST /quote)", async () => {
+    const { fn } = fakeFetch({
+      "POST /sep38/quote": res({}, false, 501),
+      "GET /sep38/price?": res({
+        price: "0.001",
+        total_price: "0.001",
+        sell_amount: "100",
+        buy_amount: "100000",
+      }),
+    });
+    const c = corridorFixture();
+    const adapter = new Sep38MultiContextQuoteAdapter({
+      context: "sep31",
+      fetchImpl: fn,
+      name: c.dest.name,
+      authToken: async () => ({ ok: true, value: undefined }),
+      quoteServer: () =>
+        "quote_server" in c.dest.endpoints ? c.dest.endpoints.quote_server : undefined,
+    });
+    const r = await adapter.quote(sampleIntent, c);
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.value.firm).toBe(false);
+      expect(r.value.destAmount.amount).toBe("100000");
+    }
   });
 });

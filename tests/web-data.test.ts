@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ALL_STATES } from "@corridor/engine";
+import { parseCorridorYaml, stringifyYaml } from "@corridor/manifest";
 import { buildWebData, GENERATED_DIR } from "../scripts/web-data";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -22,6 +23,16 @@ describe("web/ generated data", () => {
     };
     expect(states).toEqual([...ALL_STATES]);
     expect(states).toHaveLength(17);
+  });
+
+  it("round-trips every bundled corridor through yaml stringify and parseCorridorYaml (#1043)", () => {
+    const corridors = JSON.parse(buildWebData(repoRoot)["corridors.json"]) as unknown[];
+    expect(corridors.length).toBeGreaterThan(0);
+    for (const corridor of corridors) {
+      const yaml = stringifyYaml(corridor);
+      const parsed = parseCorridorYaml(yaml);
+      expect(parsed.ok, parsed.ok ? "" : parsed.error.message).toBe(true);
+    }
   });
 });
 

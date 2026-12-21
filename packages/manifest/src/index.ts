@@ -11,7 +11,15 @@
 import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { isMap, isScalar, isSeq, LineCounter, parse as parseYaml, parseDocument } from "yaml";
+import {
+  isMap,
+  isScalar,
+  isSeq,
+  LineCounter,
+  parse as parseYaml,
+  parseDocument,
+  stringify as stringifyYaml,
+} from "yaml";
 import {
   ok,
   fail,
@@ -876,7 +884,7 @@ export function parseCorridorYaml(text: string): ParseCorridorOutcome {
   return parseCorridorInternal(raw, buildYamlLineMap(text));
 }
 
-export { parseYaml };
+export { parseYaml, stringifyYaml };
 
 /**
  * Deterministic JSON stringify: object keys are sorted lexicographically,
@@ -919,8 +927,60 @@ export { liveness, LIVENESS_LABEL, type Liveness, type LivenessState } from "./l
 export {
   manifestFromProbe,
   manifestFromAttestation,
+  scaffoldCorridorManifest,
   attestsSep31,
   type ManifestFromProbeOptions,
   type ManifestFromAttestationOptions,
+  type ScaffoldCorridorManifestOptions,
   type AttestedAnchorData,
 } from "./scaffold";
+
+export interface ManifestDeprecationWarning {
+  readonly field: string;
+  readonly replacement: string;
+  readonly message: string;
+}
+
+const DEPRECATED_FIELD_RULES: readonly {
+  readonly path: readonly string[];
+  readonly replacement: string;
+}[] = [
+  {
+    path: ["dest", "endpoints", "sep31_url"],
+    replacement: "dest.endpoints.transfer_server_sep31",
+  },
+  { path: ["dest", "endpoints", "sep38_url"], replacement: "dest.endpoints.quote_server" },
+  { path: ["dest", "endpoints", "sep10_url"], replacement: "dest.endpoints.web_auth" },
+  { path: ["dest", "endpoints", "sep12_url"], replacement: "dest.endpoints.kyc_server" },
+  { path: ["settlement", "asset"], replacement: "settlement.bridge_asset" },
+  { path: ["fx", "ttl_seconds"], replacement: "fx.quote_ttl_seconds" },
+];
+
+/**
+ * Inspect a raw parsed corridor manifest object and return structured
+ * deprecation warnings with exact replacement paths (#1017).
+ */
+export function detectDeprecatedManifestFields(raw: unknown): ManifestDeprecationWarning[] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+  const warnings: ManifestDeprecationWarning[] = [];
+  for (const rule of DEPRECATED_FIELD_RULES) {
+    let cur: unknown = raw;
+    let found = true;
+    for (const seg of rule.path) {
+      if (!cur || typeof cur !== "object" || Array.isArray(cur) || !(seg in cur)) {
+        found = false;
+        break;
+      }
+      cur = (cur as Record<string, unknown>)[seg];
+    }
+    if (found && cur !== undefined) {
+      const field = rule.path.join(".");
+      warnings.push({
+        field,
+        replacement: rule.replacement,
+        message: `deprecated field "${field}" — migrate to "${rule.replacement}"`,
+      });
+    }
+  }
+  return warnings;
+}

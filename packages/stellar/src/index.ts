@@ -13,6 +13,7 @@ import {
   Asset,
   BASE_FEE,
   Claimant,
+  FeeBumpTransaction,
   getClaimableBalanceIdFromResult,
   Horizon,
   Keypair,
@@ -265,6 +266,10 @@ export async function resolveDynamicBaseFeeStroops(opts: {
 export interface StellarSubmitterOptions {
   /** Production: a KMS/HSM-backed signer that never exposes the seed. */
   signer?: ExternalSigner;
+  /** Optional outer fee-sponsor signer for wrapping settlements in a Stellar FeeBumpTransaction (#1010). */
+  feeSponsorSigner?: ExternalSigner;
+  /** Optional max fee in stroops for fee-bump transactions (defaults to 2x BASE_FEE). */
+  feeBumpMaxFeeStroops?: string;
   /** Dev/testnet convenience: a raw seed, wrapped in a LocalKeypairSigner. */
   signerSecret?: string;
   /** Horizon endpoint, e.g. https://horizon-testnet.stellar.org */
@@ -2067,3 +2072,246 @@ export {
   type DestinationAddressKind,
 } from "./destination-check";
 export { tomlHashCheck, type TomlHashCheckOptions } from "./toml-hash-check";
+
+export interface FeeBumpWrapperResult {
+  readonly transaction: FeeBumpTransaction;
+  readonly xdr: string;
+  readonly innerHash: string;
+  readonly outerHash: string;
+}
+
+/**
+ * Wrap a signed inner `Transaction` in a Stellar `FeeBumpTransaction` signed by
+ * any `ExternalSigner` (Ed25519, AWS KMS, GCP KMS, Vault Transit) so the
+ * distribution wallet can stay gasless while a separate fee sponsor pays XLM (#1010).
+ */
+export async function wrapInFeeBumpTransaction(
+  innerTx: Transaction,
+  feeSponsorSigner: ExternalSigner,
+  networkPassphrase: string,
+  maxFeeStroops: string = (BigInt(BASE_FEE) * 2n).toString(),
+): Promise<FeeBumpWrapperResult> {
+  const feeBump = TransactionBuilder.buildFeeBumpTransaction(
+    feeSponsorSigner.publicKey,
+    maxFeeStroops,
+    innerTx,
+    networkPassphrase,
+  );
+  const sig = await feeSponsorSigner.sign(feeBump.hash());
+  feeBump.addSignature(feeSponsorSigner.publicKey, Buffer.from(sig).toString("base64"));
+  return {
+    transaction: feeBump,
+    xdr: feeBump.toXDR(),
+    innerHash: Buffer.from(innerTx.hash()).toString("hex"),
+    outerHash: Buffer.from(feeBump.hash()).toString("hex"),
+  };
+}
+
+/**
+ * Check whether an observed Horizon transaction hash matches either the inner
+ * or outer hash of a fee-bumped settlement transaction.
+ */
+export function matchesFeeBumpHashes(
+  observedHash: string,
+  hashes: { readonly innerHash: string; readonly outerHash: string },
+): boolean {
+  const normalized = observedHash.trim().toLowerCase();
+  return (
+    normalized === hashes.innerHash.toLowerCase() ||
+    normalized === hashes.outerHash.toLowerCase()
+  );
+}
+
+/**
+ * Return true iff `err` is a confirmed Horizon `TransactionFailedError` whose
+ * transaction result code is `tx_bad_seq` (#1008).
+ */
+export function isTxBadSeqError(err: unknown): boolean {
+  if (!(err instanceof TransactionFailedError)) return false;
+  const data = err.response?.data as
+    { extras?: { result_codes?: { transaction?: string } } } | undefined;
+  return data?.extras?.result_codes?.transaction === "tx_bad_seq";
+}
+
+/**
+ * Retry a Horizon submission attempt ONLY on confirmed `tx_bad_seq` rejections
+ * (capped at `maxRetries`, default 2). Ambiguous network/timeout errors are
+ * never blindly retried so double-spends cannot occur (#1008).
+ */
+export async function submitWithSequenceResync<T>(
+  attempt: (tryIndex: number) => Promise<T>,
+  maxRetries = 2,
+): Promise<T> {
+  const cap = maxRetries < 0 ? 0 : Math.floor(maxRetries);
+  for (let i = 0; ; i++) {
+    try {
+      return await attempt(i);
+    } catch (err) {
+      if (isTxBadSeqError(err) && i < cap) {
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+export interface StrictReceivePathOptions {
+  readonly horizonUrl: string;
+  readonly sourceAsset: Asset;
+  readonly destAsset: Asset;
+  readonly destAmount: string;
+  readonly destination: string;
+  /** Baseline send amount used with `maxSlippageBps` to compute the `sendMax` ceiling. */
+  readonly referenceSendAmount: string;
+  /** Maximum allowed slippage in basis points (e.g. 100 = 1%). */
+  readonly maxSlippageBps: number;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface StrictReceivePathPlan {
+  readonly mode: "direct_payment" | "path_payment_strict_receive";
+  readonly destAmount: string;
+  readonly sendMax: string;
+  readonly estimatedSendAmount: string;
+  readonly path: Asset[];
+  readonly operation: xdr.Operation;
+}
+
+function formatHorizonAssetParam(asset: Asset): string {
+  return asset.isNative() ? "native" : `${asset.getCode()}:${asset.getIssuer()}`;
+}
+
+function parseHorizonPathAsset(raw: {
+  asset_type: string;
+  asset_code?: string;
+  asset_issuer?: string;
+}): Asset {
+  if (raw.asset_type === "native") return Asset.native();
+  return new Asset(raw.asset_code ?? "", raw.asset_issuer ?? "");
+}
+
+/**
+ * Opt-in `pathPaymentStrictReceive` settlement builder with hard `maxSlippageBps`
+ * bounds (#1011). Preserves a standard direct `Operation.payment` whenever
+ * `sourceAsset` and `destAsset` match.
+ */
+export async function buildStrictReceivePathPayment(
+  opts: StrictReceivePathOptions,
+): Promise<Outcome<StrictReceivePathPlan>> {
+  if (!Number.isFinite(opts.maxSlippageBps) || opts.maxSlippageBps < 0) {
+    return fail("AMOUNT_INVALID", `invalid maxSlippageBps: ${opts.maxSlippageBps}`);
+  }
+  const destScaled = toScaled(opts.destAmount, STROOP_SCALE);
+  const refScaled = toScaled(opts.referenceSendAmount, STROOP_SCALE);
+  if (!destScaled.ok || destScaled.value <= 0n) {
+    return fail("AMOUNT_INVALID", `invalid destAmount: ${opts.destAmount}`);
+  }
+  if (!refScaled.ok || refScaled.value <= 0n) {
+    return fail("AMOUNT_INVALID", `invalid referenceSendAmount: ${opts.referenceSendAmount}`);
+  }
+
+  // Preserve standard direct payment whenever source and destination assets match.
+  if (opts.sourceAsset.equals(opts.destAsset)) {
+    return ok({
+      mode: "direct_payment",
+      destAmount: opts.destAmount,
+      sendMax: opts.destAmount,
+      estimatedSendAmount: opts.destAmount,
+      path: [],
+      operation: Operation.payment({
+        destination: opts.destination,
+        asset: opts.destAsset,
+        amount: opts.destAmount,
+      }),
+    });
+  }
+
+  const bps = BigInt(Math.floor(opts.maxSlippageBps));
+  const sendMaxScaled = (refScaled.value * (10_000n + bps)) / 10_000n;
+  const sendMax = fromScaled(sendMaxScaled, STROOP_SCALE);
+
+  const params = new URLSearchParams({
+    destination_asset_type: opts.destAsset.getAssetType(),
+    destination_amount: opts.destAmount,
+    source_assets: formatHorizonAssetParam(opts.sourceAsset),
+  });
+  if (!opts.destAsset.isNative()) {
+    params.set("destination_asset_code", opts.destAsset.getCode());
+    params.set("destination_asset_issuer", opts.destAsset.getIssuer() ?? "");
+  }
+
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  let baseUrl = opts.horizonUrl;
+  while (baseUrl.endsWith("/")) baseUrl = baseUrl.slice(0, -1);
+  let res: Response;
+  try {
+    res = await fetchImpl(`${baseUrl}/paths/strict-receive?${params.toString()}`);
+  } catch (cause) {
+    return fail("SETTLEMENT_FAILED", "Horizon /paths/strict-receive request failed", {
+      retryable: true,
+      cause,
+    });
+  }
+  if (!res.ok) {
+    return fail("SETTLEMENT_FAILED", `Horizon /paths/strict-receive HTTP ${res.status}`, {
+      retryable: res.status >= 500,
+    });
+  }
+
+  const body = (await res.json()) as {
+    _embedded?: {
+      records?: {
+        source_amount: string;
+        path?: { asset_type: string; asset_code?: string; asset_issuer?: string }[];
+      }[];
+    };
+  };
+  const records = body._embedded?.records ?? [];
+  if (records.length === 0) {
+    return fail("SETTLEMENT_FAILED", "no Horizon strict-receive path found for bridge pair", {
+      retryable: false,
+    });
+  }
+
+  let best: { sourceScaled: bigint; sourceAmount: string; path: Asset[] } | undefined;
+  for (const rec of records) {
+    const sc = toScaled(rec.source_amount, STROOP_SCALE);
+    if (!sc.ok || sc.value <= 0n) continue;
+    if (!best || sc.value < best.sourceScaled) {
+      best = {
+        sourceScaled: sc.value,
+        sourceAmount: rec.source_amount,
+        path: (rec.path ?? []).map(parseHorizonPathAsset),
+      };
+    }
+  }
+  if (!best) {
+    return fail("SETTLEMENT_FAILED", "no valid Horizon strict-receive path record found", {
+      retryable: false,
+    });
+  }
+
+  if (best.sourceScaled > sendMaxScaled) {
+    return fail(
+      "SETTLEMENT_FAILED",
+      `best path source_amount ${best.sourceAmount} exceeds maxSlippageBps (${opts.maxSlippageBps} bps, sendMax ${sendMax})`,
+      { retryable: false },
+    );
+  }
+
+  return ok({
+    mode: "path_payment_strict_receive",
+    destAmount: opts.destAmount,
+    sendMax,
+    estimatedSendAmount: best.sourceAmount,
+    path: best.path,
+    operation: Operation.pathPaymentStrictReceive({
+      sendAsset: opts.sourceAsset,
+      sendMax,
+      destination: opts.destination,
+      destAsset: opts.destAsset,
+      destAmount: opts.destAmount,
+      path: best.path,
+    }),
+  });
+}

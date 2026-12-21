@@ -5,7 +5,13 @@ import { useRouter } from "next/navigation";
 import { AlertCircle, CheckCircle2, Info, RefreshCw, TrendingUp } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
-import type { RateSummaryError } from "@/lib/rate-summaries";
+import {
+  RATE_WINDOW_OPTIONS,
+  computeRateWindowStats,
+  sliceDatesByWindow,
+  type RateSummaryError,
+  type RateWindowDays,
+} from "@/lib/rate-summaries";
 import {
   type PairRateHistory,
   type RateHistorySeries,
@@ -128,13 +134,21 @@ function ChartHeading() {
 
 function LoadedChart({ histories }: { histories: readonly PairRateHistory[] }) {
   const [selectedPair, setSelectedPair] = useState<string>(histories[0].pair);
+  const [windowDays, setWindowDays] = useState<RateWindowDays>(30);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const bandId = useId();
   const titleId = useId();
 
   const active = histories.find((h) => h.pair === selectedPair) ?? histories[0];
-  const { dates, series } = active;
+  const { startIndex, dates } = sliceDatesByWindow(active.dates, windowDays);
+  const series: RateHistorySeries[] = active.series.map((s) => ({
+    ...s,
+    points: s.points.slice(startIndex),
+  }));
+  const windowStats = computeRateWindowStats(
+    series.flatMap((s) => s.points.map((p) => (p ? Number(p.median) : null))),
+  );
 
   // Chart dimensions
   const width = 760;
@@ -224,6 +238,40 @@ function LoadedChart({ histories }: { histories: readonly PairRateHistory[] }) {
 
   return (
     <Card className="flex flex-col gap-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div role="tablist" aria-label="Rate history timeframe" className="flex items-center gap-1.5">
+          {RATE_WINDOW_OPTIONS.map((days) => {
+            const activeWindow = windowDays === days;
+            return (
+              <button
+                key={days}
+                type="button"
+                role="tab"
+                aria-selected={activeWindow}
+                onClick={() => {
+                  setWindowDays(days);
+                  setHoverIndex(null);
+                }}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  activeWindow
+                    ? "border-accent bg-accent text-white"
+                    : "border-border bg-bg-subtle text-secondary-text hover:text-primary-text"
+                }`}
+              >
+                {days}d
+              </button>
+            );
+          })}
+        </div>
+        {windowStats && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Badge variant="default">Min {formatTick(windowStats.min)}</Badge>
+            <Badge variant="info">Median {formatTick(windowStats.median)}</Badge>
+            <Badge variant="default">Max {formatTick(windowStats.max)}</Badge>
+          </div>
+        )}
+      </div>
+
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <ChartHeading />
 

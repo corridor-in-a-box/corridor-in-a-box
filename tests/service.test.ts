@@ -1800,6 +1800,52 @@ describe("service: GET /payments (#267)", () => {
   });
 });
 
+describe("graceful HTTP shutdown & drain headers (#1028)", () => {
+  it("returns 503 with Connection: close on /readyz and POST /payments over HTTP while draining", async () => {
+    const { createService } = await import("@corridor/service");
+    const { createMockAdapter } = await import("@corridor/adapter-kit");
+    const { StaticRouteResolver } = await import("@corridor/router");
+    const { InMemoryIdempotencyStore, createMockSubmitter } = await import("@corridor/engine");
+
+    const svc = createService({
+      corridors: new Map(),
+      deps: {
+        resolver: new StaticRouteResolver(() => createMockAdapter(), {
+          trustManifestWithoutAttestation: true,
+        }),
+        idempotency: new InMemoryIdempotencyStore(),
+        submitter: createMockSubmitter(),
+        trustManifestWithoutAttestation: true,
+        unsafeSkipPreSettleGate: true,
+      },
+    });
+
+    const srv = svc.server();
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    try {
+      const addr = srv.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      svc.drain();
+
+      const readyz = await fetch(`http://127.0.0.1:${port}/readyz`);
+      expect(readyz.status).toBe(503);
+      expect(readyz.headers.get("connection")?.toLowerCase()).toContain("close");
+
+      const post = await fetch(`http://127.0.0.1:${port}/payments`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(post.status).toBe(503);
+      expect(post.headers.get("connection")?.toLowerCase()).toContain("close");
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        srv.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
+  });
+});
+
 import {
   WebhookDispatcher,
   signWebhookPayload,

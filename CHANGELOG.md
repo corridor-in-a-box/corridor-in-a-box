@@ -16,6 +16,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   surfaced redirect response all fail closed, now pinned by unit tests with
   mocked fetch (zero network calls).
 
+### Added — ReceiptSink port in the engine (#923)
+
+- `@corridor/engine` takes an optional `ReceiptSink` on `EngineDeps.receipts`, injected like
+  `Metrics`, with `noopReceiptSink` as the default and `InMemoryReceiptSink` for tests.
+
 ### Added — `POST /routes/compare` (#1030)
 
 - `@corridor/service` answers `POST /routes/compare`: send `sourceAsset`, `amount`, `destinationCountry` and `destinationCurrency` (validated with Zod) and get every matching corridor side by side: ranked `options` with the price label, what the recipient gets, the anchor's stated fee (null when it stated none) and an estimated arrival, and `rejected` routes with the reason each was ruled out. Same planner, `pay` scope and rate limit as `POST /routes`; documented in `openapi.yaml`.

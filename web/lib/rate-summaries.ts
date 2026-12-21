@@ -157,3 +157,48 @@ export async function fetchRateSummaries(
     return failed("upstream_unavailable", true);
   }
 }
+
+export const RATE_WINDOW_OPTIONS = [7, 30, 90] as const;
+export type RateWindowDays = (typeof RATE_WINDOW_OPTIONS)[number];
+
+export interface RateWindowStats {
+  readonly min: number;
+  readonly median: number;
+  readonly max: number;
+  readonly count: number;
+}
+
+/**
+ * Slice a sorted list of YYYY-MM-DD dates to the trailing `windowDays` entries.
+ */
+export function sliceDatesByWindow(
+  dates: readonly string[],
+  windowDays: RateWindowDays,
+): { startIndex: number; dates: string[] } {
+  if (dates.length <= windowDays) {
+    return { startIndex: 0, dates: [...dates] };
+  }
+  const startIndex = dates.length - windowDays;
+  return { startIndex, dates: dates.slice(startIndex) };
+}
+
+/**
+ * Compute Min, Median, and Max over a series of numeric rate values, ignoring
+ * null/undefined/NaN entries. Returns `undefined` when no finite values exist.
+ */
+export function computeRateWindowStats(
+  values: readonly (number | null | undefined)[],
+): RateWindowStats | undefined {
+  const finite = values.filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  if (finite.length === 0) return undefined;
+  finite.sort((a, b) => a - b);
+  const mid = Math.floor(finite.length / 2);
+  const median =
+    finite.length % 2 === 1 ? finite[mid]! : (finite[mid - 1]! + finite[mid]!) / 2;
+  return {
+    min: finite[0]!,
+    median,
+    max: finite[finite.length - 1]!,
+    count: finite.length,
+  };
+}

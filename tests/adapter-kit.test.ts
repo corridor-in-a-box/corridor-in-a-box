@@ -10,7 +10,7 @@ import {
 } from "@corridor/adapter-kit";
 import { Sep31Adapter } from "@corridor/sep31";
 import { parseCorridor, type Corridor } from "@corridor/manifest";
-import type { PaymentIntent } from "@corridor/types";
+import { ok, type PaymentIntent } from "@corridor/types";
 import { expectConformance } from "./helpers/conformance";
 
 function corridor(): Corridor {
@@ -512,6 +512,62 @@ describe("createMockSourceAdapter", () => {
       getDeposit: async () => ({ ok: true, value: { status: "completed", settled: true } }),
     };
     expect(legacy.name).toBeUndefined();
+  });
+});
+
+describe("adapter conformance suite — idempotent retry safety (#998)", () => {
+  it("passes on createMockAdapter with allowNetworkWrites enabled", async () => {
+    const adapter = createMockAdapter();
+    const report = await runConformance(
+      adapter,
+      { intent, corridor: corridor() },
+      { allowNetworkWrites: true },
+    );
+
+    expect(report.passed).toBe(true);
+    const probe = report.results.find(
+      (r) => r.name === "openTransaction is idempotent on retry",
+    );
+    expect(probe).toBeDefined();
+    expect(probe?.passed).toBe(true);
+    expect(probe?.detail).toContain(intent.idempotencyKey);
+  });
+
+  it("fails with clear diagnostics when an adapter opens a duplicate transaction on retry", async () => {
+    const base = createMockAdapter();
+    let seq = 0;
+    const nonIdempotent: AnchorAdapter = {
+      ...base,
+      async openTransaction(_intent, quote) {
+        seq += 1;
+        return ok({
+          transactionId: `dup_tx_${seq}`,
+          instructions: {
+            kind: "stellar_payment",
+            to: "GMOCK000000000000000000000000000000000000000000000000",
+            memo: `memo-${seq}`,
+          },
+          amountIn: quote.sourceAmount,
+        });
+      },
+    };
+
+    const report = await runConformance(
+      nonIdempotent,
+      { intent, corridor: corridor() },
+      { allowNetworkWrites: true },
+    );
+
+    expect(report.passed).toBe(false);
+    const probe = report.results.find(
+      (r) => r.name === "openTransaction is idempotent on retry",
+    );
+    expect(probe).toBeDefined();
+    expect(probe?.passed).toBe(false);
+    expect(probe?.detail).toContain("duplicate transaction");
+    expect(probe?.detail).toContain("dup_tx_1");
+    expect(probe?.detail).toContain("dup_tx_2");
+    expect(probe?.detail).toContain(intent.idempotencyKey);
   });
 });
 

@@ -31,7 +31,13 @@
 // `doctor` checks this machine's setup: Node, the manifests, the environment and,
 // with --live, that Horizon, RPC and Postgres answer. See ./doctor.ts.
 
-import { loadCorridor, type Corridor } from "@corridor/manifest";
+import { readFileSync } from "node:fs";
+import {
+  detectDeprecatedManifestFields,
+  loadCorridor,
+  parseYaml,
+  type Corridor,
+} from "@corridor/manifest";
 import { isSettleableAmount } from "@corridor/types";
 import { PostgresIdempotencyStore, migrate, type CorridorHealthStore } from "@corridor/engine";
 import { newCommand } from "./new.js";
@@ -63,7 +69,7 @@ import {
 } from "./profile.js";
 import { doctorCommand } from "./doctor.js";
 import { diffCorridors, formatCorridorDiff, hasCriticalChange } from "./diff";
-import { formatLintResult, lintCorridor } from "./lint";
+import { evaluateManifestDeprecations, formatLintResult, lintCorridor } from "./lint";
 import { buildPlan, formatPlan, parsePlanArgs, type Plan, type PlanArgs } from "./plan.js";
 import {
   formatRegistryCheck,
@@ -84,6 +90,7 @@ const USAGE = [
   '       corridor breaker <status [corridorId] | reset <corridorId> --reason "…">',
   "       corridor new <domain> [--from-registry] [--source-asset <asset>] [--network <public|testnet>] [--out <file>] [--allow-not-runnable]",
   "       corridor new --from-registry <domain> [options]",
+  "       corridor simulate <file.corridor.yaml> --amount <amount> [--json]",
   "       corridor keys check <domain> [--contract <C...>] [--network <testnet|public>] [--rpc <url>] [--json]",
   "       corridor completion <bash|zsh|fish>",
   "",
@@ -109,6 +116,7 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === "new") return newCommand(argv.slice(1));
   if (cmd === "profile") return profileCommand(argv.slice(1));
   if (cmd === "routes") return routesCommand(argv.slice(1));
+  if (cmd === "simulate") return simulateCommand(argv.slice(1));
   if (cmd === "doctor") return doctorCommand(argv.slice(1));
   if (cmd === "completion") return completionCommand(argv.slice(1));
   if (cmd === "diff") return diffCommand(argv.slice(1));
@@ -229,8 +237,9 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
-  let file = argv[1];
+  let file: string | undefined = argv[1];
   let json = false;
+  let strict = false;
   let planArgs: Extract<PlanArgs, { ok: true }> | undefined;
   if (cmd === "plan") {
     const parsed = parsePlanArgs(argv.slice(1));
@@ -241,9 +250,22 @@ async function main(argv: string[]): Promise<number> {
     file = parsed.file;
     json = parsed.json;
     planArgs = parsed;
+  } else if (cmd === "lint") {
+    const rest = argv.slice(1);
+    strict = rest.includes("--strict");
+    const unknownFlag = rest.find((a) => a.startsWith("--") && a !== "--strict");
+    if (unknownFlag) {
+      console.error(`unknown option for corridor lint: ${unknownFlag}`);
+      return EXIT_USAGE;
+    }
+    file = rest.find((a) => !a.startsWith("--"));
   }
   if (!file) {
-    console.error(`usage: corridor ${cmd} <file.corridor.yaml>`);
+    console.error(
+      cmd === "lint"
+        ? "usage: corridor lint <file.corridor.yaml> [--strict]"
+        : `usage: corridor ${cmd} <file.corridor.yaml>`,
+    );
     return EXIT_USAGE;
   }
 
@@ -261,13 +283,21 @@ async function main(argv: string[]): Promise<number> {
 
   if (cmd === "lint") {
     try {
+      const raw = parseYaml(readFileSync(file, "utf8"));
+      const deprecations = evaluateManifestDeprecations(detectDeprecatedManifestFields(raw), {
+        strict,
+      });
       const result = await lintCorridor(c);
       const output = formatLintResult(result);
-      if (result.ok) {
+      if (deprecations.warnings.length > 0) {
+        (strict ? console.error : console.warn)(deprecations.output);
+      }
+      if (result.ok && deprecations.exitCode === 0) {
         console.log(output);
         return EXIT_OK;
       }
-      console.error(output);
+      if (!result.ok) console.error(output);
+      else console.log(output);
       return EXIT_FAILED;
     } catch (e) {
       console.error(
@@ -444,6 +474,103 @@ async function withStore(
   } finally {
     await opened.close();
   }
+}
+
+function simulateCommand(args: string[]): number {
+  let file: string | undefined;
+  let amount: string | undefined;
+  let asJson = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--amount") {
+      if (i + 1 >= args.length || args[i + 1]!.startsWith("--")) {
+        console.error("error: --amount requires a value");
+        return EXIT_USAGE;
+      }
+      amount = args[++i];
+    } else if (arg.startsWith("--amount=")) {
+      amount = arg.slice("--amount=".length);
+    } else if (arg === "--json") {
+      asJson = true;
+    } else if (arg.startsWith("--")) {
+      console.error(`error: unknown option "${arg}"`);
+      return EXIT_USAGE;
+    } else if (!file) {
+      file = arg;
+    } else {
+      console.error(`error: unexpected argument "${arg}"`);
+      return EXIT_USAGE;
+    }
+  }
+
+  if (!file || !amount) {
+    console.error("usage: corridor simulate <file.corridor.yaml> --amount <amount> [--json]");
+    return EXIT_USAGE;
+  }
+  if (!isSettleableAmount(amount)) {
+    console.error(`error: invalid --amount "${amount}" (expected a positive decimal string)`);
+    return EXIT_USAGE;
+  }
+
+  const loaded = loadCorridor(file);
+  if (!loaded.ok) {
+    console.error(`✗ ${loaded.error.message}`);
+    return EXIT_FAILED;
+  }
+  const corridor = loaded.value;
+  const plan = buildPlan(corridor);
+
+  // Strict no-op dry-run trace: zero on-chain submission.
+  const steps = [
+    {
+      step: "quote",
+      status: "simulated",
+      detail: `${amount} ${corridor.source.asset} -> ${corridor.dest.asset} via ${corridor.dest.name}`,
+    },
+    {
+      step: "comply",
+      status: "simulated",
+      detail: `${corridor.compliance.source_jurisdiction} -> ${corridor.compliance.dest_jurisdiction}`,
+    },
+    {
+      step: "pre_settle_gate",
+      status: plan.liveness.runnable ? "passed" : "warning",
+      detail: plan.liveness.runnable
+        ? "corridor manifest is runnable (dry-run only; no Stellar transaction submitted)"
+        : `manifest warnings: ${plan.liveness.warnings.join("; ") || "not runnable"}`,
+    },
+    {
+      step: "settle",
+      status: "skipped_dry_run",
+      detail: "no-op dry-run submitter: zero on-chain transactions submitted",
+    },
+  ];
+
+  if (asJson) {
+    console.log(
+      JSON.stringify(
+        {
+          corridorId: corridor.id,
+          amount,
+          asset: corridor.source.asset,
+          dryRun: true,
+          submittedOnChain: false,
+          steps,
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    console.log(
+      `corridor simulate (dry-run) — ${corridor.id} (${amount} ${corridor.source.asset})`,
+    );
+    for (const s of steps) {
+      console.log(`  [${s.status}] ${s.step}: ${s.detail}`);
+    }
+  }
+  return EXIT_OK;
 }
 
 const COMPLETION_COMMANDS = [

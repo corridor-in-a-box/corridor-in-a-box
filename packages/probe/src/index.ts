@@ -105,6 +105,10 @@ export interface ProbeResult {
    * bound was stated for that asset, not a bound of zero or of infinity.
    */
   readonly receiveLimits?: readonly ReceiveAssetLimits[];
+  /** Number of assets advertised on SEP-38 `GET /info`, when reachable (#1018). */
+  readonly sep38AssetsCount?: number;
+  /** `Access-Control-Allow-Origin` header returned by SEP-38 `GET /info`, if present (#1018). */
+  readonly corsAllowOrigin?: string;
   /**
    * DECLARED, not verified: the ISO-3166-1 alpha-2 country the anchor gives in
    * its own `stellar.toml` under `[DOCUMENTATION] ORG_PHYSICAL_ADDRESS`.
@@ -681,14 +685,26 @@ export async function probeAnchor(
 
   // --- SEP-38: a FIRM quote that has not already expired -----------------
   const sep38 = endpoint.get(38);
+  let sep38AssetsCount: number | undefined;
+  let corsAllowOrigin: string | undefined;
   if (sep38) {
     try {
       const infoRes = await get(`${sep38}/info`);
+      corsAllowOrigin = infoRes.headers?.get?.("access-control-allow-origin") ?? undefined;
       if (!infoRes.ok) throw new Error(`info HTTP ${infoRes.status}`);
-      const info = (await infoRes.json()) as { assets?: { asset: string }[] };
-      const sell = info.assets?.find((a) => a.asset.startsWith("stellar:"));
-      const buy = info.assets?.find((a) => a.asset.startsWith("iso4217:"));
-      if (!sell || !buy) throw new Error("no stellar→fiat pair advertised");
+      const info = (await infoRes.json()) as { assets?: { asset?: string }[] };
+      sep38AssetsCount = Array.isArray(info.assets)
+        ? info.assets.filter((a) => typeof a?.asset === "string" && a.asset.length > 0).length
+        : 0;
+      const sell = info.assets?.find(
+        (a) => typeof a?.asset === "string" && a.asset.startsWith("stellar:"),
+      );
+      const buy = info.assets?.find(
+        (a) => typeof a?.asset === "string" && a.asset.startsWith("iso4217:"),
+      );
+      if (!sell || !buy || !sell.asset || !buy.asset) {
+        throw new Error("no stellar→fiat pair advertised");
+      }
 
       const context = endpoint.has(6) && !endpoint.has(31) ? "sep6" : "sep31";
       const res = await get(`${sep38}/quote`, {
@@ -809,6 +825,8 @@ export async function probeAnchor(
     toml,
     ...(sep31ReceiveAssets ? { sep31ReceiveAssets, receiveAssets: sep31ReceiveAssets } : {}),
     ...(receiveLimits ? { receiveLimits } : {}),
+    ...(sep38AssetsCount !== undefined ? { sep38AssetsCount } : {}),
+    ...(corsAllowOrigin ? { corsAllowOrigin } : {}),
     ...(country ? { country } : {}),
   };
 }
@@ -824,6 +842,10 @@ export interface FormattedProbeResultJson {
   readonly sep31ReceiveAssets?: readonly string[];
   readonly receiveAssets?: readonly string[];
   readonly receiveLimits?: readonly ReceiveAssetLimits[];
+  /** Number of assets advertised on SEP-38 `GET /info`, when reachable (#1018). */
+  readonly sep38AssetsCount?: number;
+  /** `Access-Control-Allow-Origin` header returned by SEP-38 `GET /info`, if present (#1018). */
+  readonly corsAllowOrigin?: string;
   readonly raw: {
     readonly seps: number;
     readonly probesRun: number;
@@ -868,3 +890,54 @@ export function parseProbeArgs(args: readonly string[]): { domain?: string; json
 export * from "./report";
 export * from "./loader";
 export * from "./receive";
+
+export interface Sep38CoverageResult {
+  readonly ok: boolean;
+  readonly sep38AssetsCount: number;
+  readonly corsAllowOrigin?: string;
+  readonly assets: readonly string[];
+  readonly status?: number;
+}
+
+/**
+ * Strictly read-only probe of a SEP-38 quote server's `/info` endpoint,
+ * capturing supported asset count (`sep38AssetsCount`) and CORS
+ * `Access-Control-Allow-Origin` header (`corsAllowOrigin`) (#1018).
+ */
+export async function probeSep38Coverage(
+  quoteServerUrl: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Sep38CoverageResult> {
+  let base = quoteServerUrl;
+  while (base.endsWith("/")) base = base.slice(0, -1);
+  try {
+    const res = await fetchImpl(`${base}/info`, { method: "GET" });
+    const corsAllowOrigin = res.headers?.get?.("access-control-allow-origin") ?? undefined;
+    if (!res.ok) {
+      return {
+        ok: false,
+        sep38AssetsCount: 0,
+        ...(corsAllowOrigin ? { corsAllowOrigin } : {}),
+        assets: [],
+        status: res.status,
+      };
+    }
+    const body = (await res.json()) as { assets?: { asset?: string }[] };
+    const assets = Array.isArray(body?.assets)
+      ? body.assets.map((a) => (typeof a?.asset === "string" ? a.asset : "")).filter(Boolean)
+      : [];
+    return {
+      ok: true,
+      sep38AssetsCount: assets.length,
+      ...(corsAllowOrigin ? { corsAllowOrigin } : {}),
+      assets,
+      status: res.status,
+    };
+  } catch {
+    return {
+      ok: false,
+      sep38AssetsCount: 0,
+      assets: [],
+    };
+  }
+}

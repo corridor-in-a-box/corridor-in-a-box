@@ -20,7 +20,7 @@ export const metadata: Metadata = {
 export default async function RatesPage() {
   const snapshot = await fetchRateSummaries();
   const rows = latestRateSummaries(snapshot.summaries);
-  const histories = buildRateHistory(snapshot.summaries);
+  const histories = buildRateHistory(snapshot.summaries, { days: 90 });
   const availability = resolveRateAvailabilityState({
     ok: snapshot.ok,
     configured: snapshot.configured,

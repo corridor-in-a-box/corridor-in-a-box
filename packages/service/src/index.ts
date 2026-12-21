@@ -139,6 +139,13 @@ export interface RateLimitOptions {
 export interface RateLimiter {
   /** Consume one unit for `key`. Return false to reject (429). */
   take(key: string): boolean | Promise<boolean>;
+  /** Optional extended check returning `RateLimit-*` headers alongside allow/deny. */
+  check?(key: string):
+    | { readonly allowed: boolean; readonly headers: Readonly<Record<string, string>> }
+    | Promise<{
+        readonly allowed: boolean;
+        readonly headers: Readonly<Record<string, string>>;
+      }>;
 }
 
 /**
@@ -329,11 +336,13 @@ const resolveTraceparent = (inbound: string | undefined): string | undefined =>
 interface RequestContext {
   readonly requestId: string;
   readonly traceparent?: string;
+  rateLimitHeaders?: Readonly<Record<string, string>>;
 }
 
 const requestHeaders = (ctx: RequestContext): Record<string, string> => ({
   "x-request-id": ctx.requestId,
   ...(ctx.traceparent ? { traceparent: ctx.traceparent } : {}),
+  ...(ctx.rateLimitHeaders ?? {}),
 });
 
 /**
@@ -928,7 +937,11 @@ export function createService(options: ServiceOptions): Service {
     // never surfaces internal error messages — no anchor URLs, no stack traces.
     if (req.method === "GET" && path === "/readyz") {
       if (draining) {
-        return { status: 503, body: { status: "draining", checks: [] } };
+        return {
+          status: 503,
+          body: { status: "draining", checks: [] },
+          headers: { connection: "close" },
+        };
       }
       const checks = options.readinessChecks ?? [];
       const results = await Promise.all(
@@ -969,8 +982,17 @@ export function createService(options: ServiceOptions): Service {
     // wrong key cost the attacker nothing. An unrecognised bearer keys to the
     // caller's IP bucket (see clientKey), so guessing is now rate-limited per
     // client while legitimate keyed traffic keeps its own bucket.
-    if (limiter && !(await limiter.take(clientKey(req)))) {
-      return { status: 429, body: { error: "rate_limited" } };
+    if (limiter) {
+      const key = clientKey(req);
+      if (typeof limiter.check === "function") {
+        const decision = await limiter.check(key);
+        ctx.rateLimitHeaders = decision.headers;
+        if (!decision.allowed) {
+          return { status: 429, body: { error: "rate_limited" } };
+        }
+      } else if (!(await limiter.take(key))) {
+        return { status: 429, body: { error: "rate_limited" } };
+      }
     }
 
     // --- auth ---
@@ -1011,7 +1033,11 @@ export function createService(options: ServiceOptions): Service {
       // Refuse new payments while draining. In-flight ones that already started
       // will run to completion; only new arrivals are blocked.
       if (draining) {
-        return { status: 503, body: { error: "draining" } };
+        return {
+          status: 503,
+          body: { error: "draining" },
+          headers: { connection: "close" },
+        };
       }
       const parsed = parsePaymentBody(req.body);
       if (!parsed.ok) {
@@ -1126,7 +1152,11 @@ export function createService(options: ServiceOptions): Service {
     // it carries no idempotency key. Same auth and rate limit as /payments.
     if (req.method === "POST" && path === "/routes") {
       if (draining) {
-        return { status: 503, body: { error: "draining" } };
+        return {
+          status: 503,
+          body: { error: "draining" },
+          headers: { connection: "close" },
+        };
       }
       if (!options.routePlanning) {
         return {
@@ -1181,7 +1211,11 @@ export function createService(options: ServiceOptions): Service {
     // ruled out. Same auth (pay scope) and rate limit as /routes (#1030).
     if (req.method === "POST" && path === "/routes/compare") {
       if (draining) {
-        return { status: 503, body: { error: "draining" } };
+        return {
+          status: 503,
+          body: { error: "draining" },
+          headers: { connection: "close" },
+        };
       }
       if (!options.routePlanning) {
         return {
@@ -1702,7 +1736,52 @@ export class CallbackVerifier {
 
 export {
   RedisTokenBucket,
+  RedisSlidingWindowLimiter,
   TOKEN_BUCKET_LUA,
+  SLIDING_WINDOW_LUA,
+  rateLimitHeaders,
   type RedisLike,
   type RedisTokenBucketOptions,
+  type SlidingWindowOptions,
+  type RateLimitDecision,
 } from "./redis-rate-limiter";
+
+export const PROBLEM_JSON_CONTENT_TYPE = "application/problem+json";
+
+/**
+ * RFC 9457 Problem Details object with backward-compatible `error` and `code` fields (#1027).
+ */
+export interface ProblemDetails {
+  readonly type: string;
+  readonly title: string;
+  readonly status: number;
+  readonly detail?: string;
+  readonly code: string;
+  readonly error: string;
+  readonly requestId?: string;
+}
+
+export function formatProblemDetails(params: {
+  readonly status: number;
+  readonly code: string;
+  readonly title: string;
+  readonly detail?: string;
+  readonly requestId?: string;
+  readonly type?: string;
+}): RouteResponse {
+  const body: ProblemDetails = {
+    type: params.type ?? "about:blank",
+    title: params.title,
+    status: params.status,
+    ...(params.detail ? { detail: params.detail } : {}),
+    code: params.code,
+    error: params.code,
+    ...(params.requestId ? { requestId: params.requestId } : {}),
+  };
+  return {
+    status: params.status,
+    contentType: PROBLEM_JSON_CONTENT_TYPE,
+    body,
+    ...(params.requestId ? { headers: { "x-request-id": params.requestId } } : {}),
+  };
+}

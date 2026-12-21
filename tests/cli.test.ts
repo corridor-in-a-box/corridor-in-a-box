@@ -161,10 +161,15 @@ function fixtureCopy(): string {
 }
 
 describe("corridor CLI", () => {
-  it("requires held state for run listing", () => {
-    const r = run(["runs", "list", "--state", "completed"]);
-    expect(r.status).toBe(2);
-    expect(r.stderr).toContain("corridor runs list --state held");
+  it("validates --state for run listing against canonical engine states", () => {
+    const bad = run(["runs", "list", "--state", "not_a_state"]);
+    expect(bad.status).toBe(2);
+    expect(bad.stderr).toContain("invalid --state");
+    expect(bad.stderr).toContain("Allowed values:");
+
+    const nonHeld = run(["runs", "list", "--state", "completed"], { DATABASE_URL: "" });
+    expect(nonHeld.status).toBe(1);
+    expect(nonHeld.stderr).toContain("DATABASE_URL is required");
   });
 
   it("requires an outcome and note to resolve a run", () => {
@@ -1804,6 +1809,90 @@ describe("corridor routes (#619)", () => {
       expect(r.ok).toBe(false);
       expect(!r.ok && r.error).toContain("registry CNOTACONTRACT on testnet");
     });
+  });
+});
+
+describe("corridor simulate (#1037)", () => {
+  it("runs a dry-run walkthrough with zero on-chain submission in text and JSON modes", () => {
+    const textRes = run(["simulate", "corridors/mock.corridor.yaml", "--amount", "10"]);
+    expect(textRes.status, textRes.stderr).toBe(0);
+    expect(textRes.stdout).toContain("quote:");
+    expect(textRes.stdout).toContain("comply:");
+    expect(textRes.stdout).toContain("pre_settle_gate:");
+    expect(textRes.stdout).toContain("skipped_dry_run");
+
+    const jsonRes = run([
+      "simulate",
+      "corridors/mock.corridor.yaml",
+      "--amount",
+      "10",
+      "--json",
+    ]);
+    expect(jsonRes.status, jsonRes.stderr).toBe(0);
+    const parsed = JSON.parse(jsonRes.stdout) as {
+      dryRun: boolean;
+      submittedOnChain: boolean;
+      steps: { step: string }[];
+    };
+    expect(parsed.dryRun).toBe(true);
+    expect(parsed.submittedOnChain).toBe(false);
+    expect(parsed.steps.map((s) => s.step)).toEqual([
+      "quote",
+      "comply",
+      "pre_settle_gate",
+      "settle",
+    ]);
+  });
+
+  it("exits with code 2 when --amount is missing or invalid", () => {
+    expect(run(["simulate", "corridors/mock.corridor.yaml"]).status).toBe(2);
+    expect(run(["simulate", "corridors/mock.corridor.yaml", "--amount", "-5"]).status).toBe(2);
+  });
+});
+
+describe("corridor runs --corridor and --state filters (#1034)", () => {
+  it("accepts canonical engine states and rejects invalid states with allowed values", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const parsed = parseListArgs([
+        "list",
+        "--state",
+        "failed",
+        "--corridor",
+        "ng-cowrie",
+        "--limit",
+        "25",
+      ]);
+      expect(parsed).toEqual({ state: "failed", corridorId: "ng-cowrie", limit: 25 });
+
+      const bad = parseListArgs(["list", "--state", "not_a_state"]);
+      expect(bad).toBeUndefined();
+      expect(errSpy.mock.calls.flat().join("\n")).toContain("Allowed values:");
+
+      const store = new InMemoryIdempotencyStore();
+      await store.create({
+        idempotencyKey: "k-failed-1",
+        corridorId: "ng-cowrie",
+        state: "failed",
+        version: 1,
+      });
+      await store.create({
+        idempotencyKey: "k-held-1",
+        corridorId: "ng-cowrie",
+        state: "held",
+        version: 1,
+      });
+
+      const code = await listHeldRuns(store, parsed!);
+      expect(code).toBe(0);
+      const output = logSpy.mock.calls.flat().join("\n");
+      expect(output).toContain("k-failed-1");
+      expect(output).not.toContain("k-held-1");
+    } finally {
+      errSpy.mockRestore();
+      logSpy.mockRestore();
+    }
   });
 });
 

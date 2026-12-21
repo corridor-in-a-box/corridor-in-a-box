@@ -490,6 +490,34 @@ describe("service over HTTP: malformed input and unexpected failures", () => {
   });
 });
 
+describe("RFC 9457 Problem Details formatting (#1027)", () => {
+  it("formats application/problem+json responses while preserving error and code compatibility fields", async () => {
+    const { PROBLEM_JSON_CONTENT_TYPE, formatProblemDetails } =
+      await import("@corridor/service");
+
+    const res = formatProblemDetails({
+      status: 422,
+      code: "AMOUNT_INVALID",
+      title: "Invalid payment amount",
+      detail: "Amount must be a positive decimal string",
+      requestId: "req-9457-1",
+    });
+
+    expect(res.status).toBe(422);
+    expect(res.contentType).toBe(PROBLEM_JSON_CONTENT_TYPE);
+    expect(res.headers?.["x-request-id"]).toBe("req-9457-1");
+    expect(res.body).toEqual({
+      type: "about:blank",
+      title: "Invalid payment amount",
+      status: 422,
+      detail: "Amount must be a positive decimal string",
+      code: "AMOUNT_INVALID",
+      error: "AMOUNT_INVALID",
+      requestId: "req-9457-1",
+    });
+  });
+});
+
 describe("X-Request-Id propagation and correlation echo (#1022)", () => {
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
