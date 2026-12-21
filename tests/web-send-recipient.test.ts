@@ -253,4 +253,46 @@ describe("country-specific recipient field hints & inline validation (#1049)", (
     expect(validateRecipientFieldFormat("bank_account", "ACC-998877")).toBeUndefined();
     expect(validateRecipientFieldFormat("bank_account", "12")).toContain("bank account");
   });
+
+  it("blocks send on invalid NG account_number format and passes country from SendApp", () => {
+    const ngFields = [
+      {
+        name: "account_number",
+        label: "Account number",
+        optional: false,
+        type: "string" as const,
+        source: "sep31-transaction" as const,
+      },
+    ];
+    const invalid = validateReceiverFields(ngFields, { account_number: "12345" }, "NG");
+    expect(invalid.valid).toBe(false);
+    expect(invalid.errors.account_number).toContain("10 digits");
+
+    const valid = validateReceiverFields(ngFields, { account_number: "0123456789" }, "NG");
+    expect(valid.valid).toBe(true);
+
+    expect(
+      sendBlockedBy({
+        option: {
+          corridorId: "ng-cowrie",
+          receivingDomain: "cowrie.exchange",
+          price: { label: "indicative", expiresAt: undefined },
+          recipientGets: { asset: "iso4217:NGN", amount: "1000" },
+          fees: { asset: "USDC", amount: "1" },
+          estimatedSettlementSeconds: 60,
+          reasons: [],
+        } as Parameters<typeof sendBlockedBy>[0]["option"],
+        nowMs: Date.now(),
+        fields: ngFields,
+        values: { account_number: "12345" },
+        country: "NG",
+      }),
+    ).toBe("fields_invalid");
+
+    const sendApp = readFileSync(
+      resolve(process.cwd(), "web/components/send/SendApp.tsx"),
+      "utf8",
+    );
+    expect(sendApp).toContain("country={request?.destCountry}");
+  });
 });

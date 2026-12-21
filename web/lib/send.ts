@@ -419,6 +419,7 @@ const NUMBER_PATTERN = /^-?\d+(?:\.\d+)?$/;
 export function validateReceiverFields(
   fields: readonly ReceiverField[],
   values: Readonly<Record<string, string>>,
+  country?: string,
 ): { valid: boolean; errors: Record<string, string> } {
   const errors: Record<string, string> = {};
   for (const field of fields) {
@@ -439,6 +440,9 @@ export function validateReceiverFields(
       errors[field.name] = `${field.label} must be a number.`;
     } else if (field.type === "date" && !DATE_PATTERN.test(value)) {
       errors[field.name] = `${field.label} must be a date.`;
+    } else if (!field.choices && country) {
+      const formatError = validateRecipientFieldFormat(field.name, value, country);
+      if (formatError) errors[field.name] = formatError;
     }
   }
   return { valid: Object.keys(errors).length === 0, errors };
@@ -492,10 +496,13 @@ export function sendBlockedBy(input: {
   nowMs: number;
   fields: readonly ReceiverField[];
   values: Readonly<Record<string, string>>;
+  country?: string;
 }): SendBlock {
   if (!input.option) return "no_route";
   if (isQuoteExpired(input.option, input.nowMs)) return "quote_expired";
-  if (!validateReceiverFields(input.fields, input.values).valid) return "fields_invalid";
+  if (!validateReceiverFields(input.fields, input.values, input.country).valid) {
+    return "fields_invalid";
+  }
   return null;
 }
 
