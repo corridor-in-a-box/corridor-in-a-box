@@ -7,7 +7,7 @@ import type { NextConfig } from "next";
 // a baseline header set rather than relying on framework defaults. Vercel adds
 // HSTS; everything else here is ours.
 //
-// The CSP is deliberately strict: no external origins are needed at all. Next's
+// The CSP is deliberately strict: one external origin, named below. Next's
 // runtime requires 'unsafe-inline' for its injected bootstrap styles and
 // 'unsafe-eval' in development only.
 const isDev = process.env.NODE_ENV === "development";
@@ -18,8 +18,9 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  // The page talks to its own /api routes and nothing else.
-  "connect-src 'self'",
+  // The page talks to its own /api routes, and to public testnet Soroban RPC so a
+  // reader can verify a receipt without trusting this server (#941).
+  "connect-src 'self' https://soroban-testnet.stellar.org",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",

@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — verify a receipt in the browser (#941)
+
+- `/receipts/[hash]` can re-check the anchor's signature in the reader's browser from public Soroban RPC data, given the submission transaction hash (or `?tx=`).
+- Set `NEXT_PUBLIC_RECEIPTS_CONTRACT_ID` to turn it on.
+
 ### Fixed — `stellar.toml` hash pin accepts uppercase hex (#1003)
 
 - `@corridor/stellar`'s `tomlHashCheck` normalizes the attested pin (trim +
