@@ -13,6 +13,7 @@ operational runbooks for `corridor-in-a-box`.
 | **[Operations runbook](operations.md)**                                         | Deploying, monitoring, Prometheus metrics, circuit breakers, and key rotation.                                                  |
 | **[Threat model](threat-model.md)**                                             | Security architecture, boundaries, assets, threat actors, and mitigations.                                                      |
 | **[Testanchor callbacks](testanchor-callbacks.md)**                             | Dated finding: SDF's test anchor sends no callbacks to a client it has not registered.                                          |
+| **[zkTLS receipts](zktls-receipts.md)**                                         | Spike: notary options and what they must be trusted for, for anchors that sign nothing.                                         |
 | **[Receipts: privacy](receipts-privacy.md)**                                    | What a signed receipt reveals, field by field, and the proposal for what may go on chain.                                       |
 | **[Key management](key-management.md)**                                         | Keeping distribution account signing seeds out of memory via KMS / HSM vaults.                                                  |
 | **[Receipts: a guide for anchors](receipts-for-anchors.md)**                    | Making your signed status callbacks verifiable: enable signing, publish the key, rotate it safely.                              |
