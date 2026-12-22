@@ -154,7 +154,7 @@ export interface EngineDeps {
    */
   receipts?: ReceiptSink;
   /**
-   * Publish a completed run's receipt on chain. Off when omitted. `execute()`
+   * Publish a finished run's receipt on chain. Off when omitted. `execute()`
    * waits for the transaction to confirm before returning.
    */
   publishReceipts?: ReceiptPublishing;
@@ -1673,6 +1673,11 @@ async function emitTransition(
         ),
       });
     }
+  }
+  // A receipt only for successes would hide failures (#926). Completed runs
+  // publish where they complete.
+  if (run.state === "failed" || run.state === "refunded" || run.state === "held") {
+    await publishRunReceipt(deps.publishReceipts, run, deps.logger ?? silentLogger);
   }
 }
 

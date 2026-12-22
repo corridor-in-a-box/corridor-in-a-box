@@ -3730,6 +3730,27 @@ describe("publishing receipts after completion (#925)", () => {
     expect(publishReceipts.client.submit).not.toHaveBeenCalled();
   });
 
+  it.each(["error", "refunded", "expired"] as const)(
+    "submits the %s receipt of a run the anchor failed (#926)",
+    async (status) => {
+      const publishReceipts = publishing(accepted, { ...receipt, status });
+      const refundStatus = {
+        amountRefunded: { asset: "USDC", amount: "100.00" },
+        amountFee: { asset: "USDC", amount: "0" },
+        payments: [],
+        completeness: "full" as const,
+      };
+      const failing = {
+        ...deps({ terminalFailure: true, refundStatus }),
+        sleep: async () => {},
+        publishReceipts,
+      };
+      const r = await execute(intent(`publish-${status}`), corridor(), failing);
+      expect(r.ok).toBe(false);
+      expect(publishReceipts.client.submit).toHaveBeenCalledWith({ ...receipt, status });
+    },
+  );
+
   it("submits nothing that the anchor did not sign", async () => {
     const publishReceipts = publishing(accepted, { ...receipt, provenance: "unsigned" });
     await execute(intent("publish-unsigned"), corridor(), { ...deps(), publishReceipts });
