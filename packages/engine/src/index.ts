@@ -220,6 +220,11 @@ export {
   type ReceiptPublishing,
   type ReceiptSink,
 } from "./receipts";
+export {
+  PostgresReceiptStore,
+  RECEIPTS_MIGRATION_SQL,
+  RECEIPTS_ROLLBACK_SQL,
+} from "./receipts-pg";
 export { quoteWindowCheck } from "./quoteWindow";
 export {
   type QuoteProvider,

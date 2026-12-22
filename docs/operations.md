@@ -1103,6 +1103,11 @@ fail every payment on a missing table. The schema is intentionally tiny
 The `version` column carries optimistic concurrency — never edit it by hand. Any
 future schema change ships as an additive migration with a CHANGELOG entry.
 
+Receipts (RFC 0005) live in `corridor_receipts`, created by the same
+`migrate()`. To store them, pass `new PostgresReceiptStore(pool)` as
+`EngineDeps.receipts`. To undo the migration, run `RECEIPTS_ROLLBACK_SQL`; it
+deletes every stored receipt.
+
 ### The audit table is append-only
 
 `migrate()` also creates `corridor_audit`, the durable trail written by
