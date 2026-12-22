@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — publish a receipt on chain after completion (#925)
+
+- `EngineDeps.publishReceipts` submits a completed run's anchor-signed receipt to the receipts contract. Off unless set. A failure is logged and does not fail the payment.
+- `@corridor/receipts` adds `SorobanReceiptContractClient`, which signs with the business's own key and refuses the public network unless `allowPublicNetwork` is set.
+
 ### Fixed — `stellar.toml` hash pin accepts uppercase hex (#1003)
 
 - `@corridor/stellar`'s `tomlHashCheck` normalizes the attested pin (trim +
