@@ -50,7 +50,7 @@ export function ReceiptDetail({
       ) : !receipt ? (
         <ReceiptEmptyState
           view="detail"
-          message="No published receipt matches this hash yet. Only real contract records are shown here."
+          message="No published receipt on testnet matches this hash yet. Only real contract records are shown here."
         />
       ) : (
         <section aria-labelledby="receipt-figures-heading">
