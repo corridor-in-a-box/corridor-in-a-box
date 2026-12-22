@@ -63,9 +63,9 @@ sequenceDiagram
     R-->>C: ranked options with price labels and dropped reasons
 
     C->>E: execute(intent)
+    E->>E: claim the idempotency key (state created)
     E->>R: resolve(intent)
     R-->>E: corridor, adapter and trust
-    E->>E: claim the idempotency key (state created)
 
     Note over E,A: Quote and comply
     E->>A: quote
@@ -87,7 +87,9 @@ sequenceDiagram
         S->>H: payment with the anchor's memo
         H-->>S: transaction hash
         S-->>E: settlement reference (state settled)
-        E->>H: verify destination, asset, amount and memo
+        opt a chainVerifier is configured
+            E->>H: verify destination, asset, amount and memo
+        end
 
         Note over E,A: Reconciliation
         loop until the anchor confirms payout or the corridor times out
