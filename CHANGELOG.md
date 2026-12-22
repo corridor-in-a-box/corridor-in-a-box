@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — optional reference price on receipt submit (#915)
+
+- The receipts contract can read a SEP-40 oracle during `submit`: `set_oracle` (admin, off by default) and `get_reference`. A missing price or failing oracle never blocks a submission.
+
 ### Fixed — `stellar.toml` hash pin accepts uppercase hex (#1003)
 
 - `@corridor/stellar`'s `tomlHashCheck` normalizes the attested pin (trim +
