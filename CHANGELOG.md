@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — `corridor receipts list` (#936)
+
+- Lists the receipts the contract holds for an anchor, with `--limit` and `--json`.
+
 ### Fixed — `stellar.toml` hash pin accepts uppercase hex (#1003)
 
 - `@corridor/stellar`'s `tomlHashCheck` normalizes the attested pin (trim +

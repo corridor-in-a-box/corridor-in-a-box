@@ -78,6 +78,7 @@ import {
 } from "./plan-registry.js";
 import { routesCommand } from "./routes.js";
 import { keysCommand } from "./keys.js";
+import { receiptsCommand } from "./receipts-list.js";
 
 /** The first line is the main usage text; the breaker help follows it. */
 const USAGE = [
@@ -92,6 +93,7 @@ const USAGE = [
   "       corridor new --from-registry <domain> [options]",
   "       corridor simulate <file.corridor.yaml> --amount <amount> [--json]",
   "       corridor keys check <domain> [--contract <C...>] [--network <testnet|public>] [--rpc <url>] [--json]",
+  "       corridor receipts list --anchor <domain> [--limit <n>] [--contract <C...>] [--network <testnet|public>] [--rpc <url>] [--json]",
   "       corridor completion <bash|zsh|fish>",
   "",
   "corridor breaker — inspect and reopen halted lanes (reads DATABASE_URL):",
@@ -121,6 +123,7 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === "completion") return completionCommand(argv.slice(1));
   if (cmd === "diff") return diffCommand(argv.slice(1));
   if (cmd === "keys") return keysCommand(argv.slice(1));
+  if (cmd === "receipts") return receiptsCommand(argv.slice(1));
   if (!cmd || (cmd !== "validate" && cmd !== "plan" && cmd !== "lint" && cmd !== "canary")) {
     console.error(USAGE);
     return EXIT_USAGE;
@@ -586,6 +589,7 @@ const COMPLETION_COMMANDS = [
   "routes",
   "diff",
   "keys",
+  "receipts",
   "doctor",
   "completion",
 ] as const;
