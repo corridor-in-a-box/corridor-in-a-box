@@ -58,6 +58,12 @@ with those three wired to fetches the spec answers with `page.route`. That page 
 a 404 unless the server runs with `SEND_A11Y_FIXTURE=1`, which the Playwright config
 sets; a server you start yourself for the checks needs it too.
 
+The receipt pages are checked the same way. `/receipts/[hash]` has no published
+receipt to show yet, so `/receipts/a11y-fixture` renders the receipt detail with
+labelled fixture figures, the corridor receipt list, the lanes overview table and
+the loading, empty and error states. It is a 404 unless the server runs with
+`RECEIPTS_A11Y_FIXTURE=1`, which the Playwright config also sets.
+
 `test:e2e` (`e2e/send-flow.spec.ts`) runs the send flow against a real corridor: the
 Anchor Platform reference stack, the engine served by `pnpm serve`, and this app
 already started in proxy mode (`CORRIDOR_SERVICE_URL` for `/payments`,

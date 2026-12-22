@@ -29,31 +29,38 @@ export function CorridorReceiptsSection({
           </p>
         </Card>
       ) : (
-        <div className="flex flex-col gap-2">
+        <ul className="flex flex-col gap-2">
           {receipts.map((receipt) => (
-            <Card key={receipt.hash} className="p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Link
-                  href={`/receipts/${receipt.hash}`}
-                  className="font-mono text-sm font-medium text-primary-text hover:underline"
-                >
-                  {receipt.hash.slice(0, 12)}…
-                </Link>
-                <div className="flex items-center gap-2">
-                  <Badge variant={receipt.status === "completed" ? "success" : "default"}>
-                    {receipt.status}
-                  </Badge>
-                  <span className="text-xs text-secondary-text">{receipt.recordedAt}</span>
+            <li key={receipt.hash}>
+              <Card className="p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {/* The visible text is a truncated hash; the name says what it opens. */}
+                  <Link
+                    href={`/receipts/${receipt.hash}`}
+                    aria-label={`Receipt ${receipt.hash.slice(0, 12)}, ${receipt.status}`}
+                    className="font-mono text-sm font-medium text-primary-text hover:underline"
+                  >
+                    {receipt.hash.slice(0, 12)}
+                    <span aria-hidden>…</span>
+                  </Link>
+                  <div className="flex items-center gap-2">
+                    <Badge variant={receipt.status === "completed" ? "success" : "default"}>
+                      {receipt.status}
+                    </Badge>
+                    <time dateTime={receipt.recordedAt} className="text-xs text-secondary-text">
+                      {receipt.recordedAt}
+                    </time>
+                  </div>
                 </div>
-              </div>
-              {receipt.deliveredSummary ? (
-                <p className="mt-1 font-mono text-xs text-secondary-text">
-                  Delivered: {receipt.deliveredSummary}
-                </p>
-              ) : null}
-            </Card>
+                {receipt.deliveredSummary ? (
+                  <p className="mt-1 font-mono text-xs text-secondary-text">
+                    Delivered: {receipt.deliveredSummary}
+                  </p>
+                ) : null}
+              </Card>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
     </section>
   );

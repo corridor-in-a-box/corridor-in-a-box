@@ -7,11 +7,20 @@ export function LanesReceiptsTable({ rows }: { rows: readonly LaneReceiptRow[] }
   return (
     <Card className="overflow-x-auto">
       <table className="w-full border-collapse text-left text-sm">
+        <caption className="sr-only">
+          Receipts published per lane
+        </caption>
         <thead>
           <tr className="border-b border-border text-xs uppercase tracking-wide text-secondary-text">
-            <th className="px-4 py-3 font-medium">Lane</th>
-            <th className="px-4 py-3 font-medium">Proof status</th>
-            <th className="px-4 py-3 text-right font-medium">Real receipts</th>
+            <th scope="col" className="px-4 py-3 font-medium">
+              Lane
+            </th>
+            <th scope="col" className="px-4 py-3 font-medium">
+              Proof status
+            </th>
+            <th scope="col" className="px-4 py-3 text-right font-medium">
+              Real receipts
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -24,11 +33,11 @@ export function LanesReceiptsTable({ rows }: { rows: readonly LaneReceiptRow[] }
                   : "border-b border-border text-secondary-text last:border-b-0"
               }
             >
-              <td className="px-4 py-3 font-mono text-xs sm:text-sm">
+              <th scope="row" className="px-4 py-3 font-mono text-xs font-normal sm:text-sm">
                 <Link href={`/corridors/${row.id}`} className="hover:underline">
                   {row.label}
                 </Link>
-              </td>
+              </th>
               <td className="px-4 py-3">
                 <Badge variant={row.hasReceipts ? "success" : "default"}>
                   {row.hasReceipts ? "Has receipts" : "No receipts yet"}

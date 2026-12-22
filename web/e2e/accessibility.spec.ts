@@ -663,3 +663,81 @@ test.describe("the payment runner (/payments)", () => {
     await expectAccessible(page, "runner amount refused");
   });
 });
+
+// --- Receipt pages (#947) ---------------------------------------------------
+//
+// /receipts/[hash] as deployed shows either "invalid ID" or "not found", since
+// on-chain reads are not wired yet. /receipts/a11y-fixture renders the same
+// receipt detail with labelled fixture figures, plus the corridor receipt list,
+// the lanes overview table and the loading/empty/error states, so axe judges
+// every receipt view. It is a 404 unless RECEIPTS_A11Y_FIXTURE=1.
+
+const RECEIPT_FIXTURE_PAGE = "/receipts/a11y-fixture";
+const UNKNOWN_RECEIPT = `/receipts/${"0".repeat(64)}`;
+
+test.describe("receipt pages (/receipts)", () => {
+  test("a receipt that is not published yet says so as a status", async ({ page }) => {
+    await page.goto(UNKNOWN_RECEIPT);
+    await expect(page.getByRole("heading", { level: 1, name: "Transfer receipt" })).toBeVisible();
+    await expect(page.getByRole("status")).toContainText("Receipt not found");
+    await expect(page.getByText(`Receipt ID: ${"0".repeat(64)}`)).toBeAttached();
+    await expectAccessible(page, "receipt not found");
+  });
+
+  test("an invalid receipt ID is announced as an alert", async ({ page }) => {
+    await page.goto("/receipts/not-a-hash");
+    // Next.js keeps its own (empty) route announcer with role="alert" too.
+    await expect(page.getByRole("alert").filter({ hasText: "Invalid receipt ID" })).toBeVisible();
+    await expectAccessible(page, "invalid receipt ID");
+  });
+
+  test("every receipt view with data passes axe", async ({ page }) => {
+    const res = await page.goto(RECEIPT_FIXTURE_PAGE);
+    expect(res?.status(), "start the server with RECEIPTS_A11Y_FIXTURE=1").toBe(200);
+    await expect(page.getByRole("heading", { name: "Receipt figures" })).toBeAttached();
+    await expectAccessible(page, "receipt views");
+  });
+
+  test("the figures are a term/value list a screen reader can pair up", async ({ page }) => {
+    await page.goto(RECEIPT_FIXTURE_PAGE);
+    const terms = page.locator("dl dt");
+    await expect(terms).toHaveText(["Promised", "Delivered", "Fair rate"]);
+    await expect(page.locator("dl dd").first()).toHaveText("100.00 BRL");
+    const table = page.getByRole("table", { name: "Receipts published per lane" });
+    await expect(table.getByRole("columnheader")).toHaveCount(3);
+    await expect(table.getByRole("rowheader")).toHaveCount(2);
+  });
+
+  test("the keyboard reaches every receipt link, each with a name that says what it opens", async ({
+    page,
+  }) => {
+    await page.goto(RECEIPT_FIXTURE_PAGE);
+    const back = page.getByRole("link", { name: "All corridors" });
+    await back.focus();
+    await expect(back).toBeFocused();
+    // The focus ring comes from the global :focus-visible rule.
+    const outline = await back.evaluate((el) => getComputedStyle(el).outlineStyle);
+    expect(outline).toBe("solid");
+
+    const names: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      await page.keyboard.press("Tab");
+      names.push(await focusedName(page));
+    }
+    expect(names.slice(0, 2)).toEqual([
+      `Receipt ${"3f".repeat(6)}, completed`,
+      `Receipt ${"a1".repeat(6)}, pending`,
+    ]);
+    expect(names.slice(2, 4)).toEqual(["USDC → BRL", "NGN → CNY"]);
+  });
+
+  test.describe("in the dark theme", () => {
+    test.use({ colorScheme: "dark" });
+
+    test("receipt views keep their contrast", async ({ page }) => {
+      await page.goto(RECEIPT_FIXTURE_PAGE);
+      await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+      await expectAccessible(page, "receipt views (dark)");
+    });
+  });
+});

@@ -34,7 +34,7 @@ export function ReceiptLoadingState({
   return (
     <Card className="p-6" role={copy.role} aria-busy="true">
       <div className="flex items-start gap-3">
-        <Loader2 size={18} aria-hidden className="mt-0.5 shrink-0 animate-spin text-secondary-text" />
+        <Loader2 size={18} aria-hidden className="mt-0.5 shrink-0 text-secondary-text motion-safe:animate-spin" />
         <div className="w-full">
           <h2 className="text-sm font-semibold text-primary-text">{copy.title}</h2>
           <p className="mt-1 text-xs text-secondary-text">{copy.message}</p>
@@ -55,7 +55,7 @@ export function ReceiptErrorState({
   return (
     <Card className="p-6" role={copy.role}>
       <div className="flex items-start gap-3">
-        <AlertTriangle size={18} aria-hidden className="mt-0.5 shrink-0 text-amber-600" />
+        <AlertTriangle size={18} aria-hidden className="mt-0.5 shrink-0 text-amber-700 dark:text-amber-400" />
         <div>
           <h2 className="text-sm font-semibold text-primary-text">{copy.title}</h2>
           <p className="mt-1 text-xs text-secondary-text">{copy.message}</p>
