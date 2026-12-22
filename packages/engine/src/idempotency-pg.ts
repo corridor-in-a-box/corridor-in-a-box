@@ -26,7 +26,7 @@ import {
 // breaker-pg's types, so there is no module cycle at runtime.
 import { CREATE_BREAKERS_TABLE_SQL, BREAKERS_MIGRATION_SQL } from "./breaker-pg";
 // Same arrangement for the audit table: audit-pg imports only types from here.
-import { CREATE_AUDIT_TABLE_SQL } from "./audit-pg";
+import { AUDIT_MIGRATION_SQL, CREATE_AUDIT_TABLE_SQL } from "./audit-pg";
 // And for rate history (RFC 0004 §3, #589): rate-samples-pg imports only types from here.
 import { RATE_HISTORY_MIGRATION_SQL } from "./rate-samples-pg";
 
@@ -128,6 +128,7 @@ export async function migrate(db: Queryable): Promise<void> {
   // The append-only audit trail (audit-pg.ts) ships from the same entry point,
   // so a deployment cannot end up with runs but no audit table.
   await db.query(CREATE_AUDIT_TABLE_SQL);
+  await db.query(AUDIT_MIGRATION_SQL);
   // Rate history (RFC 0004 §3, #589): raw samples and their daily summaries.
   for (const sql of RATE_HISTORY_MIGRATION_SQL) await db.query(sql);
   // The circuit-breaker table ships from the same entry point on purpose. It is

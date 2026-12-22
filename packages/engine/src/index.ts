@@ -213,7 +213,12 @@ export {
   type Metrics,
   type MetricTags,
 } from "./observability";
-export { noopReceiptSink, InMemoryReceiptSink, type ReceiptSink } from "./receipts";
+export {
+  noopReceiptSink,
+  InMemoryReceiptSink,
+  recordRunReceipt,
+  type ReceiptSink,
+} from "./receipts";
 export { quoteWindowCheck } from "./quoteWindow";
 export {
   type QuoteProvider,

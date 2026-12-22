@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — receipt events in the audit trail (#924)
+
+- `recordRunReceipt()` stores a run's receipt and writes an audit entry with `receiptId`, `receiptProvenance` and `receiptStatus`. It does not change the run.
+- `migrate()` adds a generated `corridor_audit.receipt_id` column and widens the unique constraint. Adding the column rewrites the table once, so allow for that on a large trail.
+
 ### Fixed — `stellar.toml` hash pin accepts uppercase hex (#1003)
 
 - `@corridor/stellar`'s `tomlHashCheck` normalizes the attested pin (trim +
