@@ -2,7 +2,9 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
+import { ProvenanceBadge } from "@/components/ProvenanceBadge";
 import { ReceiptEmptyState } from "@/components/ReceiptStates";
+import { getProvenanceMeta } from "@/lib/receipt-provenance";
 import { buildThreeNumbers, type ReceiptPageData } from "@/lib/receipts";
 
 /**
@@ -57,6 +59,12 @@ export function ReceiptDetail({
           <h2 id="receipt-figures-heading" className="sr-only">
             Receipt figures
           </h2>
+          <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+            <ProvenanceBadge provenance={receipt.provenance} />
+            <p className="max-w-[65ch] text-sm text-secondary-text">
+              {getProvenanceMeta(receipt.provenance).explanation}
+            </p>
+          </div>
           <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             {buildThreeNumbers(receipt).map((entry) => (
               <Card key={entry.key} className="p-5">
