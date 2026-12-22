@@ -8,7 +8,7 @@
 
 import { parseReceipt, type Provenance, type Receipt } from "@corridor/receipts";
 import type { Queryable } from "./idempotency-pg";
-import type { ReceiptSink } from "./receipts";
+import type { ReceiptOutbox, ReceiptSink } from "./receipts";
 
 /** Up migration, run in order by `migrate()`. */
 export const RECEIPTS_MIGRATION_SQL: readonly string[] = [
@@ -23,12 +23,16 @@ export const RECEIPTS_MIGRATION_SQL: readonly string[] = [
   recorded_at    timestamptz not null default now(),
   primary key (id, provenance)
 );`,
+  `create table if not exists corridor_receipt_outbox (
+  idempotency_key text primary key
+);`,
   `create index if not exists corridor_receipts_transaction_idx on corridor_receipts (anchor_domain, transaction_id, recorded_at);`,
 ];
 
 /** Down migration. Drops every stored receipt, so `migrate()` never runs it. */
 export const RECEIPTS_ROLLBACK_SQL: readonly string[] = [
   `drop table if exists corridor_receipts;`,
+  `drop table if exists corridor_receipt_outbox;`,
 ];
 
 interface Row {
@@ -103,5 +107,31 @@ export class PostgresReceiptStore implements ReceiptSink {
       [anchorDomain, transactionId],
     );
     return rows.map(toReceipt);
+  }
+}
+
+/** A `ReceiptOutbox` in `corridor_receipt_outbox`. */
+export class PostgresReceiptOutbox implements ReceiptOutbox {
+  constructor(private readonly db: Queryable) {}
+
+  async add(idempotencyKey: string): Promise<void> {
+    await this.db.query(
+      `insert into corridor_receipt_outbox (idempotency_key) values ($1)
+       on conflict do nothing`,
+      [idempotencyKey],
+    );
+  }
+
+  async remove(idempotencyKey: string): Promise<void> {
+    await this.db.query(`delete from corridor_receipt_outbox where idempotency_key = $1`, [
+      idempotencyKey,
+    ]);
+  }
+
+  async list(): Promise<string[]> {
+    const { rows } = await this.db.query<{ idempotency_key: string }>(
+      `select idempotency_key from corridor_receipt_outbox`,
+    );
+    return rows.map((r) => r.idempotency_key);
   }
 }

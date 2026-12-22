@@ -217,11 +217,15 @@ export {
   noopReceiptSink,
   InMemoryReceiptSink,
   publishRunReceipt,
+  resumePendingReceipts,
+  InMemoryReceiptOutbox,
+  type ReceiptOutbox,
   type ReceiptPublishing,
   type ReceiptSink,
 } from "./receipts";
 export {
   PostgresReceiptStore,
+  PostgresReceiptOutbox,
   RECEIPTS_MIGRATION_SQL,
   RECEIPTS_ROLLBACK_SQL,
 } from "./receipts-pg";
