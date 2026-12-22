@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — browser test of the receipt page (#948)
+
+- `web/e2e/receipt-page.spec.ts` covers the figures and the empty and invalid states, and CI's `web` job runs it.
+
 ### Fixed — `stellar.toml` hash pin accepts uppercase hex (#1003)
 
 - `@corridor/stellar`'s `tomlHashCheck` normalizes the attested pin (trim +
