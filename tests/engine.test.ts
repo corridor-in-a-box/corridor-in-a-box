@@ -3690,3 +3690,15 @@ describe("routing choice in the audit trail", () => {
     expect(JSON.stringify(choice)).not.toContain("SPEI");
   });
 });
+
+describe("promised amounts (#927)", () => {
+  it("keeps the quoted destination amount and quote id on the run", async () => {
+    const d = deps();
+    const r = await execute(intent("promised"), corridor(), d);
+    expect(r.ok).toBe(true);
+    const run = await d.idempotency!.get("promised");
+    expect(run?.quoteId).toBeTruthy();
+    expect(run?.promisedAmount?.asset).toBeTruthy();
+    expect(run?.promisedAmount?.amount).toMatch(/^\d+(\.\d+)?$/);
+  });
+});

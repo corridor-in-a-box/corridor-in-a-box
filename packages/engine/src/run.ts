@@ -793,6 +793,7 @@ async function runAttempt(
   run.quoteFirm = q.value.firm;
   run.priceLabel = q.value.firm ? "locked" : "indicative";
   run.settlementAmount = q.value.sourceAmount.amount;
+  run.promisedAmount = q.value.destAmount;
 
   const guaranteeEstimates = Boolean(opts.guaranteeEstimates ?? deps.guaranteeEstimates);
   let guaranteedAmountStr: string | undefined;

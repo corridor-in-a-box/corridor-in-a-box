@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — the promised amount is stored on the run (#927)
+
+- A run now keeps what the quote said the recipient would get (`promisedAmount`), beside `quoteId`.
+- `migrate()` adds `corridor_runs.promised_amount` and `promised_asset`, so re-run it when you upgrade.
+
 ### Fixed — `stellar.toml` hash pin accepts uppercase hex (#1003)
 
 - `@corridor/stellar`'s `tomlHashCheck` normalizes the attested pin (trim +

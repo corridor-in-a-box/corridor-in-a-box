@@ -44,6 +44,11 @@ export interface StoredRun {
   /** Price firmness label (`locked`, `indicative`, or `estimated`) pinned for this run (#624). */
   priceLabel?: "locked" | "indicative" | "estimated";
   settlementAmount?: string;
+  /**
+   * What the quote said the recipient would get (RFC 0005, "promised"), beside
+   * `quoteId`. Taken before any money moves; absent on older runs.
+   */
+  promisedAmount?: Money;
   stellarTxHash?: string;
   settlementKind?: "stellar" | "adapter";
   settlementRef?: SettlementRef;
@@ -207,6 +212,7 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
       receivingDomain: existing?.receivingDomain ?? run.receivingDomain,
       routeProtocol: existing?.routeProtocol ?? run.routeProtocol,
       priceLabel: existing?.priceLabel ?? run.priceLabel,
+      promisedAmount: run.promisedAmount ?? existing?.promisedAmount,
       updatedAt: this.now(),
     });
   }
