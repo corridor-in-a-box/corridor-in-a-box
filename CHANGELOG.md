@@ -11,6 +11,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 - `EngineDeps.publishReceipts` submits a completed run's anchor-signed receipt to the receipts contract. Off unless set. A failure is logged and does not fail the payment.
 - `@corridor/receipts` adds `SorobanReceiptContractClient`, which signs with the business's own key and refuses the public network unless `allowPublicNetwork` is set.
+
 ### Added — receipts table in the run store (#929)
 
 - `migrate()` now creates `corridor_receipts`, so re-run it when you upgrade.
