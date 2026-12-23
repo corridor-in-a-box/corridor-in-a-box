@@ -2,16 +2,26 @@
 // drive them against in-memory stores.
 
 import type { IdempotencyStore } from "@corridor/engine";
-import { PROVENANCE_VALUES, type Receipt } from "@corridor/receipts";
+import {
+  PROVENANCE_VALUES,
+  type Receipt,
+  type ReceiptContractClient,
+} from "@corridor/receipts";
 
-export const RECEIPT_USAGE =
-  "usage: corridor receipt show <runId> [--anchor <domain>] [--json]";
+export const RECEIPT_USAGE = [
+  "usage: corridor receipt show <runId> [--anchor <domain>] [--json]",
+  "       corridor receipt submit <runId> [--anchor <domain>] [--dry-run] [--network <testnet|public>] [--contract <C...>] [--rpc <url>]",
+].join("\n");
 
 export interface ReceiptArgs {
-  readonly subcommand: "show";
+  readonly subcommand: "show" | "submit";
   readonly runId: string;
   readonly anchor?: string;
   readonly json: boolean;
+  readonly dryRun: boolean;
+  readonly network: "testnet" | "public";
+  readonly contractId?: string;
+  readonly rpcUrl?: string;
 }
 
 export interface ReceiptStores {
@@ -23,21 +33,34 @@ export interface ReceiptStores {
 
 export function parseReceiptArgs(argv: readonly string[]): ReceiptArgs | null {
   const [subcommand, ...rest] = argv;
-  if (subcommand !== "show") return null;
+  if (subcommand !== "show" && subcommand !== "submit") return null;
+  const flags: Record<string, "json" | "dryRun"> =
+    subcommand === "show" ? { "--json": "json" } : { "--dry-run": "dryRun" };
+  const options: Record<string, "anchor" | "network" | "contractId" | "rpcUrl"> =
+    subcommand === "show"
+      ? { "--anchor": "anchor" }
+      : {
+          "--anchor": "anchor",
+          "--network": "network",
+          "--contract": "contractId",
+          "--rpc": "rpcUrl",
+        };
+  const on = { json: false, dryRun: false };
+  const values: Record<string, string> = {};
   let runId: string | undefined;
-  let anchor: string | undefined;
-  let json = false;
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!;
-    if (arg === "--json") json = true;
-    else if (arg === "--anchor") {
-      anchor = rest[++i];
-      if (!anchor || anchor.startsWith("--")) return null;
+    if (flags[arg]) on[flags[arg]] = true;
+    else if (options[arg]) {
+      const value = rest[++i];
+      if (!value || value.startsWith("--")) return null;
+      values[options[arg]] = value;
     } else if (arg.startsWith("--") || runId !== undefined) return null;
     else runId = arg;
   }
-  if (!runId) return null;
-  return { subcommand, runId, json, ...(anchor ? { anchor } : {}) };
+  const { network = "testnet", ...others } = values;
+  if (!runId || (network !== "testnet" && network !== "public")) return null;
+  return { subcommand, runId, ...on, network, ...others };
 }
 
 /** The strongest receipt stored for a run, the newest among equals, or why not. */
@@ -99,5 +122,41 @@ export async function showReceipt(args: ReceiptArgs, stores: ReceiptStores): Pro
     return 1;
   }
   console.log(args.json ? toJson(receipt) : formatReceipt(receipt));
+  return 0;
+}
+
+/**
+ * Publishes a run's receipt on chain. What is published is public and permanent
+ * (docs/receipts-privacy.md). `client` is absent on a dry run.
+ */
+export async function submitReceipt(
+  args: ReceiptArgs,
+  stores: ReceiptStores,
+  client?: ReceiptContractClient,
+): Promise<number> {
+  const receipt = await findRunReceipt(stores, args.runId, args.anchor);
+  if (typeof receipt === "string") {
+    console.error(`✗ ${receipt}`);
+    return 1;
+  }
+  if (receipt.provenance !== "anchor-signed") {
+    console.error(
+      `✗ receipt ${receipt.id} is ${receipt.provenance}; the contract accepts only anchor-signed`,
+    );
+    return 1;
+  }
+  if (args.dryRun || !client) {
+    console.log(formatReceipt(receipt));
+    console.log(
+      `dry run: would publish ${receipt.evidence.rawBody.length} signed bytes on ${args.network}. Nothing was sent.`,
+    );
+    return 0;
+  }
+  const result = await client.submit(receipt);
+  if (!result.ok) {
+    console.error(`✗ ${result.error.code}: ${result.error.message}`);
+    return 1;
+  }
+  console.log(`published ${receipt.id}: ${result.value.txHash}`);
   return 0;
 }

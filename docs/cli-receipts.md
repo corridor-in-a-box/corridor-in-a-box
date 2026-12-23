@@ -1,6 +1,6 @@
 # Receipts CLI Reference
 
-- **Status:** Draft — `corridor keys check` (#937), `corridor receipt show` (#934), `corridor receipt verify` (#933), and `corridor receipts list` (#936) are live; `corridor receipt submit` (#935) is pending upstream implementation.
+- **Status:** Draft — `corridor keys check` (#937), `corridor receipt show` (#934), `corridor receipt verify` (#933), `corridor receipt submit` (#935), and `corridor receipts list` (#936) are all live.
 - **Design reference:** [RFC 0005, signed transfer receipts](rfcs/0005-signed-receipts.md)
 
 ## Live Commands
@@ -47,6 +47,18 @@ corridor receipt show <runId> [--anchor <domain>] [--json]
 `--anchor` is needed only for a run that did not record its receiving domain.
 Exit code 1 when the run or its receipt is not found.
 
+### `corridor receipt submit <runId>`
+
+Publishes a run's anchor-signed receipt to the receipts contract, signing with
+`CORRIDOR_SIGNER_SECRET`. What is published is public and permanent: read
+[receipts-privacy.md](receipts-privacy.md) first.
+
+```bash
+corridor receipt submit <runId> [--anchor <domain>] [--dry-run] [--network <testnet|public>] [--contract <C...>] [--rpc <url>]
+```
+
+`--dry-run` needs no signer and sends nothing. The network defaults to testnet.
+
 ### `corridor receipt verify <file|hash>`
 
 Checks a receipt and prints each check. Exit code 0 means verified, 1 not
@@ -81,11 +93,3 @@ A key the anchor has since replaced fails; pass the old one with `--key`.
 
 A **hash** is looked up on the contract, which verified the signature when the
 receipt was submitted.
-
-## Planned Commands (Blocked on #935)
-
-Exact flags will be documented here as each command merges:
-
-| Command                           | Tracking issue                                                            | Purpose                                                         |
-| --------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `corridor receipt submit <runId>` | [#935](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/935) | Publish a verified receipt on chain (opt-in, with `--dry-run`). |
