@@ -39,6 +39,68 @@ The request and option types are exported from `@corridor/router`
 (`packages/router/src/planner.ts`): `RouteRequest`, `RoutePolicy`,
 `PriceLabel`, `RouteOption` and `RoutePlanner`.
 
+## From plan to reconciliation
+
+One payment through `@corridor/router`, `@corridor/engine`, `@corridor/sep31`
+and `@corridor/stellar`. It shows the path where nothing goes wrong, plus the
+pre-settle gate refusing. It leaves out retries, source funding for
+non-prefunded corridors, fallback to another route and recovery (see
+[the fallback rule](#the-fallback-rule) and the
+[operations runbook](operations.md#2-recovering-a-stuck-payment)).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Caller
+    participant R as @corridor/router
+    participant E as @corridor/engine
+    participant A as Anchor adapter (@corridor/sep31)
+    participant S as Submitter (@corridor/stellar)
+    participant H as Horizon
+
+    Note over C,R: Plan (optional: a caller may name a corridor instead)
+    C->>R: planRoutes(request)
+    R-->>C: ranked options with price labels and dropped reasons
+
+    C->>E: execute(intent)
+    E->>E: claim the idempotency key (state created)
+    E->>R: resolve(intent)
+    R-->>E: corridor, adapter and trust
+
+    Note over E,A: Quote and comply
+    E->>A: quote
+    A-->>E: quote (state quoted)
+    opt the anchor requires KYC
+        E->>A: comply (register customers)
+    end
+    E->>E: state compliant
+    E->>A: open the transaction
+    A-->>E: transaction id and payment instructions (state opened)
+
+    Note over E,H: Pre-settle gate, before any money moves (state verifying)
+    E->>E: gate.evaluate(checks)
+    alt a check fails
+        E-->>C: refused with a PRESETTLE code, nothing was sent
+    else every check passes
+        Note over E,H: Settlement (state settling)
+        E->>S: findExisting, then submit the payment
+        S->>H: payment with the anchor's memo
+        H-->>S: transaction hash
+        S-->>E: settlement reference (state settled)
+        opt a chainVerifier is configured
+            E->>H: verify destination, asset, amount and memo
+        end
+
+        Note over E,A: Reconciliation
+        loop until the anchor confirms payout or the corridor times out
+            E->>A: transaction status
+            A-->>E: status
+        end
+        E->>E: state reconciled, then completed
+        E-->>C: result
+    end
+```
+
 ## The steps
 
 A planner works through seven steps. Every route it drops keeps the reason, so

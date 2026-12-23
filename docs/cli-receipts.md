@@ -1,6 +1,6 @@
 # Receipts CLI Reference
 
-- **Status:** Draft — `corridor keys check` (#937) and `corridor receipts list` (#936) are live; `corridor receipt verify` (#933), `corridor receipt show` (#934), `corridor receipt submit` (#935) are pending upstream implementation.
+- **Status:** Draft — `corridor keys check` (#937), `corridor receipt show` (#934), `corridor receipt verify` (#933), and `corridor receipts list` (#936) are live; `corridor receipt submit` (#935) is pending upstream implementation.
 - **Design reference:** [RFC 0005, signed transfer receipts](rfcs/0005-signed-receipts.md)
 
 ## Live Commands
@@ -35,12 +35,57 @@ corridor receipts list --anchor <domain> [--limit <n>] [--contract <C...>] [--ne
 `--limit` defaults to 50. Amounts are the strings the anchor signed, and `-`
 means the anchor sent none.
 
-## Planned Commands (Blocked on #933–#935)
+### `corridor receipt show <runId>`
+
+Prints the strongest receipt stored for a payment run. Reads `DATABASE_URL`.
+`<runId>` is the payment's idempotency key.
+
+```bash
+corridor receipt show <runId> [--anchor <domain>] [--json]
+```
+
+`--anchor` is needed only for a run that did not record its receiving domain.
+Exit code 1 when the run or its receipt is not found.
+
+### `corridor receipt verify <file|hash>`
+
+Checks a receipt and prints each check. Exit code 0 means verified, 1 not
+verified, 2 bad usage or an unreadable file.
+
+```bash
+corridor receipt verify <file|hash> [--key <G...>] [--offline] [--contract <C...>] [--network <testnet|public>] [--rpc <url>] [--json]
+```
+
+A **file** is JSON holding the callback exactly as it arrived:
+
+```json
+{
+  "id": "<optional sha256 of the body, hex>",
+  "anchorDomain": "anchor.example",
+  "host": "business.example",
+  "timestamp": 1700000000,
+  "signature": "<base64>",
+  "body": "<the raw body; use bodyBase64 if it is not text>"
+}
+```
+
+| Check       | What it asks                                                                    |
+| ----------- | ------------------------------------------------------------------------------- |
+| `hash`      | Does the body match the stated `id`?                                            |
+| `key`       | What is the anchor's key, from its `stellar.toml` or `--key`?                   |
+| `signature` | Did that key sign `<timestamp>.<host>.<body>`?                                  |
+| `chain`     | Does the contract hold this receipt, for this anchor? Skipped with `--offline`. |
+
+The age of the timestamp is not checked: a stored receipt is expected to be old.
+A key the anchor has since replaced fails; pass the old one with `--key`.
+
+A **hash** is looked up on the contract, which verified the signature when the
+receipt was submitted.
+
+## Planned Commands (Blocked on #935)
 
 Exact flags will be documented here as each command merges:
 
-| Command                                | Tracking issue                                                            | Purpose                                                         |
-| -------------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `corridor receipt verify <file\|hash>` | [#933](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/933) | Verify a receipt's signature, bound key, and checks.            |
-| `corridor receipt show <runId>`        | [#934](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/934) | Display the stored receipt and provenance for a payment run.    |
-| `corridor receipt submit <runId>`      | [#935](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/935) | Publish a verified receipt on chain (opt-in, with `--dry-run`). |
+| Command                           | Tracking issue                                                            | Purpose                                                         |
+| --------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `corridor receipt submit <runId>` | [#935](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/935) | Publish a verified receipt on chain (opt-in, with `--dry-run`). |

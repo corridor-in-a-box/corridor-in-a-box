@@ -2,7 +2,9 @@
 
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
-use soroban_sdk::{testutils::Address as _, Address, Bytes, BytesN, Env, String};
+use soroban_sdk::{
+    contract, contractimpl, testutils::Address as _, Address, Bytes, BytesN, Env, String, Symbol,
+};
 use std::format;
 
 struct Fixture {
@@ -474,4 +476,88 @@ fn receipts_for_respects_page_cap() {
     // request 150, should get max 100
     let page = f.client.receipts_for(&d, &0, &150);
     assert_eq!(page.len(), 100);
+}
+
+#[contract]
+struct MockOracle;
+
+#[contractimpl]
+impl MockOracle {
+    pub fn lastprice(env: Env, asset: Asset) -> Option<PriceData> {
+        match asset {
+            Asset::Other(code) if code == Symbol::new(&env, "BRL") => Some(PriceData {
+                price: 17_691_399_424_716,
+                timestamp: 1_700_000_000,
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn decimals(_env: Env) -> u32 {
+        14
+    }
+}
+
+const BRL: &str = r#"{"status":"completed","amount_out_asset":"iso4217:BRL"}"#;
+
+fn submit_with_oracle(oracle: impl Fn(&Env) -> Address, body: &str) -> (Fixture, BytesN<32>) {
+    let f = setup();
+    let oracle = oracle(&f.env);
+    f.client.set_oracle(&Some(oracle));
+    bind_signing_key(&f, &domain(&f.env), 1);
+    let id = submit_signed(&f, &domain(&f.env), 1, "business.example", body, 1);
+    (f, id)
+}
+
+fn mock_oracle(env: &Env) -> Address {
+    env.register(MockOracle, ())
+}
+
+#[test]
+fn reads_no_reference_price_by_default() {
+    let f = setup();
+    bind_signing_key(&f, &domain(&f.env), 1);
+    let id = submit_signed(&f, &domain(&f.env), 1, "business.example", BRL, 1);
+    assert_eq!(f.client.get_reference(&id), None);
+}
+
+#[test]
+fn stores_the_oracle_reading_for_the_payout_currency() {
+    let (f, id) = submit_with_oracle(mock_oracle, BRL);
+    let reference = f.client.get_reference(&id).unwrap();
+    assert_eq!(reference.currency, Symbol::new(&f.env, "BRL"));
+    assert_eq!(reference.price, 17_691_399_424_716);
+    assert_eq!(reference.decimals, 14);
+    assert_eq!(reference.timestamp, 1_700_000_000);
+}
+
+#[test]
+fn accepts_the_receipt_when_there_is_no_price_to_read() {
+    for body in [
+        r#"{"status":"completed","amount_out_asset":"iso4217:NGN"}"#,
+        r#"{"status":"completed","amount_out_asset":"stellar:USDC:GA"}"#,
+        r#"{"status":"completed"}"#,
+    ] {
+        let (f, id) = submit_with_oracle(mock_oracle, body);
+        assert!(f.client.get_receipt(&id).is_some());
+        assert_eq!(f.client.get_reference(&id), None);
+    }
+}
+
+#[test]
+fn accepts_the_receipt_when_the_oracle_is_broken() {
+    // An address with no oracle behind it.
+    let (f, id) = submit_with_oracle(Address::generate, BRL);
+    assert!(f.client.get_receipt(&id).is_some());
+    assert_eq!(f.client.get_reference(&id), None);
+}
+
+#[test]
+fn only_the_admin_sets_the_oracle() {
+    let f = setup();
+    let oracle = mock_oracle(&f.env);
+    f.client.set_oracle(&Some(oracle));
+    assert_eq!(f.env.auths()[0].0, f.admin);
+    f.env.set_auths(&[]);
+    assert!(f.client.try_set_oracle(&None).is_err());
 }
