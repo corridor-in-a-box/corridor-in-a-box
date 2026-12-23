@@ -7,6 +7,56 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — `corridor receipts list` (#936)
+
+- Lists the receipts the contract holds for an anchor, with `--limit` and `--json`.
+
+### Added — `corridor receipt verify` (#933)
+
+- Checks a receipt file (hash, anchor key, signature, on-chain copy) or looks a receipt hash up on the contract, printing each check.
+
+### Added — latest receipt on the dashboard (#952)
+
+- The home page shows the newest testnet receipt from `web/lib/generated/testnet-receipts.json`,
+  or says that none has been published yet. It never shows a sample.
+
+### Added — `/` and `Escape` keyboard shortcuts for dashboard anchor search (#1042)
+
+- Pressing `/` on the dashboard focuses the attested-anchor domain search input (with a subtle `/` keycap hint and `aria-keyshortcuts="/"`), and pressing `Escape` clears the active query or blurs the empty input. Typing inside inputs, textareas, selects, and `contenteditable` controls is never hijacked.
+
+### Added — verify a receipt in the browser (#941)
+
+- `/receipts/[hash]` can re-check the anchor's signature in the reader's browser from public Soroban RPC data, given the submission transaction hash (or `?tx=`).
+- Set `NEXT_PUBLIC_RECEIPTS_CONTRACT_ID` to turn it on.
+
+### Added — browser test of the receipt page (#948)
+
+- `web/e2e/receipt-page.spec.ts` covers the figures and the empty and invalid states, and CI's `web` job runs it.
+
+### Added — registry quorum governance and proptest state-machine invariants (#969)
+
+- `corridor-registry`: added admin-only `add_attester`, `remove_attester`, and
+  `set_quorum` transitions (plus `quorum`, `active_attesters`,
+  `active_attester_count`, and `is_attester` reads) enforcing
+  `1 <= quorum <= active_attesters` with typed errors on invalid transitions.
+- `contracts/registry/src/prop_test.rs`: expanded the `proptest!` suite with
+  state-machine and authorization invariants over arbitrary sequences of
+  attester and quorum transitions.
+
+### Added — receipt events in the audit trail (#924)
+
+- `recordRunReceipt()` stores a run's receipt and writes an audit entry with `receiptId`, `receiptProvenance` and `receiptStatus`. It does not change the run.
+- `migrate()` adds a generated `corridor_audit.receipt_id` column and widens the unique constraint. Adding the column rewrites the table once, so allow for that on a large trail.
+
+### Added — optional reference price on receipt submit (#915)
+
+- The receipts contract can read a SEP-40 oracle during `submit`: `set_oracle` (admin, off by default) and `get_reference`. A missing price or failing oracle never blocks a submission.
+
+### Added — the promised amount is stored on the run (#927)
+
+- A run now keeps what the quote said the recipient would get (`promisedAmount`), beside `quoteId`.
+- `migrate()` adds `corridor_runs.promised_amount` and `promised_asset`, so re-run it when you upgrade.
+
 ### Added — publish a receipt on chain after completion (#925)
 
 - `EngineDeps.publishReceipts` submits a completed run's anchor-signed receipt to the receipts contract. Off unless set. A failure is logged and does not fail the payment.

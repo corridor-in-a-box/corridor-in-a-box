@@ -5,7 +5,7 @@
 
 import type { Receipt, ReceiptContractClient } from "@corridor/receipts";
 import type { StoredRun } from "./idempotency";
-import type { Logger } from "./observability";
+import type { AuditSink, Logger } from "./observability";
 
 /**
  * Receives each receipt the engine collects for a run. Implementations must
@@ -26,6 +26,38 @@ export class InMemoryReceiptSink implements ReceiptSink {
   record(receipt: Receipt): void {
     this.receipts.push(receipt);
   }
+}
+
+/**
+ * Stores a run's receipt and writes it to the append-only audit trail (#924).
+ * Call this, not `sink.record()`, when the receipt belongs to a run.
+ *
+ * The run is only read: its state and version do not change, so this is safe
+ * while the run is still executing. The receipt is stored first, so the trail
+ * never names one that was not kept. Recording the same receipt again at the
+ * same version adds no second entry to a Postgres trail.
+ */
+export async function recordRunReceipt(
+  deps: {
+    readonly receipts?: ReceiptSink;
+    readonly audit?: AuditSink;
+    readonly now?: () => number;
+  },
+  run: Pick<StoredRun, "idempotencyKey" | "corridorId" | "state" | "version">,
+  receipt: Receipt,
+): Promise<void> {
+  await deps.receipts?.record(receipt);
+  await deps.audit?.record({
+    idempotencyKey: run.idempotencyKey,
+    corridorId: run.corridorId,
+    from: run.state,
+    to: run.state,
+    version: run.version,
+    at: (deps.now ?? Date.now)(),
+    receiptId: receipt.id,
+    receiptProvenance: receipt.provenance,
+    receiptStatus: receipt.status,
+  });
 }
 
 /** Runs whose receipt is still to be published, kept across restarts (#930). */
@@ -60,9 +92,13 @@ export interface ReceiptPublishing {
   find(run: StoredRun): Promise<Receipt | undefined> | Receipt | undefined;
 }
 
+/** Anchor statuses that end a transfer without success (#926). */
+const UNSUCCESSFUL: readonly Receipt["status"][] = ["error", "refunded", "expired"];
+
 /**
- * Never throws: the money has already arrived, so a failed publication is logged
- * and leaves the run `completed`. Only an anchor-signed receipt is submitted.
+ * Never throws: a failed publication is logged and leaves the run as it was.
+ * Only an anchor-signed receipt is submitted, and for a run that did not
+ * complete, only one that says so.
  */
 export async function publishRunReceipt(
   publishing: ReceiptPublishing | undefined,
@@ -74,6 +110,7 @@ export async function publishRunReceipt(
   try {
     const receipt = await publishing.find(run);
     if (receipt?.provenance !== "anchor-signed") return;
+    if (run.state !== "completed" && !UNSUCCESSFUL.includes(receipt.status)) return;
     const result = await publishing.client.submit(receipt);
     // Accepted, or refused for good (a duplicate, an unbound key): done either way.
     if (result.ok || result.error.code === "REJECTED") {

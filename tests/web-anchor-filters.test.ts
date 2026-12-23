@@ -4,8 +4,10 @@ import {
   filterChoices,
   filterSearch,
   hasFilters,
+  isEditableTarget,
   matchesFilters,
   parseFilters,
+  resolveSearchShortcut,
 } from "../web/lib/anchor-filters";
 import type { AnchorAttestation } from "../web/lib/registry";
 
@@ -126,5 +128,204 @@ describe("URL query-param sanitization & round-trip serialization (#1050)", () =
     expect(parseFilters(roundTrip)).toEqual(valid);
 
     expect(filterSearch("?network=testnet&sep=31", EMPTY_FILTERS)).toBe("?network=testnet");
+  });
+});
+
+describe("dashboard search keyboard shortcuts (#1042)", () => {
+  describe("isEditableTarget", () => {
+    it("returns true for input, textarea, and select elements regardless of tag case", () => {
+      expect(isEditableTarget({ tagName: "INPUT" })).toBe(true);
+      expect(isEditableTarget({ tagName: "textarea" })).toBe(true);
+      expect(isEditableTarget({ tagName: "Select" })).toBe(true);
+    });
+
+    it("returns true for contenteditable elements, ancestors, and ARIA text roles", () => {
+      expect(isEditableTarget({ tagName: "DIV", isContentEditable: true })).toBe(true);
+      expect(isEditableTarget({ tagName: "DIV", contentEditable: "true" })).toBe(true);
+      expect(isEditableTarget({ tagName: "DIV", contentEditable: "" })).toBe(true);
+      expect(isEditableTarget({ tagName: "DIV", contentEditable: "plaintext-only" })).toBe(
+        true,
+      );
+      expect(
+        isEditableTarget({
+          tagName: "DIV",
+          getAttribute: (name: string) => (name === "contenteditable" ? "true" : null),
+        }),
+      ).toBe(true);
+      expect(
+        isEditableTarget({
+          tagName: "DIV",
+          getAttribute: (name: string) => (name === "role" ? "textbox" : null),
+        }),
+      ).toBe(true);
+      expect(
+        isEditableTarget({
+          tagName: "DIV",
+          getAttribute: (name: string) => (name === "role" ? "searchbox" : null),
+        }),
+      ).toBe(true);
+      expect(
+        isEditableTarget({
+          tagName: "DIV",
+          getAttribute: (name: string) => (name === "role" ? "combobox" : null),
+        }),
+      ).toBe(true);
+      expect(
+        isEditableTarget({
+          tagName: "SPAN",
+          closest: () => ({ tagName: "DIV" }),
+        }),
+      ).toBe(true);
+    });
+
+    it("returns false for non-editable elements, nullish, and primitive targets", () => {
+      expect(isEditableTarget(null)).toBe(false);
+      expect(isEditableTarget(undefined)).toBe(false);
+      expect(isEditableTarget("INPUT")).toBe(false);
+      expect(isEditableTarget({ tagName: "BODY" })).toBe(false);
+      expect(isEditableTarget({ tagName: "BUTTON" })).toBe(false);
+      expect(isEditableTarget({ tagName: "A" })).toBe(false);
+      expect(isEditableTarget({ tagName: "DIV", contentEditable: "false" })).toBe(false);
+      expect(
+        isEditableTarget({
+          tagName: "DIV",
+          contentEditable: "inherit",
+          isContentEditable: false,
+          getAttribute: () => null,
+          closest: () => null,
+        }),
+      ).toBe(false);
+    });
+  });
+
+  describe("resolveSearchShortcut", () => {
+    it("focuses the search input when / is pressed outside editable controls", () => {
+      expect(
+        resolveSearchShortcut(
+          { key: "/", target: { tagName: "BODY" } },
+          { isSearchFocused: false, hasQuery: false },
+        ),
+      ).toBe("focus");
+      expect(
+        resolveSearchShortcut(
+          { key: "/", target: { tagName: "BUTTON" } },
+          { isSearchFocused: false, hasQuery: true },
+        ),
+      ).toBe("focus");
+      expect(
+        resolveSearchShortcut(
+          { key: "/", target: null },
+          { isSearchFocused: false, hasQuery: false },
+        ),
+      ).toBe("focus");
+    });
+
+    it("ignores / when already focused in search or another editable form control", () => {
+      expect(
+        resolveSearchShortcut(
+          { key: "/", target: { tagName: "BODY" } },
+          { isSearchFocused: true, hasQuery: false },
+        ),
+      ).toBeNull();
+      expect(
+        resolveSearchShortcut(
+          { key: "/", target: { tagName: "INPUT" } },
+          { isSearchFocused: false, hasQuery: false },
+        ),
+      ).toBeNull();
+      expect(
+        resolveSearchShortcut(
+          { key: "/", target: { tagName: "TEXTAREA" } },
+          { isSearchFocused: false, hasQuery: false },
+        ),
+      ).toBeNull();
+      expect(
+        resolveSearchShortcut(
+          { key: "/", target: { tagName: "SELECT" } },
+          { isSearchFocused: false, hasQuery: false },
+        ),
+      ).toBeNull();
+      expect(
+        resolveSearchShortcut(
+          { key: "/", target: { tagName: "DIV", isContentEditable: true } },
+          { isSearchFocused: false, hasQuery: false },
+        ),
+      ).toBeNull();
+    });
+
+    it("ignores modified, prevented, or IME-composing key events", () => {
+      const idle = { isSearchFocused: false, hasQuery: false };
+      expect(resolveSearchShortcut({ key: "/", ctrlKey: true }, idle)).toBeNull();
+      expect(resolveSearchShortcut({ key: "/", metaKey: true }, idle)).toBeNull();
+      expect(resolveSearchShortcut({ key: "/", altKey: true }, idle)).toBeNull();
+      expect(resolveSearchShortcut({ key: "/", isComposing: true }, idle)).toBeNull();
+      expect(resolveSearchShortcut({ key: "/", defaultPrevented: true }, idle)).toBeNull();
+      expect(
+        resolveSearchShortcut(
+          { key: "Escape", isComposing: true },
+          { isSearchFocused: true, hasQuery: true },
+        ),
+      ).toBeNull();
+      expect(
+        resolveSearchShortcut(
+          { key: "Escape", defaultPrevented: true },
+          { isSearchFocused: true, hasQuery: true },
+        ),
+      ).toBeNull();
+      expect(
+        resolveSearchShortcut(
+          { key: "Escape", ctrlKey: true },
+          { isSearchFocused: true, hasQuery: true },
+        ),
+      ).toBeNull();
+    });
+
+    it("clears non-empty search on Escape and blurs when already empty", () => {
+      expect(
+        resolveSearchShortcut(
+          { key: "Escape", target: { tagName: "INPUT" } },
+          { isSearchFocused: true, hasQuery: true },
+        ),
+      ).toBe("clear");
+      expect(
+        resolveSearchShortcut(
+          { key: "Escape", target: { tagName: "INPUT" } },
+          { isSearchFocused: true, hasQuery: false },
+        ),
+      ).toBe("blur");
+      expect(
+        resolveSearchShortcut(
+          { key: "Escape", target: { tagName: "BODY" } },
+          { isSearchFocused: false, hasQuery: true },
+        ),
+      ).toBe("clear");
+      expect(
+        resolveSearchShortcut(
+          { key: "Escape", target: { tagName: "BODY" } },
+          { isSearchFocused: false, hasQuery: false },
+        ),
+      ).toBeNull();
+      expect(
+        resolveSearchShortcut(
+          { key: "Escape", target: { tagName: "TEXTAREA" } },
+          { isSearchFocused: false, hasQuery: true },
+        ),
+      ).toBeNull();
+    });
+
+    it("ignores unrelated keys", () => {
+      expect(
+        resolveSearchShortcut(
+          { key: "k", target: { tagName: "BODY" } },
+          { isSearchFocused: false, hasQuery: false },
+        ),
+      ).toBeNull();
+      expect(
+        resolveSearchShortcut(
+          { key: "Enter", target: { tagName: "BODY" } },
+          { isSearchFocused: true, hasQuery: true },
+        ),
+      ).toBeNull();
+    });
   });
 });

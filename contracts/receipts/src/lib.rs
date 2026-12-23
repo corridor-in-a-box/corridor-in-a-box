@@ -1,7 +1,8 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, Address, Bytes, BytesN, Env, String, Vec,
+    contract, contractclient, contracterror, contractimpl, contracttype, Address, Bytes, BytesN,
+    Env, String, Symbol, Vec,
 };
 
 pub const LEDGERS_PER_DAY: u32 = 17_280;
@@ -32,6 +33,41 @@ pub struct ReceiptRecord {
     pub provenance: Provenance,
 }
 
+/// SEP-40's asset, as price oracles such as Reflector take it.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Asset {
+    Stellar(Address),
+    Other(Symbol),
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PriceData {
+    pub price: i128,
+    pub timestamp: u64,
+}
+
+/// The part of the SEP-40 interface the contract reads.
+#[contractclient(name = "OracleClient")]
+pub trait PriceOracle {
+    fn lastprice(env: Env, asset: Asset) -> Option<PriceData>;
+    fn decimals(env: Env) -> u32;
+}
+
+/// What the oracle reported when a receipt was submitted: the price of one unit
+/// of `currency` in the oracle's base asset, scaled by `10^decimals`. Its age is
+/// not judged here; `timestamp` is for the reader to judge.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReferencePrice {
+    pub oracle: Address,
+    pub currency: Symbol,
+    pub price: i128,
+    pub decimals: u32,
+    pub timestamp: u64,
+}
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
@@ -41,6 +77,8 @@ enum DataKey {
     Receipt(BytesN<32>),
     DomainCount(String),
     DomainReceipt(String, u32),
+    Oracle,
+    Reference(BytesN<32>),
 }
 
 #[contracterror]
@@ -155,6 +193,44 @@ fn extract_json_string(env: &Env, body: &Bytes, key: &str) -> Option<String> {
     None
 }
 
+/// `NGN` from an `amount_out_asset` of `iso4217:NGN`; `None` for anything else.
+fn payout_currency(env: &Env, body: &Bytes) -> Option<Symbol> {
+    let asset = extract_json_string(env, body, "amount_out_asset")?;
+    let mut raw = [0u8; 11];
+    if asset.len() != raw.len() as u32 {
+        return None;
+    }
+    asset.copy_into_slice(&mut raw);
+    let code = &raw[8..];
+    if &raw[..8] != b"iso4217:" || !code.iter().all(u8::is_ascii_uppercase) {
+        return None;
+    }
+    Some(Symbol::new(env, core::str::from_utf8(code).ok()?))
+}
+
+/// Never fails a submission: no oracle, no fiat payout, no price or a failing
+/// oracle all leave the receipt without a reference price.
+fn read_reference(env: &Env, body: &Bytes) -> Option<ReferencePrice> {
+    let oracle: Address = env.storage().instance().get(&DataKey::Oracle)?;
+    let currency = payout_currency(env, body)?;
+    let client = OracleClient::new(env, &oracle);
+    let data = match client.try_lastprice(&Asset::Other(currency.clone())) {
+        Ok(Ok(Some(data))) => data,
+        _ => return None,
+    };
+    let decimals = match client.try_decimals() {
+        Ok(Ok(decimals)) => decimals,
+        _ => return None,
+    };
+    Some(ReferencePrice {
+        oracle,
+        currency,
+        price: data.price,
+        decimals,
+        timestamp: data.timestamp,
+    })
+}
+
 #[contract]
 pub struct Receipts;
 
@@ -221,6 +297,12 @@ impl Receipts {
         env.storage().persistent().set(&receipt_key, &record);
         extend_persistent(&env, &receipt_key);
 
+        if let Some(reference) = read_reference(&env, &body) {
+            let reference_key = DataKey::Reference(id.clone());
+            env.storage().persistent().set(&reference_key, &reference);
+            extend_persistent(&env, &reference_key);
+        }
+
         let count_key = DataKey::DomainCount(domain.clone());
         let index: u32 = env.storage().persistent().get(&count_key).unwrap_or(0);
         let receipt_index_key = DataKey::DomainReceipt(domain.clone(), index);
@@ -231,6 +313,26 @@ impl Receipts {
         extend_instance(&env);
 
         Ok(id)
+    }
+
+    /// Turns the reference price read on (`Some`) or off (`None`, the default).
+    pub fn set_oracle(env: Env, oracle: Option<Address>) -> Result<(), Error> {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialised)?;
+        admin.require_auth();
+        match oracle {
+            Some(oracle) => env.storage().instance().set(&DataKey::Oracle, &oracle),
+            None => env.storage().instance().remove(&DataKey::Oracle),
+        }
+        extend_instance(&env);
+        Ok(())
+    }
+
+    pub fn get_reference(env: Env, id: BytesN<32>) -> Option<ReferencePrice> {
+        env.storage().persistent().get(&DataKey::Reference(id))
     }
 
     pub fn get_receipt(env: Env, id: BytesN<32>) -> Option<ReceiptRecord> {

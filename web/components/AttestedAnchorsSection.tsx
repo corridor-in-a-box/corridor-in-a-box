@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { RotateCcw, Search } from "lucide-react";
 import { AnchorCard } from "@/components/AnchorCard";
 import { sortAnchorsForDisplay } from "@/lib/anchor-card-copy";
@@ -12,6 +12,7 @@ import {
   hasFilters,
   matchesFilters,
   parseFilters,
+  resolveSearchShortcut,
   type AnchorFilters,
 } from "@/lib/anchor-filters";
 import type { NetworkId } from "@/lib/network";
@@ -19,6 +20,12 @@ import type { AnchorAttestation } from "@/lib/registry";
 
 /** Fired after a filter rewrites the URL, since `replaceState` raises no event of its own. */
 const CHANGED = "corridor:anchor-filters-changed";
+
+function writeFilters(next: AnchorFilters): void {
+  const { pathname, search: current, hash } = window.location;
+  window.history.replaceState(null, "", `${pathname}${filterSearch(current, next)}${hash}`);
+  window.dispatchEvent(new Event(CHANGED));
+}
 
 function subscribe(onChange: () => void): () => void {
   window.addEventListener("popstate", onChange);
@@ -61,13 +68,33 @@ export function AttestedAnchorsSection({
   );
   const active = hasFilters(filters);
   const id = useId();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [searchFocused, setSearchFocused] = useState(false);
 
-  function update(next: AnchorFilters) {
-    const { pathname, search: current, hash } = window.location;
-    window.history.replaceState(null, "", `${pathname}${filterSearch(current, next)}${hash}`);
-    window.dispatchEvent(new Event(CHANGED));
-  }
-  const set = (key: keyof AnchorFilters) => (value: string) => update({ ...filters, [key]: value });
+  const set = (key: keyof AnchorFilters) => (value: string) =>
+    writeFilters({ ...filters, [key]: value });
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const input = searchInputRef.current;
+      const action = resolveSearchShortcut(event, {
+        isSearchFocused: input !== null && document.activeElement === input,
+        hasQuery: filters.q.length > 0,
+      });
+      if (action === "focus") {
+        event.preventDefault();
+        input?.focus();
+        input?.select();
+      } else if (action === "clear") {
+        event.preventDefault();
+        writeFilters({ ...filters, q: "" });
+      } else if (action === "blur") {
+        input?.blur();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [filters]);
 
   return (
     <div className="flex flex-col gap-4">
@@ -84,12 +111,24 @@ export function AttestedAnchorsSection({
               className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-secondary-text"
             />
             <input
+              ref={searchInputRef}
               type="search"
               value={filters.q}
               onChange={(e) => set("q")(e.target.value)}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
+              aria-keyshortcuts="/"
               placeholder="e.g. cowrie"
-              className={`${control} pl-9`}
+              className={`${control} pl-9 pr-9`}
             />
+            {!searchFocused && !filters.q && (
+              <kbd
+                aria-hidden="true"
+                className="pointer-events-none absolute right-2.5 top-1/2 inline-flex h-5 min-w-5 -translate-y-1/2 select-none items-center justify-center rounded border border-border bg-bg-subtle px-1 font-mono text-[11px] font-medium text-secondary-text"
+              >
+                /
+              </kbd>
+            )}
           </span>
         </label>
         <FilterSelect
@@ -126,7 +165,7 @@ export function AttestedAnchorsSection({
         {active && (
           <button
             type="button"
-            onClick={() => update(EMPTY_FILTERS)}
+            onClick={() => writeFilters(EMPTY_FILTERS)}
             className="inline-flex items-center gap-1 rounded font-medium text-blue-600 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/40"
           >
             <RotateCcw size={12} aria-hidden="true" /> Clear filters

@@ -3695,6 +3695,58 @@ describe("routing choice in the audit trail", () => {
   });
 });
 
+describe("sender-recorded quote commitment (#928)", () => {
+  it("commits the quote before settling, labelled as the sender's", async () => {
+    const d = deps();
+    const order: string[] = [];
+    const submit = d.submitter.submit.bind(d.submitter);
+    const commitQuote = vi.fn(async () => {
+      order.push("commit");
+    });
+    const r = await execute(intent("commit"), corridor(), {
+      ...d,
+      submitter: {
+        ...d.submitter,
+        submit: async (req) => {
+          order.push("settle");
+          return submit(req);
+        },
+      },
+      commitQuote,
+    });
+
+    expect(r.ok).toBe(true);
+    expect(order).toEqual(["commit", "settle"]);
+    expect(commitQuote).toHaveBeenCalledWith({
+      provenance: "sender-recorded",
+      idempotencyKey: "commit",
+      quoteHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+  });
+
+  it("goes on paying when the commitment fails", async () => {
+    const r = await execute(intent("commit-fails"), corridor(), {
+      ...deps(),
+      commitQuote: async () => {
+        throw new Error("rpc down");
+      },
+    });
+    expect(r.ok).toBe(true);
+  });
+});
+
+describe("promised amounts (#927)", () => {
+  it("keeps the quoted destination amount and quote id on the run", async () => {
+    const d = deps();
+    const r = await execute(intent("promised"), corridor(), d);
+    expect(r.ok).toBe(true);
+    const run = await d.idempotency!.get("promised");
+    expect(run?.quoteId).toBeTruthy();
+    expect(run?.promisedAmount?.asset).toBeTruthy();
+    expect(run?.promisedAmount?.amount).toMatch(/^\d+(\.\d+)?$/);
+  });
+});
+
 describe("publishing receipts after completion (#925)", () => {
   const receipt: Receipt = {
     id: "a".repeat(64),
@@ -3732,6 +3784,27 @@ describe("publishing receipts after completion (#925)", () => {
     expect(r.ok).toBe(false);
     expect(publishReceipts.client.submit).not.toHaveBeenCalled();
   });
+
+  it.each(["error", "refunded", "expired"] as const)(
+    "submits the %s receipt of a run the anchor failed (#926)",
+    async (status) => {
+      const publishReceipts = publishing(accepted, { ...receipt, status });
+      const refundStatus = {
+        amountRefunded: { asset: "USDC", amount: "100.00" },
+        amountFee: { asset: "USDC", amount: "0" },
+        payments: [],
+        completeness: "full" as const,
+      };
+      const failing = {
+        ...deps({ terminalFailure: true, refundStatus }),
+        sleep: async () => {},
+        publishReceipts,
+      };
+      const r = await execute(intent(`publish-${status}`), corridor(), failing);
+      expect(r.ok).toBe(false);
+      expect(publishReceipts.client.submit).toHaveBeenCalledWith({ ...receipt, status });
+    },
+  );
 
   it("submits after a restart what was lost before it (#930)", async () => {
     const outbox = new InMemoryReceiptOutbox();
