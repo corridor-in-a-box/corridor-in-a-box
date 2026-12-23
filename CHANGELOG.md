@@ -7,7 +7,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
-### Added — registry quorum governance and proptest state-machine invariants (#969)
+### Added â€” registry quorum governance and proptest state-machine invariants (#969)
 
 - `corridor-registry`: added admin-only `add_attester`, `remove_attester`, and
   `set_quorum` transitions (plus `quorum`, `active_attesters`,
@@ -17,7 +17,33 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   state-machine and authorization invariants over arbitrary sequences of
   attester and quorum transitions.
 
-### Fixed — `stellar.toml` hash pin accepts uppercase hex (#1003)
+### Added â€” receipt events in the audit trail (#924)
+
+- `recordRunReceipt()` stores a run's receipt and writes an audit entry with `receiptId`, `receiptProvenance` and `receiptStatus`. It does not change the run.
+- `migrate()` adds a generated `corridor_audit.receipt_id` column and widens the unique constraint. Adding the column rewrites the table once, so allow for that on a large trail.
+
+### Added â€” optional reference price on receipt submit (#915)
+
+- The receipts contract can read a SEP-40 oracle during `submit`: `set_oracle` (admin, off by default) and `get_reference`. A missing price or failing oracle never blocks a submission.
+
+### Added â€” the promised amount is stored on the run (#927)
+
+- A run now keeps what the quote said the recipient would get (`promisedAmount`), beside `quoteId`.
+- `migrate()` adds `corridor_runs.promised_amount` and `promised_asset`, so re-run it when you upgrade.
+
+### Added â€” publish a receipt on chain after completion (#925)
+
+- `EngineDeps.publishReceipts` submits a completed run's anchor-signed receipt to the receipts contract. Off unless set. A failure is logged and does not fail the payment.
+- `@corridor/receipts` adds `SorobanReceiptContractClient`, which signs with the business's own key and refuses the public network unless `allowPublicNetwork` is set.
+
+### Added â€” receipts table in the run store (#929)
+
+- `migrate()` now creates `corridor_receipts`, so re-run it when you upgrade.
+- `@corridor/engine` exports `PostgresReceiptStore`, a `ReceiptSink` that keeps the raw signed body byte for byte and never overwrites a stored receipt.
+- `RECEIPTS_ROLLBACK_SQL` drops the table. `migrate()` never runs it.
+
+
+### Fixed â€” `stellar.toml` hash pin accepts uppercase hex (#1003)
 
 - `@corridor/stellar`'s `tomlHashCheck` normalizes the attested pin (trim +
   lowercase) before validating it, so an uppercase or mixed-case SHA-256 pin
@@ -26,241 +52,241 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   surfaced redirect response all fail closed, now pinned by unit tests with
   mocked fetch (zero network calls).
 
-### Added — ReceiptSink port in the engine (#923)
+### Added â€” ReceiptSink port in the engine (#923)
 
 - `@corridor/engine` takes an optional `ReceiptSink` on `EngineDeps.receipts`, injected like
   `Metrics`, with `noopReceiptSink` as the default and `InMemoryReceiptSink` for tests.
 
-### Added — `POST /routes/compare` (#1030)
+### Added â€” `POST /routes/compare` (#1030)
 
 - `@corridor/service` answers `POST /routes/compare`: send `sourceAsset`, `amount`, `destinationCountry` and `destinationCurrency` (validated with Zod) and get every matching corridor side by side: ranked `options` with the price label, what the recipient gets, the anchor's stated fee (null when it stated none) and an estimated arrival, and `rejected` routes with the reason each was ruled out. Same planner, `pay` scope and rate limit as `POST /routes`; documented in `openapi.yaml`.
 - The estimated arrival is the median payout time of at least five of this business's own timed, successful runs on that anchor in the last 30 days, read from the new optional `durationMs` on `ReliabilityRun` (`@corridor/router`). Without them it is null.
 
-### Added — signed payment-status webhooks (#1031)
+### Added â€” signed payment-status webhooks (#1031)
 
 - `@corridor/service` can push `payment.settled`, `payment.completed`, `payment.held` and `payment.failed` to one URL (`webhook` in `createService`, or `CORRIDOR_WEBHOOK_URL` and `CORRIDOR_WEBHOOK_SECRET` for `pnpm serve`). Each POST is signed with HMAC-SHA256 over `<timestamp>.<body>` in `X-Corridor-Signature`, carries an `eventId` that stays the same across retries, and is retried with bounded exponential backoff. The URL must pass the probes' SSRF check (public `https://` only), and redirects are never followed. `verifyWebhookSignature` checks a delivery on the receiving side.
 - `@corridor/engine`: a new optional `paymentEvents` port (`PaymentStatusSink`) reports those four transitions. It is best-effort and never changes or delays a payment.
 
-### Added — `corridor doctor` (#1033)
+### Added â€” `corridor doctor` (#1033)
 
 - `corridor doctor` prints a PASS / WARN / FAIL checklist of the Node version, the manifests and the environment, never a secret's value, and exits 1 on any FAIL. `--live` also contacts Horizon and Soroban RPC, checking each serves `--network` (default testnet), and Postgres when `DATABASE_URL` is set.
 - An empty `HORIZON_URL`, `SOROBAN_RPC_URL` or `STELLAR_NETWORK_PASSPHRASE` now counts as unset for `corridor canary`.
 
-### Added — published hashes are re-checked (#954)
+### Added â€” published hashes are re-checked (#954)
 
 - `pnpm verify:hashes` re-reads every transaction hash in the docs, `contracts/deployments.json` and the published run history from Horizon. The `published-hashes` CI job runs it and fails on a hash that is missing, cut off or could not be checked.
 
-### Added — design note on how the fair rate is worked out (#916)
+### Added â€” design note on how the fair rate is worked out (#916)
 
 - `docs/receipts-fair-rate.md`: the promised, delivered and fair amounts, the all-in cost in
   World Bank terms, a worked example and the caveats. Nothing is built yet.
 
-### Added — receipts guide for businesses and wallets (#960)
+### Added â€” receipts guide for businesses and wallets (#960)
 
 - `docs/receipts-integration.md`: configuration, endpoints, CLI commands and the meaning of each
   provenance, marking what exists today and which open issue adds the rest.
 
-### Added — threat model for signed receipts (#956)
+### Added â€” threat model for signed receipts (#956)
 
 - `docs/threat-model.md` section 3.6 covers forgery, key compromise, replay, griefing and oracle manipulation for receipts, each marked mitigated, open or accepted.
 
-### Added — root `AGENTS.md` and `pnpm verify:all` script (#1061)
+### Added â€” root `AGENTS.md` and `pnpm verify:all` script (#1061)
 
 - Added root `AGENTS.md` (package map, workspace/web/contract verification commands, and repository rules complementing `web/AGENTS.md`) and `pnpm verify:all` in root `package.json` to run lint, typecheck, unit tests, and an offline manifest check in one command.
 
-### Added — end-to-end third-party adapter integration tutorial (#1059)
+### Added â€” end-to-end third-party adapter integration tutorial (#1059)
 
 - Expanded `docs/adapters.md` with a step-by-step walkthrough from `scripts/create-adapter.ts` through manifest declaration, `AnchorAdapter` implementation (`examples/adapters/http-stub/adapter.ts`), `@corridor/adapter-kit` conformance (`packages/adapter-kit/src/conformance.ts`), and engine wiring, linked from `README.md`, `docs/README.md`, and `examples/adapters/http-stub/README.md`.
 
-### Changed — fail-fast CI web-data drift and OpenAPI route check (#1058)
+### Changed â€” fail-fast CI web-data drift and OpenAPI route check (#1058)
 
 - `.github/workflows/ci.yml` runs the `web/lib/generated` drift check (including untracked files via `git status --porcelain`) and `vitest run tests/openapi.test.ts` immediately after `pnpm typecheck`, keeping all GitHub Actions SHA-pinned (`tests/workflow-pins.test.ts`).
 
-### Added — Playwright E2E dashboard regression suite (#1051)
+### Added â€” Playwright E2E dashboard regression suite (#1051)
 
-- `web/e2e/dashboard.spec.ts` exercises `/`, `/corridors/[id]`, `/rates`, `/payments`, and `ThemeToggle` dark/light persistence at desktop (`1280×800`) and mobile (`390×844`) viewports offline with zero console/page errors and zero horizontal overflow, and `web/playwright.config.ts` clears `RATE_SUMMARIES_URL` for deterministic offline webServer runs.
+- `web/e2e/dashboard.spec.ts` exercises `/`, `/corridors/[id]`, `/rates`, `/payments`, and `ThemeToggle` dark/light persistence at desktop (`1280Ã—800`) and mobile (`390Ã—844`) viewports offline with zero console/page errors and zero horizontal overflow, and `web/playwright.config.ts` clears `RATE_SUMMARIES_URL` for deterministic offline webServer runs.
 
-### Added — accessible empty and error states on `/rates` (#1044)
+### Added â€” accessible empty and error states on `/rates` (#1044)
 
 - `web/app/rates/page.tsx` and `web/components/RateHistoryChart.tsx` share `resolveRateAvailabilityState` (`web/lib/rates.ts`) to present dedicated `role="status"` empty/unconfigured guidance and retryable `role="alert"` error states without rendering simulated placeholder rates.
 
-### Added — probe CSV and Markdown summary export formatters (#1015)
+### Added â€” probe CSV and Markdown summary export formatters (#1015)
 
 - `@corridor/probe` exports `formatProbeReportCsv` (with RFC 4180 quoting and spreadsheet formula-injection neutralization for `=`, `+`, `-`, `@`) and `formatProbeReportMarkdown` (compact GFM summary table with receive assets and safe cell escaping).
 
-### Added — manifest YAML typo and line/field error hints (#1014)
+### Added â€” manifest YAML typo and line/field error hints (#1014)
 
 - `@corridor/manifest` formats validation errors with dotted field paths, YAML line numbers when parsed from YAML text/files, and did-you-mean suggestions for unknown top-level keys (`settlment`, `recieve`, `quote_url`, etc.) while preserving the structured `ZodError` on `error.cause`.
 
-### Added — dynamic Horizon `/fee_stats` p75 base fee estimation (#1006)
+### Added â€” dynamic Horizon `/fee_stats` p75 base fee estimation (#1006)
 
 - `@corridor/stellar` queries Horizon `/fee_stats` (`fee_charged.p75`, falling back to `max_fee.p75`) via `resolveDynamicBaseFeeStroops` before building settlement transactions in `StellarSettlementSubmitter` and `StellarClaimableBalanceStrategy`, clamping fees between `100` and configurable `maxFeeStroops` (default `100_000`) and falling back to the configured static fee on errors or timeouts.
 
-### Added — `corridor keys check` CLI command (#937)
+### Added â€” `corridor keys check` CLI command (#937)
 
 - `@corridor/cli` adds `corridor keys check <domain>` to compare an anchor's `stellar.toml` `SIGNING_KEY` against the ed25519 key bound for that domain on the Soroban receipts contract (`key_for`), reporting `match`, `mismatch`, `not-bound`, `toml-error`, or `chain-error`.
 
-### Added — scoped API keys (#1026)
+### Added â€” scoped API keys (#1026)
 
 - An entry in `CORRIDOR_API_KEYS` can end in `:read`, `:pay` or `:admin` (`scope` on an `ApiKey`). A `read` key can only use the GET routes, `pay` adds `POST /payments` and `POST /routes`, and any other write needs `admin`. A request over the key's scope answers 403 with the `requiredScope`. Keys without a scope stay `admin`.
 
-### Added — `corridor diff` (#1040)
+### Added â€” `corridor diff` (#1040)
 
 - `corridor diff <old.yaml> <new.yaml>` lists what changed between two manifests as `security-critical`, `pricing/limits` or `metadata`, and exits 3 when anything security-critical did.
 
-### Added — route plan replay (#991)
+### Added â€” route plan replay (#991)
 
 - `replayRoutePlan(snapshot)` in `@corridor/router/testing` runs `planRoutes()` offline on recorded inputs and reports the winner diff and each offer's score breakdown. Two snapshots in `tests/fixtures/route-plans/` hold the current ranking in place.
 
-### Added — anchor suspensions in the registry (#971)
+### Added â€” anchor suspensions in the registry (#971)
 
 - `suspend(domain, reason, suspended_until)` and `lift_suspension(domain)`, admin-only, and `suspension(domain)` to read the one in force. Reasons are `StaleToml`, `Sep31Down` and `AdminHold`. It ends at `suspended_until` by the ledger's clock, not by storage TTL, and existing records are untouched.
 - `AnchorRegistry.getSuspension()` decodes it. The deployed registry needs an upgrade first; until then it answers `null` and `pnpm preflight:registry` reports `registry.suspension` as missing without blocking attestations.
 
-### Added — testanchor callback finding (#949)
+### Added â€” testanchor callback finding (#949)
 
 - `pnpm record:callbacks` opens SEP-6 and SEP-24 deposits on SDF's test anchor and records every callback exactly as received. Run on 2026-12-17, none arrived: `docs/testanchor-callbacks.md`.
 
-### Added — receipts privacy proposal (#957)
+### Added â€” receipts privacy proposal (#957)
 
 - `docs/receipts-privacy.md` classifies every SEP-6, SEP-24 and SEP-31 transaction field and proposes publishing a hash commitment on chain, never the body.
 
-### Added — receipts guide for anchors (#959)
+### Added â€” receipts guide for anchors (#959)
 
 - `docs/receipts-for-anchors.md`: how an anchor enables callback signing, publishes `SIGNING_KEY` and rotates it, with the Anchor Platform settings for each step.
 
-### Added — signed receipt types and schema (#842)
+### Added â€” signed receipt types and schema (#842)
 
 - `@corridor/receipts` defines the shared `Receipt` type and Zod schema, including provenance, SEP status values and decimal-string `Money` amounts.
 
-### Added — anchor signing key resolver (#846)
+### Added â€” anchor signing key resolver (#846)
 
 - `@corridor/receipts` exports `AnchorKeyResolver`, which reads an anchor's `SIGNING_KEY` from its `stellar.toml` and keeps it for `ttlMs` (default 15 minutes), so a receipt callback does not cost a fetch. Concurrent lookups for one domain share one request, and the toml is read with the same domain and URL checks as `@corridor/probe`.
 - When a refresh sees a different key, the old one is returned as `previous` for `rotationWindowMs` (default 24 hours, provisional until the receipts SEP draft, #838, fixes the rotation rules).
 - Lookups return an `Outcome` and fail closed: an unreadable or invalid toml reports `FETCH_FAILED`, `BAD_TOML`, `NO_SIGNING_KEY` or `BAD_SIGNING_KEY`, even when an expired key is cached, and failures are not cached.
 
-### Added — ed25519 receipt signature verification (#845)
+### Added â€” ed25519 receipt signature verification (#845)
 
 - `@corridor/receipts` exports `verifyReceiptSignature` with distinct errors for malformed input, invalid public keys and invalid signatures.
 
-### Added — receipts contract domain key bindings (#890)
+### Added â€” receipts contract domain key bindings (#890)
 
 - `contracts/receipts` adds admin and attester roles plus attester-authorised `bind_key(domain, key)` storage.
 
-### Added — receipts contract reads and pagination (#898)
+### Added â€” receipts contract reads and pagination (#898)
 
 - `contracts/receipts` stores compact receipt records, exposes `get_receipt(hash)` and page-bounded `receipts_for(domain, cursor, limit)`, and accepts signed receipt submissions against the bound domain key.
 
-### Changed — MoneyGram Access probe (#223)
+### Changed â€” MoneyGram Access probe (#223)
 
 - Re-probed 2026-11-30: SEP-24 only (no SEP-31 or SEP-6 server), SEP-10 challenge HTTP 400.
   No manifest; recorded in `contracts/anchors.json`.
 
-### Added — deployment script for the registry and attester (#696)
+### Added â€” deployment script for the registry and attester (#696)
 
 - `pnpm deploy:registry` deploys both contracts and links them, building unsigned
   transactions for a multisig admin. Rehearsed on testnet (`docs/deploy-rehearsal.md`).
 
-### Added — design note on public lane records (#643)
+### Added â€” design note on public lane records (#643)
 
 - `docs/lane-records.md`: contract shape, proof of domain control, revocation and the privacy
   trade-off. Nothing is built; the note recommends waiting.
 
-### Changed — the nightly pays three amounts (#679)
+### Changed â€” the nightly pays three amounts (#679)
 
 - `reference-corridor` runs 1.50, 5.00 and 9.99 USDC, each with its own job-summary block.
 
-### Fixed — the nightly quote-expiry job
+### Fixed â€” the nightly quote-expiry job
 
 - It had failed since 2026-11-22: the reference server ignores `expire_after`. The job now
   shortens the quote on the anchor's side and the scenario reads the quote back.
 
-### Added — the wallet route checks the recipient before sending (#648)
+### Added â€” the wallet route checks the recipient before sending (#648)
 
 - `WalletAdapter` refuses a recipient account that does not exist or lacks an authorised
   trustline. **Breaking:** `WalletAdapterOptions.inspector` is now required (pass an
   `AccountInspector`).
 
-### Added — mainnet rate collection (#702)
+### Added â€” mainnet rate collection (#702)
 
 - `config/sep38-anchors.json` lists the anchors to poll per network; `mint.zeam.money` is the
   first on `public`.
 
-### Fixed — estimates no longer read the other network's prices
+### Fixed â€” estimates no longer read the other network's prices
 
 - `RateHistorySource` is now given the `network` the corridor settles on, and `corridor routes`
   filters rate samples by it.
 
-### Added — daily rate summary (#595)
+### Added â€” daily rate summary (#595)
 
 - The rate collector writes min, P25, median, P75, max and count per series and day to
   `rate_daily_summaries`, and publishes the last 30 days as JSON (`RATE_SUMMARY_FILE`).
   `pnpm rate:summary [day]` computes one day. Pruning of old raw samples now takes effect.
 
-### Added — rate samples from our own completed payments (#594)
+### Added â€” rate samples from our own completed payments (#594)
 
 - `EngineDeps.rateHistory` records `amount_out / amount_in` of each completed payment as an
   `own_payment` sample, once per run. `pnpm serve` sets it when `DATABASE_URL` is set.
 
-### Added — list payments (#267)
+### Added â€” list payments (#267)
 
 - `GET /payments?state=&corridorId=&limit=&cursor=` returns the caller's runs, newest first, with keyset
   pagination. `limit` defaults to 50 and is capped at 100.
 - `IdempotencyStore.list` is a new optional method on both stores. `migrate()` adds a `created_at`
   column and an index to `corridor_runs`.
 
-### Changed — API keys can be rotated, and a run belongs to a tenant (#266)
+### Changed â€” API keys can be rotated, and a run belongs to a tenant (#266)
 
 - `ServiceOptions.apiKeys` accepts a `Map` of key id to `{ secret, tenant, notAfter? }`, and
   `CORRIDOR_API_KEYS` the form `tenant:keyId:secret[:notAfter]`. A bare `Set` still works.
 - A run's owner is the tenant (or, for a bare key, its scrypt digest), never the key itself.
-  `pnpm serve` re-owns runs recorded by earlier versions; see `docs/operations.md` §3 before
+  `pnpm serve` re-owns runs recorded by earlier versions; see `docs/operations.md` Â§3 before
   upgrading.
 - The rate limiter is handed a digest instead of the key.
 
-### Fixed — `POST /payments` no longer crosses tenants
+### Fixed â€” `POST /payments` no longer crosses tenants
 
 - Reusing another tenant's `idempotencyKey` returned that run's result, or resumed it. It now
   answers `409 IDEMPOTENCY_CONFLICT`. `execute()` applies this whenever `owner` is passed.
 
-### Changed — anchor cards the probe could not read come last
+### Changed â€” anchor cards the probe could not read come last
 
 - The dashboard lists anchors whose `stellar.toml` was read first. An anchor whose toml was never
   probed now says "stellar.toml not probed" instead of "no SEP endpoints".
 
-### Added — latest nightly payment on the dashboard, and a docs link check (#586, #587)
+### Added â€” latest nightly payment on the dashboard, and a docs link check (#586, #587)
 
 - The dashboard shows the newest nightly testnet run: outcome, state trail, workflow run and
   transaction, read from the recorded history.
 - Docs now say the payment walkthrough runs the real `@corridor/engine` with mock adapters.
 - CI checks markdown links when a pull request changes a `.md` file.
 
-### Added — `corridor new --from-registry` and an anchor listing request (#670, #671)
+### Added â€” `corridor new --from-registry` and an anchor listing request (#670, #671)
 
 - `corridor new --from-registry <domain>` writes a draft manifest from the on-chain attestation.
   What the registry does not hold is left as a `TODO` that fails validation.
 - An "Add my anchor" issue template and a README section on asking to be listed.
 
-### Added — lane check cache (#633)
+### Added â€” lane check cache (#633)
 
 - `LaneCheckCache` in `@corridor/router` keeps a lane check result for 24 hours and refreshes it in
   the background, never serving one more than 48 hours old. `unknown` results are not cached.
 
-### Changed — Banxa probe findings (#659)
+### Changed â€” Banxa probe findings (#659)
 
 - `contracts/anchors.json` records that `stellar-sep-24.banxa.com` answers `toml_fetch` with HTTP 403.
 
-### Added — onboarding guide, non-engineer glossary, and smart router price label docs ([#642](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/642), [#705](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/705), [#706](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/706))
+### Added â€” onboarding guide, non-engineer glossary, and smart router price label docs ([#642](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/642), [#705](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/705), [#706](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/706))
 
 - Added `docs/onboarding.md` (#642): guide for sending businesses detailing receiver KYB checks, company profile and customer data collection (SEP-12), exporter technical integration, lane pre-flight verification, and legal/licensing boundaries.
 - Added `docs/glossary.md` (#706): plain, one-sentence definitions of key terms for non-engineers; linked from the README and integrated into the web docs sidebar.
 - Added plain-language routing and price labels documentation to `README.md` (#705), explaining route planning and the three price labels (`locked`, `indicative`, `estimated`).
 
-### Changed — ClickPesa probe findings documented ([#652](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/652))
+### Changed â€” ClickPesa probe findings documented ([#652](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/652))
 
 - Re-probed `connect.clickpesa.com` (#652): recorded dated findings in `contracts/anchors.json` confirming `toml_fetch` fails due to DNS resolution failure (`getaddrinfo ENOTFOUND connect.clickpesa.com`).
 
-### Added — mainnet preparation: probe workflow, testnet host guide, attestation window
+### Added â€” mainnet preparation: probe workflow, testnet host guide, attestation window
 
 - `.github/workflows/probe-mainnet-anchors.yml` probes the anchor fleet daily, read-only, and
   uploads the results as an artifact (#699).
@@ -268,7 +294,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   always-on testnet host (#695), with tests for `GET /readyz`.
 - `docs/mainnet-registry.md` records the state of the 4-week attestation window (#697).
 
-### Changed — anchor probe findings documented for Arf, OwlPay, Lightnet, and Mercuryo ([#658](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/658), [#657](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/657), [#656](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/656), [#655](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/655))
+### Changed â€” anchor probe findings documented for Arf, OwlPay, Lightnet, and Mercuryo ([#658](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/658), [#657](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/657), [#656](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/656), [#655](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/655))
 
 - Probed `arf.one` (#658), `owlting.com` (#657), `lightnet.io` (#656), and `mercuryo.io` (#655): all four
   anchors fail `toml_fetch` with HTTP 404 Not Found (`/.well-known/stellar.toml` not found).
@@ -276,7 +302,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   a SEP-31 receive endpoint.
 - Recorded dated technical findings in `contracts/anchors.json` and added regression tests in `tests/probe-anchor-apac-findings.test.ts`.
 
-### Added — a reference FX source for rate history ([#592](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/592))
+### Added â€” a reference FX source for rate history ([#592](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/592))
 
 - `docs/reference-fx-sources.md` compares four reference FX sources on coverage (NGN, ZAR, MXN,
   PHP, KES), update frequency, cost and republishing terms, and records the choice: Currency-api
@@ -290,7 +316,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   (`RATE_COLLECTOR_REFERENCE_FX_PAIRS` names another file), at most once an hour.
 - `docs/rate-history.md` names the source, the cross-check and the licence.
 
-### Added — `corridor routes`: see the planner's ranked options from the CLI ([#619](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/619))
+### Added â€” `corridor routes`: see the planner's ranked options from the CLI ([#619](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/619))
 
 - `corridor routes --amount 100 --to NGN --country NG` builds an RFC 0004 `RouteRequest`
   (`--from`, `--payout-method`, and `--labels` / `--margin-bps` / `--window-days` /
@@ -306,7 +332,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `planRoutes` moved from `@corridor/service` to `@corridor/router` so the CLI can run it
   without the HTTP service. `@corridor/service` still exports it; `POST /routes` is unchanged.
 
-### Added — the send flow driven against the reference anchor in CI ([#693](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/693))
+### Added â€” the send flow driven against the reference anchor in CI ([#693](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/693))
 
 - `web/e2e/send-flow.spec.ts` runs the browser against the live lane: the Anchor Platform
   reference server, the engine served by `pnpm serve`, and the app in proxy mode. It asserts
@@ -334,10 +360,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   The live run needs the reference stack and the testnet secrets, so the nightly
   `reference-corridor` run is its real check.
 
-### Added — Route planner guide ([#620](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/620))
+### Added â€” Route planner guide ([#620](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/620))
 
-- `docs/route-planner.md` explains how a route is chosen, following RFC 0004 §1, §2 and
-  §5: the planner's steps, the three price labels (`locked`, `indicative`, `estimated`),
+- `docs/route-planner.md` explains how a route is chosen, following RFC 0004 Â§1, Â§2 and
+  Â§5: the planner's steps, the three price labels (`locked`, `indicative`, `estimated`),
   ranking by what the recipient gets priced cautiously then reliability then speed,
   fallback to the next option with `<key>:alt1` before funds move, the route types (SEP-31,
   SEP-6 with the third-party caveat, wallet), and how to plug in a custom `RoutePlanner`
@@ -346,7 +372,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `docs/README.md` indexes the guides and RFCs. The web docs site has a route planner
   page, and `docs/route-resolver.md` and `README.md` link to the guide.
 
-### Added — `POST /routes`: plan and rank routes before paying ([#617](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/617))
+### Added â€” `POST /routes`: plan and rank routes before paying ([#617](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/617))
 
 - `@corridor/service` serves `POST /routes`. It takes RFC 0004's `RouteRequest` (`sourceAmount`,
   `destAsset`, `destCountry`, `payoutMethod`, `policy`) and returns
@@ -366,10 +392,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - Same API-key auth and rate limit as `POST /payments`; 400 `{field, reason}` for a bad body,
   422 `AMOUNT_INVALID` for a bad amount, 503 while draining. Documented in
   `packages/service/openapi.yaml` and checked by `tests/openapi.test.ts`.
-- Not yet: the lane check (RFC 0004 §4b), and `payoutMethod` does not filter, because no
+- Not yet: the lane check (RFC 0004 Â§4b), and `payoutMethod` does not filter, because no
   manifest declares one. `fees` is returned only when the anchor stated one.
 
-### Added — accessibility checks for every step of the send app ([#692](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/692))
+### Added â€” accessibility checks for every step of the send app ([#692](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/692))
 
 - `web/e2e/accessibility.spec.ts` runs axe (WCAG A, AA and 2.2 tags plus best-practice) over each
   step of the `/send` flow: the amount and destination form, an amount it refuses, finding routes,
@@ -393,11 +419,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - Fixed: an optional recipient field's accessible name ran its label into the mark
   ("Reference(optional)"), because the gap was a CSS margin. It is now a real space, so it reads
   "Reference (optional)". axe found no other issues in the send components.
-- The final check breaks `/send` on purpose — an unlabelled field, text that misses the AA ratio,
-  the amount field removed from the tab order — and requires the checks to notice each. Without it
+- The final check breaks `/send` on purpose â€” an unlabelled field, text that misses the AA ratio,
+  the amount field removed from the tab order â€” and requires the checks to notice each. Without it
   a green run would only prove axe had nothing to say.
 
-### Added — rate history retention and daily pruning ([#599](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/599))
+### Added â€” rate history retention and daily pruning ([#599](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/599))
 
 - `createPruningCollectorStep()` in `@corridor/engine` is a `RateCollectorLoop` step that, once
   per UTC day, deletes raw `rate_samples` older than the retention period, oldest first, in
@@ -413,7 +439,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   table; the collector's database role needs `delete` on `rate_samples` (`docs/operations.md`).
   `docs/rate-history.md` now states the retention.
 
-### Added — SEP-6 corridors are candidates only with `third_party_payout` ([#645](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/645))
+### Added â€” SEP-6 corridors are candidates only with `third_party_payout` ([#645](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/645))
 
 - The router's planner step 1, `candidates(request, corridors)` in `@corridor/router`, keeps a
   `protocol: sep6` corridor only when its manifest sets `third_party_payout: true` (#644), read
@@ -424,7 +450,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `corridors/testanchor-sep6.corridor.yaml` records no third-party payout confirmation, so it is
   no longer a candidate for USD to the US.
 
-### Added — Rate history chart per currency pair ([#600](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/600))
+### Added â€” Rate history chart per currency pair ([#600](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/600))
 
 - The home page charts every pair, and each corridor page charts its own pair, from the daily
   summaries that `fetchRateSummaries()` reads (`RATE_SUMMARIES_URL`). One line per source shows
@@ -437,11 +463,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - With no source configured, an unreadable source, or no data for a pair, the chart shows an
   empty state and no numbers.
 
-### Added — rate history minimum-data rule for estimated prices ([#598](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/598))
+### Added â€” rate history minimum-data rule for estimated prices ([#598](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/598))
 
 - `@corridor/router` exports `assessRateHistory` (`packages/router/src/rate-history.ts`): given the
   rate history held for a pair at an anchor, it answers whether an `estimated` price may be shown
-  at all, per RFC 0004 §3: at least 100 samples in the 7-day window, and a history reaching back
+  at all, per RFC 0004 Â§3: at least 100 samples in the 7-day window, and a history reaching back
   at least 7 days (`now` minus the oldest usable sample, measured over all the history passed in).
   It returns `{ ok: true, p25, samples }` or `{ ok: false, reason }`.
 - It asks `buildEstimatedOption` rather than re-implementing the rule, so both use the same
@@ -450,7 +476,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   outlier-flagged samples are left out) and the same P25. Window and both thresholds are
   configurable.
 
-### Added — lane check v1: authorised GET /sep31/info probe ([#632](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/632))
+### Added â€” lane check v1: authorised GET /sep31/info probe ([#632](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/632))
 
 - `checkLane` in `@corridor/router` now runs two steps: the SEP-10 login through
   adapter-kit's `Sep10Client` (`sep10_auth`), then `GET <transfer_server_sep31>/info`
@@ -464,7 +490,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `tests/lane-check.test.ts` covers the bearer header, each refusal and unknown case at
   `sep31_info`, and asserts `failedStep` on the existing SEP-10 cases.
 
-### Added — Published history of nightly reference runs ([#680](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/680))
+### Added â€” Published history of nightly reference runs ([#680](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/680))
 
 - Each nightly `reference-corridor` run is recorded in `web/lib/generated/reference-runs.json`:
   run id, date, outcome (`success`, `failure` or `cancelled`), duration, the state trail, the
@@ -480,7 +506,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   read-only, keeps the runner's real exit status through `tee`, and hands the run's facts over
   as an artifact. Documented in `docs/operations.md`.
 
-### Added — Fall back to the next route before funds move ([#626](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/626))
+### Added â€” Fall back to the next route before funds move ([#626](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/626))
 
 - When the primary route fails before any funds move (a refused quote, a KYC rejection, or a
   transaction that cannot be opened), the engine tries the resolver's alternates as linked runs
@@ -491,10 +517,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - The router's resolver option type is `RouteCandidate`, so it does not clash with the planner's
   RFC 0004 `RouteOption`.
 
-### Added — router ranking function ([#611](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/611))
+### Added â€” router ranking function ([#611](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/611))
 
 - `rank(options, { estimateMarginBps })` in `@corridor/router` orders route options per RFC 0004
-  §1 "Ranking": by the cautious recipient amount, then reliability, then delivery time, then
+  Â§1 "Ranking": by the cautious recipient amount, then reliability, then delivery time, then
   receiving domain, with no hidden weights. It is pure: it returns a new array and never
   changes its input, and options equal on every key keep their input order.
 - The cautious amount comes from the price label: a `locked` amount as quoted, an `indicative`
@@ -506,7 +532,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - A full `RouteOption` can be ranked directly. Property tests use the repo's seeded generator:
   the result is a permutation of the input and stable for equal inputs.
 
-### Added — estimate gap when a business guarantees estimated prices ([#627](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/627))
+### Added â€” estimate gap when a business guarantees estimated prices ([#627](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/627))
 
 - With `guaranteeEstimates` on (`EngineDeps` or `ExecuteOptions`, RFC 0004 D4), the engine
   records `estimateGap` on the run: the anchor's actual payout minus the guaranteed amount,
@@ -521,17 +547,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   `migrate()` on existing tables), read back by `get()` and `listByState()`, and returned on
   `RunResult` and `GET /payments/:key` (`RunStatus` in `openapi.yaml`).
 
-### Added — `reliability()` score for receiving anchors ([#612](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/612))
+### Added â€” `reliability()` score for receiving anchors ([#612](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/612))
 
 - `reliability(anchor, deps)` in `@corridor/router` scores a receiving anchor from 0 to 1 (RFC
   0004): the business's own success rate on it over 30 days, shrunk toward 0.5 below 20 runs,
   and multiplied by an attestation-age factor that reaches 0 at the one-week freshness bound. No
   attestation scores 0. The rules are documented in `docs/route-resolver.md` ("Reliability").
 
-### Added — rate collector loop with 15-minute schedule, jitter, and overlap guard ([#593](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/593))
+### Added â€” rate collector loop with 15-minute schedule, jitter, and overlap guard ([#593](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/593))
 
 - `RateCollectorLoop` in `@corridor/engine` runs a list of collector steps (`{ name, run }`) on a
-  15-minute schedule by default (RFC 0004 §3). Each run starts after a random jitter (default up
+  15-minute schedule by default (RFC 0004 Â§3). Each run starts after a random jitter (default up
   to 5 s), a tick is skipped while the previous run is still going (`skipCount`,
   `corridor.rate_collector.skipped_overlap`), one step failing does not stop the others, and
   `stop()` cancels a pending jitter and waits for the run in flight.
@@ -546,10 +572,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   `RATE_COLLECTOR_JITTER_MS`, `RATE_COLLECTOR_RUN_ON_START`, `RATE_COLLECTOR_SEP38_ANCHORS` and
   `RATE_COLLECTOR_DEX_PAIRS`.
 
-### Added — `third_party_payout` flag for SEP-6 corridors ([#644](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/644))
+### Added â€” `third_party_payout` flag for SEP-6 corridors ([#644](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/644))
 
 - A `protocol: sep6` dest can declare `third_party_payout: true` when the anchor has
-  confirmed it lets a business withdraw to a third party, which cannot be probed (RFC 0004 §5).
+  confirmed it lets a business withdraw to a third party, which cannot be probed (RFC 0004 Â§5).
   `third_party_payout_note`, recording who confirmed it and when, is required when the flag
   is `true`.
 - `@corridor/manifest` refuses the flag and its note on every non-SEP-6 dest (`sep31`,
@@ -559,7 +585,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `allowsThirdPartyPayout(corridor)` is exported for the router: `true` only for a SEP-6 dest
   with `third_party_payout: true`. Documented in `docs/sep-coverage.md`.
 
-### Added — wallet route: settlement to a recipient account ([#647](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/647))
+### Added â€” wallet route: settlement to a recipient account ([#647](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/647))
 
 - `WalletAdapter` in `@corridor/stellar` implements the anchor seam for a
   `protocol: wallet` corridor. It opens an `adapter_settled` payment, submits one
@@ -576,7 +602,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   quote, open, ledger-gated completion, idempotent confirm, submit failure,
   invalid recipient/memo, refund refusal, and asset, issuer and protocol mismatch refusals.
 
-### Added — Daily rate summaries on the web app ([#596](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/596))
+### Added â€” Daily rate summaries on the web app ([#596](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/596))
 
 - A `/rates` page lists the latest validated daily summary per pair and source (date, source,
   sample count, min, P25, median, P75, max). Nothing is hardcoded: an unset or broken source
@@ -585,7 +611,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - New env var `RATE_SUMMARIES_URL` (documented in `.env.example`) points at the daily summary
   JSON from #595.
 
-### Added — Planner step 1: `candidates()` by destination asset and country ([#604](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/604))
+### Added â€” Planner step 1: `candidates()` by destination asset and country ([#604](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/604))
 
 - `candidates(request, corridors)` in `@corridor/router` returns every configured corridor whose
   destination asset and country match the request, plus every other corridor with the reason it
@@ -594,15 +620,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   When it is absent, the planner falls back to `compliance.dest_jurisdiction`, so existing
   manifests and their hashes are unchanged.
 
-### Added — Rate history page ([#601](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/601))
+### Added â€” Rate history page ([#601](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/601))
 
-- `docs/rate-history.md` documents rate history per RFC 0004 §3: the four sources (SEP-38
+- `docs/rate-history.md` documents rate history per RFC 0004 Â§3: the four sources (SEP-38
   indicative, DEX, reference FX, own payment) and each one's licence, the 15-minute collection
   into Postgres, the daily summary (min, P25, median, P75, max, sample count) and the
   minimum-data rule (at least 7 days and 100 samples). Undecided points are marked "to confirm".
-  Linked from the README docs list and from RFC 0004 §3.
+  Linked from the README docs list and from RFC 0004 Â§3.
 
-### Added — poll SEP-38 indicative prices from attested anchors ([#590](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/590))
+### Added â€” poll SEP-38 indicative prices from attested anchors ([#590](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/590))
 
 - `pollSep38Prices` in `@corridor/engine` runs one collection: it polls every anchor the
   registry attests with a passing `sep38_quote` probe and a fresh attestation (plus any anchors
@@ -613,13 +639,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   they are issuer-qualified SEP-38 ids; `GET /prices` is sent with `sell_asset` and the required
   `sell_amount`, and `GET /price` with the `context` the toml implies, through the router's
   `fetchIndicativePrice`.
-- The stored rate is buy units per one sell unit (`buy_amount ÷ sell_amount`, fees included),
+- The stored rate is buy units per one sell unit (`buy_amount Ã· sell_amount`, fees included),
   computed on scaled integers. `fetchIndicativePrice` takes an optional `rateScale` so rate
   history keeps 18 decimal places.
 - Each request has a timeout. An anchor, a sell asset or a pair that fails (401, timeout,
   malformed body, store refusal) is reported in the result and never stops the rest of the run.
 
-### Added — outlier flags in rate history, Flutterwave and Bitso findings, and five African anchors ([#602](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/602), [#660](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/660), [#661](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/661), [#664](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/664))
+### Added â€” outlier flags in rate history, Flutterwave and Bitso findings, and five African anchors ([#602](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/602), [#660](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/660), [#661](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/661), [#664](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/664))
 
 - Rate history flags outliers ([#602](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/602)). `PostgresRateHistoryStore.recordFlaggingOutliers`
   stores a sample with `outlier = true` when its rate is more than 10% (configurable, in basis
@@ -637,7 +663,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   only Finclusive's toml loads, and its API host's TLS certificate has expired. The selection
   method, the probe results and the entries left out are recorded in `contracts/anchors.json`.
 
-### Added — Registry and attester upgrade tooling, and a preflight for the nightly attestation ([#584](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/584))
+### Added â€” Registry and attester upgrade tooling, and a preflight for the nightly attestation ([#584](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/584))
 
 - `pnpm preflight:registry` checks the deployed registry and attester against this checkout
   before anything is written: it reads each contract's wasm spec for the functions the clients
@@ -654,13 +680,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   environment only), defaults to testnet and refuses the public network without
   `--allow-mainnet`. After a submit it prints the `deployments.json` upgrade entry to add.
 - Runbook in `docs/operations.md`, "Registry and attester upgrades". Diagnosis on 2026-11-25:
-  the testnet registry runs `2db79e0e…` and the attester `1334e4ae…` (the 2026-11-17 upgrades,
-  which took the nightly back to green); `main` builds `2e158d11…` and `e77a15cb…`. The deployed
+  the testnet registry runs `2db79e0eâ€¦` and the attester `1334e4aeâ€¦` (the 2026-11-17 upgrades,
+  which took the nightly back to green); `main` builds `2e158d11â€¦` and `e77a15cbâ€¦`. The deployed
   registry accepts all seven SEP and probe bits but lacks `put_receive`, `get_receive` and
   `receive_limits`, and the attester lacks `attest_receive`, so receive limits are not being
   written.
 
-### Added — Stellar DEX trade prices in rate history ([#591](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/591))
+### Added â€” Stellar DEX trade prices in rate history ([#591](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/591))
 
 - `collectDexTrades` (`@corridor/engine`) reads Horizon `/trade_aggregations` at a 15-minute
   resolution for each pair in `config/dex-pairs.json` and writes one sample per bucket through
@@ -673,11 +699,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   `NGNT`, Zeam `ZARZ`; issuers checked against each anchor's `stellar.toml`).
 - Tests run on Horizon responses recorded on 2026-11-25.
 
-### Added — Percentile and window helpers for rate history ([#597](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/597))
+### Added â€” Percentile and window helpers for rate history ([#597](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/597))
 
 - `percentile`, `percentileRank`, `windowed`, `compareDecimals` and `canonicalDecimal` in
   `@corridor/router` (`rate-percentile.ts`). One documented method, "lower": the value at
-  `floor(p × (n − 1))`, so the result is always an observed rate, digit for digit, with no
+  `floor(p Ã— (n âˆ’ 1))`, so the result is always an observed rate, digit for digit, with no
   rounding. Decimal strings are compared as BigInts and `p` is read as the decimal it is
   written as.
 - The estimated price (#749) now takes its window and its P25 from these helpers. Its output is
@@ -686,7 +712,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   lies within min/max, is monotonic in `p` and independent of input order; `windowed` keeps
   exactly the in-window samples; the estimated price's P25 equals `percentile(windowed, 0.25)`.
 
-### Changed — `execute()` records a supplied quote and checks it fits the payment ([#622](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/622))
+### Changed â€” `execute()` records a supplied quote and checks it fits the payment ([#622](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/622))
 
 - A quote passed as `ExecuteOptions.quote` (#733) is now checked before use: it must be for the
   intent's source asset and amount (settlement sends the quote's amount, while the corridor
@@ -696,7 +722,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - The transition into `quoted` records `quoteSupplied: true` in the audit trail, and the run
   logs `corridor.quote.supplied`.
 
-### Added — live testnet failure scenarios against the reference anchor ([#673](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/673), [#674](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/674), [#675](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/675), [#676](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/676))
+### Added â€” live testnet failure scenarios against the reference anchor ([#673](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/673), [#674](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/674), [#675](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/675), [#676](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/676))
 
 - `.github/workflows/reference-live-scenarios.yml` runs, daily and on demand,
   against one reference stack: amounts below the anchor's minimum and above its
@@ -709,7 +735,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   transactions on Horizon must show the payment leaving exactly once if it
   settled and never if it did not, or it exits `5`. It writes the verdict, trail
   and settlement to `$GITHUB_STEP_SUMMARY` under `SCENARIO`, and
-  `fault-scenario.sh` adds whether the fault applied — so every fault scenario,
+  `fault-scenario.sh` adds whether the fault applied â€” so every fault scenario,
   refund included, leaves its evidence in the job page.
 - `scripts/reference-anchor.sh faults outage=N` stops the anchor's SEP and
   platform servers for `N` seconds once it holds a payment's funds, starts them
@@ -719,7 +745,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   out-of-limits amounts and the engine's outcome in each scenario, with no
   network or containers.
 
-### Fixed — `reference-anchor.sh faults` never found the payment to break
+### Fixed â€” `reference-anchor.sh faults` never found the payment to break
 
 - `faults` joined its SQL predicate with `IFS=' AND '`, which bash reduces to
   its first character, so every `delay`, `reject`, `ask-info` and `refund` ran
@@ -735,14 +761,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   `outage` were run against a live reference stack on testnet after these
   fixes; `delay` and `reject` share the fixed code but were not run.
 
-### Added — send app: amount form, route options, locked-price countdown and recipient fields ([#685](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/685), [#686](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/686), [#687](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/687), [#688](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/688))
+### Added â€” send app: amount form, route options, locked-price countdown and recipient fields ([#685](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/685), [#686](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/686), [#687](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/687), [#688](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/688))
 
 - `/send` now runs the send flow inside the existing scaffold and testnet banner. The form checks
   the amount as a decimal string (positive, at most 7 decimals, within Stellar's limit and the
   anchor's min and max when known) and offers only destinations read from the testnet corridor
   manifests ([#685](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/685)).
 - Route options use the router's `RouteOption` and show every option with its own label and
-  RFC 0004 §2 wording ("Recipient gets X. Locked for N s.", "About X. Final amount set at payout.",
+  RFC 0004 Â§2 wording ("Recipient gets X. Locked for N s.", "About X. Final amount set at payout.",
   "About X (estimated)" or "At least X (estimated)"), as a keyboard-usable radio group. Router
   reasons are reworded in plain language ([#686](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/686)).
 - A locked price counts down to its expiry; once it expires the expired-price screen replaces it
@@ -755,9 +781,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   `LoadReceiverFields`, `SendPayment` in `web/lib/send.ts`). `@corridor/service` offers none of
   them yet, so the page says routes can't be listed rather than show made-up ones.
 
-### Added — Rate history schema and migrations ([#589](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/589))
+### Added â€” Rate history schema and migrations ([#589](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/589))
 
-- A `rate_samples` Postgres table for RFC 0004 §3: network (`testnet` or `public`), sell and
+- A `rate_samples` Postgres table for RFC 0004 Â§3: network (`testnet` or `public`), sell and
   buy asset (SEP-38 strings), source (`sep38_price`, `dex_trade`, `reference_fx`,
   `own_payment`), anchor domain, rate, sampled-at time, payment run, outlier flag and a JSON
   detail. Check constraints tie the anchor domain and the run to the sources that have them.
@@ -770,14 +796,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `PostgresRateHistoryStore` (`record()`, `list()`, `upsertDailySummary()`,
   `listDailySummaries()`) is exported from `@corridor/engine`.
 
-### Added — Latin America anchor fleet ([#665](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/665))
+### Added â€” Latin America anchor fleet ([#665](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/665))
 
 - `ntokens.com` (nTokens, Brazil), `pubnet-sep.latamex.com` (Latamex, Argentina and Brazil)
   and `etherfuse.com` (Etherfuse, Mexico) in `contracts/anchors.json`, each with a stellar.toml
   fetched and probed with `pnpm probe:anchor` on 2026-11-25 and a source. Amero Exchange and
   Ripio were left out: neither serves a stellar.toml.
 
-### Added — KB Trading anchor for Europe fleet ([#667](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/667))
+### Added â€” KB Trading anchor for Europe fleet ([#667](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/667))
 
 - `kbtrading.org` (KB Trading, Road Town, Tortola, British Virgin Islands) in
   `contracts/anchors.json`, probed 2026-11-25 with `pnpm probe:anchor kbtrading.org`.
@@ -790,13 +816,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   `countries` from assets). It is recorded as a non-European SEP-31 anchor. No corridor
   manifest is written.
 
-### Added — Dashboard filters for SEP, asset and country ([#668](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/668))
+### Added â€” Dashboard filters for SEP, asset and country ([#668](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/668))
 
 - The attested-anchor list on each network can be filtered by SEP (advertised, or SEP-31
   probed and working), probed receive asset, declared country and domain. The filters live in
   the URL beside `?network=`, so a filtered view can be linked to.
 
-### Added — configurable failure injection for the reference anchor ([#678](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/678))
+### Added â€” configurable failure injection for the reference anchor ([#678](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/678))
 
 - `scripts/reference-anchor.sh faults <spec>` makes the local Anchor Platform
   reference stack misbehave on demand: `delay=N` holds the payout, `reject`
@@ -804,19 +830,19 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   `refund` reports the full refund SEP-31 allows, and `quote-expiry=N` issues
   quotes that expire in `N` seconds. It plays the anchor's business server (the
   platform API, or the status the platform reads back) instead of forking the
-  platform, and targets the next payment opened after it is armed — or one pinned
+  platform, and targets the next payment opened after it is armed â€” or one pinned
   with `FAULT_TX_ID` and/or selected by amount with `FAULT_AMOUNT`.
 - `pnpm verify:corridor` accepts `EXPECT_STATE`, so a fault scenario asserts the
   terminal state the engine should reach (for example `refunded`) instead of
   requiring `completed`.
 - `scripts/fault-scenario.sh [spec] [expected-state]` runs one live corridor under
-  a fault (default `refund` → `refunded`), and `reference-corridor.yml` runs it
-  on its schedule against the reference stack — so the control is exercised by a
+  a fault (default `refund` â†’ `refunded`), and `reference-corridor.yml` runs it
+  on its schedule against the reference stack â€” so the control is exercised by a
   live scenario, not only documented.
 - `docs/operations.md` documents every fault, how it is applied, and the expected
   engine outcome for each.
 
-### Added — a server-side proxy from the send app to the service ([#690](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/690))
+### Added â€” a server-side proxy from the send app to the service ([#690](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/690))
 
 - `POST /api/send/payments` and `GET /api/send/payments/:key` in `web/` call `@corridor/service` with
   `SEND_APP_SERVICE_API_KEY`, which is read on the server only. The browser holds no key and cannot
@@ -828,7 +854,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `tests/web-send-proxy.test.ts` covers the proxy and checks that no client component imports it or
   names the key variable.
 
-### Changed — probe findings recorded for MyKobo, BlindPay, Coins.ph and Anclap ([#650](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/650), [#651](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/651), [#653](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/653), [#654](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/654))
+### Changed â€” probe findings recorded for MyKobo, BlindPay, Coins.ph and Anclap ([#650](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/650), [#651](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/651), [#653](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/653), [#654](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/654))
 
 - `mykobo.co` (#650): the probe is right and the anchor's endpoint is down. The toml loads and
   advertises SEP-6, SEP-10, SEP-12, SEP-24 and SEP-31, but every one of those APIs lives on
@@ -843,14 +869,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - Dated findings are in `contracts/anchors.json`; `tests/probe-anchor-findings.test.ts` checks the
   records and that the probe reports an unreachable SEP-31 host as a `sep31_info` failure.
 
-### Added — send app page scaffold with a permanent testnet banner ([#684](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/684))
+### Added â€” send app page scaffold with a permanent testnet banner ([#684](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/684))
 
 - New `/send` route in the web app (`web/app/send/layout.tsx`, `web/app/send/page.tsx`) with a
   testnet banner (`web/components/send/TestnetBanner.tsx`) on every screen under it. The banner
   has no close control. "Send" is in the top navigation, which now wraps instead of overflowing
   at 375 px.
 
-### Added — load test: concurrent payments against the reference anchor ([#681](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/681))
+### Added â€” load test: concurrent payments against the reference anchor ([#681](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/681))
 
 - `pnpm load-test` (`examples/load-test.ts`) sends up to 100 testnet payments at once through
   the reference anchor and reports latency and failures. It fails on a duplicate settlement,
@@ -859,7 +885,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `.github/workflows/load-test.yml` runs it on `workflow_dispatch` only and writes the report to
   the job summary. New env vars `CONCURRENCY` and `SUMMARY_FILE` are in `.env.example`.
 
-### Changed — Zeam and Cowrie sandbox payment attempts recorded ([#682](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/682), [#683](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/683))
+### Changed â€” Zeam and Cowrie sandbox payment attempts recorded ([#682](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/682), [#683](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/683))
 
 - Checked 2026-11-24 whether a testnet or sandbox payment is possible through `zeam` and
   `ng-cowrie`. It is not: both stellar.toml files declare only the public network, both SEP-10
@@ -868,22 +894,22 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   have. No payment was attempted and no funds moved. The evidence is in
   each manifest's header and `status_note`.
 
-### Changed — the mainnet storage TTL entry criterion is recorded as met ([#698](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/698))
+### Changed â€” the mainnet storage TTL entry criterion is recorded as met ([#698](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/698))
 
-- `docs/mainnet-registry.md` §1 criterion 1 now says so with evidence instead of leaving the
+- `docs/mainnet-registry.md` Â§1 criterion 1 now says so with evidence instead of leaving the
   reader to check: #245 was fixed by [#447](https://github.com/corridor-in-a-box/corridor-in-a-box/pull/447)
   (merged 2026-10-18). The entry names what extends storage on every write
   (`extend_instance`/`extend_record` in the registry, `extend_instance`/`extend_entry` in the
-  attester, plus the permissionless `registry.bump`) and the four `cargo test` cases — run by
-  CI's `contracts` job — that measure the lifetime, so the criterion can be re-checked rather
+  attester, plus the permissionless `registry.bump`) and the four `cargo test` cases â€” run by
+  CI's `contracts` job â€” that measure the lifetime, so the criterion can be re-checked rather
   than re-asserted. It also records the limit: `bump` keeps a live entry alive, it cannot revive
   one already archived.
 
-### Added — categorize stellar.toml fetch failure reasons ([#662](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/662))
+### Added â€” categorize stellar.toml fetch failure reasons ([#662](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/662))
 
 - The probe records a categorized `tomlFailureReason` (`dns`, `timeout`, `http_<status>`, `tls`, or `parse`) when fetching an anchor's `stellar.toml` fails, distinguishing network/DNS unreachable hosts, timeouts, TLS failures, HTTP errors, and malformed responses.
 
-### Added — conformance test kit for planners ([#616](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/616))
+### Added â€” conformance test kit for planners ([#616](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/616))
 
 - `@corridor/router/testing` exports `describePlannerContract`, `checkPlannerContract` and
   `expectPlannerContract`: the planner rules as executable cases (an unattested option is never
@@ -893,14 +919,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `tests/planner-contract.test.ts` runs the suite over a stub planner and asserts it fails a planner
   that breaks each rule.
 
-### Added — wallet route manifest shape ([#646](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/646))
+### Added â€” wallet route manifest shape ([#646](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/646))
 
 - `protocol: wallet` destinations: the corridor declares `asset`, `asset_issuer` (optional), `settlement.network`
   and a `home_domain`; each `PaymentIntent` supplies the recipient `wallet` (`account`, optional `memo`/`memoType`),
   validated by `WalletDestinationSchema`. Schema and validation only: a wallet lane is reported `not-runnable`
   because the engine cannot execute one yet, and `corridor plan` is unchanged.
 
-### Added — routing choice in the audit trail (#628)
+### Added â€” routing choice in the audit trail (#628)
 
 - `RouteDecision` takes an optional `ranking` (`OptionRanking` of `RankedOption`s in
   `@corridor/router`). The engine records the chosen option, its RFC 0004 price label
@@ -910,13 +936,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   recorded. Without a ranking the receiving adapter is recorded as the only option.
   See `docs/route-resolver.md#recording-the-choice`.
 
-### Added — `RouteRequest`, `RoutePolicy`, `PriceLabel`, `RouteOption` and `RoutePlanner` types ([#603](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/603))
+### Added â€” `RouteRequest`, `RoutePolicy`, `PriceLabel`, `RouteOption` and `RoutePlanner` types ([#603](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/603))
 
 - `@corridor/router` exports `RouteRequest`, `RoutePolicy`, `PriceLabel`, `RouteOption` and
   `RoutePlanner` (`packages/router/src/planner.ts`), matching the route planner interface sketch
-  in `docs/rfcs/0004-smart-router.md` §1 with TSDoc on every type and field.
+  in `docs/rfcs/0004-smart-router.md` Â§1 with TSDoc on every type and field.
 
-### Added — the sender's chosen route on `POST /payments` ([#618](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/618))
+### Added â€” the sender's chosen route on `POST /payments` ([#618](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/618))
 
 - `POST /payments` accepts an optional HMAC-SHA256-signed `routeOption`: the corridor,
   receiving anchor, protocol, price label and, for a `locked` option, the quote the sender
@@ -929,25 +955,25 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   `INVALID_SIGNATURE` (400), `EXPIRED` (409), `MISMATCH` or `INVALID_LOCKED_QUOTE` (422).
   It is documented in the OpenAPI spec, the HTTP API docs page and `docs/operations.md`.
 
-### Changed — estimated-price defaults follow RFC 0004 D3 ([#610](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/610))
+### Changed â€” estimated-price defaults follow RFC 0004 D3 ([#610](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/610))
 
 - `buildEstimatedOption` now defaults to a 50 bps margin (was 100) and drops a candidate unless it has
   at least 100 samples (was 20) in the window and at least 7 days of history. The new
   `minEstimateSpanDays` policy field sets that minimum, measured as now minus the oldest usable
   sample across the whole history, not inside the window. A dropped outcome now carries `minSpanDays`.
 
-### Added — indicative price from SEP-38 `GET /price` ([#609](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/609))
+### Added â€” indicative price from SEP-38 `GET /price` ([#609](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/609))
 
 - `fetchIndicativePrice()` in `@corridor/router` reads an anchor's SEP-38 `GET /price` when it
   offers no firm quote and returns an option labelled `indicative`. SEP-38 `price` is sell units
-  per one buy unit, so the destination amount is `buy_amount` (or `sell ÷ total_price` when the
+  per one buy unit, so the destination amount is `buy_amount` (or `sell Ã· total_price` when the
   anchor leaves it out), `rate` is buy per sell, and an answer whose
-  `total_price × buy_amount` misses `sell_amount` is refused.
+  `total_price Ã— buy_amount` misses `sell_amount` is refused.
 - Its ranking amount, `cautiousDestAmount`, is discounted by `estimateMarginBps`, 50 bps by
   default (RFC 0004 D3), so an indicative option ranks below a firm one at the same raw rate.
   `applyEstimateMargin()` and `DEFAULT_ESTIMATE_MARGIN_BPS` are exported alongside it.
 
-### Added — onboarding exporter for the self-hosted reference anchor ([#640](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/640))
+### Added â€” onboarding exporter for the self-hosted reference anchor ([#640](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/640))
 
 - `referenceAnchorExporter` is the first real `OnboardingExporter` (#639). It maps the shared
   `BusinessProfile` onto the SEP-12 fields the SDF Anchor Platform reference server
@@ -962,7 +988,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `toAlpha3()` in `@corridor/probe` converts the alpha-2 codes its country table holds to
   alpha-3.
 
-### Added — `corridor profile validate` ([#638](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/638))
+### Added â€” `corridor profile validate` ([#638](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/638))
 
 - `corridor profile validate <file.json> [--json]` checks a sending business's company profile
   against the v0 JSON schema from #637 (`schemas/company-profile.v0.schema.json`), compiled with
@@ -972,7 +998,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - The CLI exports a `CompanyProfile` type for the v0 profile, and its tests run against the
   example profile in `schemas/examples/company-profile.v0.json`.
 
-### Added — resume-safe route pinning ([#625](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/625))
+### Added â€” resume-safe route pinning ([#625](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/625))
 
 - `PinnedRouteResolver` in `@corridor/router` resolves a run only to the receiving anchor
   stored on it (`receivingDomain`, optional `routeProtocol`), so a resumed run never picks a
@@ -984,14 +1010,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   `home_domain` alone, which would attest one anchor while the adapter still called the
   other's endpoints.
 
-### Added — a custody statement ([#707](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/707))
+### Added â€” a custody statement ([#707](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/707))
 
 - `docs/custody.md` says in one place that the project never holds funds or a key that can
   move them: who holds the money at each step of a payment, the one key on the money path and
   who holds it, what the project does and does not do, and the keys it does hold (attester,
   registry admin, testnet CI seeds), none of which can move money. Linked from the README.
 
-### Added — onboarding exporter framework ([#639](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/639))
+### Added â€” onboarding exporter framework ([#639](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/639))
 
 - `@corridor/adapter-kit` exports a minimal `BusinessProfile`, the `OnboardingExporter`
   interface and `createExporterRegistry()`, which rejects malformed and duplicate ids. An
@@ -999,20 +1025,20 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   `examples/onboarding/example-receiver-exporter.ts` is a reference exporter, and
   `docs/onboarding-exporters.md` explains how to add one.
 
-### Added — SEP-10 lane check with the business's own key ([#631](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/631))
+### Added â€” SEP-10 lane check with the business's own key ([#631](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/631))
 
 - `checkLane(corridor, { signer, fetchImpl?, timeoutMs? })` in `@corridor/router` runs
   a real SEP-10 challenge/response against the corridor's receiving anchor with the
   business's own signer and reports `open` (a JWT was issued), `closed` (the anchor
   answered 401 or 403) or `unknown` (no `web_auth` endpoint, timeout, 5xx, malformed
   response). A 400 stays `unknown`: it can mean our own malformed challenge, not an
-  onboarding refusal. The check moves no money and returns no JWT — the credential is
+  onboarding refusal. The check moves no money and returns no JWT â€” the credential is
   discarded, never logged or reported.
 - `tests/lane-check.test.ts` drives stub anchors that accept and refuse the signed
   challenge, plus server-error, unreachable and no-endpoint cases; it also asserts the
   JWT never reaches the result. Design context in `docs/rfcs/0004-smart-router.md`.
 
-### Added — error screens for the testnet send app ([#691](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/691))
+### Added â€” error screens for the testnet send app ([#691](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/691))
 
 - `web/components/SendErrorState.tsx` renders a screen for each way a payment cannot go ahead: no routes,
   every route dropped (listing each route and its reason), the locked price expired, and the payment failed.
@@ -1020,7 +1046,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   anchor URLs and upstream response bodies in the raw message are never shown.
 - `tests/web-send-errors.test.ts` covers each state.
 
-### Added — live crash-resume scenario against the reference anchor ([#677](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/677))
+### Added â€” live crash-resume scenario against the reference anchor ([#677](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/677))
 
 - `pnpm verify:crash-resume` kills the service with `SIGKILL` after the payment has settled on
   testnet, restarts it on the same Postgres and requires the run to reach `completed` with the
@@ -1028,7 +1054,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - The `reference-crash-resume` workflow runs it daily and on demand, writes the result to the
   job summary and uploads the service and anchor logs on failure.
 
-### Added — a schema for `contracts/deployments.json` and the testnet upgrade record ([#701](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/701))
+### Added â€” a schema for `contracts/deployments.json` and the testnet upgrade record ([#701](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/701))
 
 - `contracts/deployments.schema.json` describes deployments and upgrades (wasm hash, transaction
   hash, date and ledger). `public` stays valid with null addresses, and a network that records a
@@ -1037,7 +1063,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   attester. The hashes were read from the testnet ledger, not estimated.
 - `tests/deployments.test.ts` validates the file and checks that missing or malformed fields fail.
 
-### Changed — `testanchor-sep6` records its blocked payout attempt ([#649](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/649))
+### Changed â€” `testanchor-sep6` records its blocked payout attempt ([#649](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/649))
 
 - `corridors/testanchor-sep6.corridor.yaml` now records the 2026-11-22 payout attempt: a funded
   testnet account passed SEP-10 and SEP-12 and opened SEP-6 withdrawal
@@ -1047,7 +1073,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   is the SEP-24 reference UI, whose business-server calls return 401 for the SEP-6 token.
   No `proof:` block was added, because no payout completed.
 
-### Fixed — stale documentation and comments
+### Fixed â€” stale documentation and comments
 
 - Docs said no transition enters `refund_pending` and that `refunded` is reachable only when
   nothing settled. The engine does enter it (after a payment has gone out and the anchor
@@ -1066,7 +1092,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   what the firm-quote-only adapter actually does. The `sep6` no-quote-server message changed
   accordingly.
 
-### Added — a pilot readiness checklist ([#703](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/703))
+### Added â€” a pilot readiness checklist ([#703](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/703))
 
 - `docs/pilot-readiness.md` is the list a licensed sending partner works through before a
   first real payment and while a pilot runs: who is responsible for what (the partner holds
@@ -1076,7 +1102,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   signs with a raw seed and has no KMS option, and how to canary without taking the
   distribution account's key out of the vault. Linked from the runbook.
 
-### Added — every library package builds to `dist/` with type declarations ([#262](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/262))
+### Added â€” every library package builds to `dist/` with type declarations ([#262](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/262))
 
 - Each `@corridor/*` package has a `tsup.config.ts` and a `build` script emitting ESM plus
   `.d.ts`, conditional `exports` (`types`, `source`, `import`) and `"files": ["dist"]`, so
@@ -1090,7 +1116,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   script. With this, `scripts/release-check.ts` no longer refuses a release for exporting
   TypeScript source.
 
-### Added — an OpenAPI 3.1 spec for `@corridor/service`, tested against `route()` ([#264](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/264))
+### Added â€” an OpenAPI 3.1 spec for `@corridor/service`, tested against `route()` ([#264](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/264))
 
 - `packages/service/openapi.yaml` describes every route (`/healthz`, `/readyz`, `/metrics`,
   `POST /payments`, `GET /payments/{key}`, the SEP-31 callback), the request and response
@@ -1101,13 +1127,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   fails if a route returns a shape the spec does not allow, or an error code or status goes
   undocumented. CI also lints the document with Redocly.
 
-### Added — coverage thresholds in CI ([#280](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/280))
+### Added â€” coverage thresholds in CI ([#280](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/280))
 
 - `pnpm test:coverage` (`@vitest/coverage-v8`) enforces global floors and stricter ones
   for `engine/src/{run,verbs,state,idempotency}.ts` and `types/src/money.ts`; CI's `build`
   job runs it and uploads `coverage/lcov.info`. The numbers are in `CONTRIBUTING.md`.
 
-### Added — a testnet / mainnet switch on the dashboard ([#700](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/700))
+### Added â€” a testnet / mainnet switch on the dashboard ([#700](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/700))
 
 - The dashboard's attested anchors sit behind a Testnet / Mainnet switch. Each network is
   read from its own registry over its own RPC (`fetchAttestations(network)`), and
@@ -1126,12 +1152,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   each read goes to its own RPC and contract, and that one network being down does not blank
   the other.
 
-### Added — attester, full hash and explorer links on `AnchorCard` ([#290](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/290))
+### Added â€” attester, full hash and explorer links on `AnchorCard` ([#290](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/290))
 
 - The web card links the attested ledger and the attester to stellar.expert for the
   registry's network and shows the full toml sha256 with a copy button.
 
-### Added — a Dockerfile for the service, published to GHCR on release ([#271](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/271))
+### Added â€” a Dockerfile for the service, published to GHCR on release ([#271](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/271))
 
 - `Dockerfile` (multi-stage, `node:22-slim`, `USER node`, `HEALTHCHECK` on `/healthz`,
   `EXPOSE 8080`, read-only `corridors/`) and `.dockerignore` (no `.env*`, `web/`,
@@ -1142,7 +1168,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   provenance and an SBOM, after the same smoke test. Actions pinned by SHA.
 - Not yet run on a Docker daemon by the author; the CI `docker` job is the first build.
 
-### Added — five Asia-Pacific anchors in the fleet ([#666](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/666))
+### Added â€” five Asia-Pacific anchors in the fleet ([#666](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/666))
 
 - `contracts/anchors.json` gains `audd.digital` (Novatti's AUDD, Australia),
   `cebuanalhuillier.com` (Cebuana, Philippines), `perahub.com.ph` (PeraHub, Philippines),
@@ -1156,7 +1182,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   directory lists for them is unverified. No corridor manifest is added.
 - `docs/mainnet-registry.md` restates the fee budget for a 24-anchor fleet.
 
-### Added — `@corridor/otel`, OpenTelemetry adapters for `Metrics` and `Logger` ([#273](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/273))
+### Added â€” `@corridor/otel`, OpenTelemetry adapters for `Metrics` and `Logger` ([#273](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/273))
 
 - New package `@corridor/otel`: `otelMetrics(meter)` (counter per name for `increment`,
   millisecond histogram for `timing`, tags as attributes) and `otelLogger(logger)`
@@ -1164,9 +1190,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   supported). `@opentelemetry/api` and `api-logs` are peer dependencies; the engine imports
   nothing from OpenTelemetry.
 - `tests/otel.test.ts` uses the SDK's `InMemoryMetricExporter` and asserts counter and
-  histogram values after an `execute()` run. Wiring example in `docs/operations.md` §7.
+  histogram values after an `execute()` run. Wiring example in `docs/operations.md` Â§7.
 
-### Added — the registry stores each anchor's SEP-31 receive limits ([#669](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/669))
+### Added â€” the registry stores each anchor's SEP-31 receive limits ([#669](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/669))
 
 - The probe records the `min_amount` and `max_amount` a SEP-31 `/info` response states
   beside each receive asset (`ProbeResult.receiveLimits`), the attester writes them
@@ -1187,7 +1213,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   registry, then the attester, to start recording. Decision 6 in `docs/registry-metadata.md`
   has the reasoning.
 
-### Added — AWS KMS and Google Cloud KMS `ExternalSigner`s ([#277](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/277))
+### Added â€” AWS KMS and Google Cloud KMS `ExternalSigner`s ([#277](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/277))
 
 - `AwsKmsSigner` (`ECC_NIST_EDWARDS25519`, `ED25519_SHA_512`, `MessageType: RAW`) and
   `GcpKmsSigner` (`EC_SIGN_ED25519`, hash in `data`) in `@corridor/stellar`, also at the
@@ -1199,9 +1225,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - Tested with fake clients that sign with a real local ed25519 key, through
   `assertSignerProducesValidSignatures`.
 
-### Added — the threat model covers the route planner ([#704](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/704))
+### Added â€” the threat model covers the route planner ([#704](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/704))
 
-- `docs/threat-model.md` gains the trust boundary "3.4 Planner ↔ Price Sources, Route Options
+- `docs/threat-model.md` gains the trust boundary "3.4 Planner â†” Price Sources, Route Options
   and Lane Checks": 27 threats across the rate history, route options and lane checks, among
   them a manipulated price source, a tampered route option and a stale lane check. Each names
   the code on `main` that already answers it or the issue that will. The attester boundary
@@ -1212,7 +1238,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   symbol or file is gone, an issue reference has no link, or a threat is left with neither a
   mitigation nor an issue.
 
-### Added — one tag releases every public package ([#263](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/263))
+### Added â€” one tag releases every public package ([#263](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/263))
 
 - `.github/workflows/release-packages.yml`: a `vX.Y.Z` tag runs lint, typecheck, tests
   and `pnpm -r build`, publishes every public package with provenance, and creates a
@@ -1223,15 +1249,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   `scripts/changelog-section.ts` extracts the release notes. Both are unit-tested.
 - "Releasing" checklist in `CONTRIBUTING.md`. Cutting the first tag is a maintainer action.
 
-### Added — the wave-11 plan in `ROADMAP.md` ([#708](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/708))
+### Added â€” the wave-11 plan in `ROADMAP.md` ([#708](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/708))
 
-- A new section, "Wave 11 — the smart router and the road to mainnet", in seven workstreams:
+- A new section, "Wave 11 â€” the smart router and the road to mainnet", in seven workstreams:
   smart router, rate history, lane checks, onboarding, more anchors and route types, proof on
   testnet, and mainnet steps. Its 25 items link all 127 open issues of the wave, each one once.
 - Five older open items now name the wave-11 issue that carries them forward. One open item,
   the SCF grant proposal, has no issue in the tracker and keeps its link to the draft.
 
-### Added — property tests for the registry contract ([#283](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/283))
+### Added â€” property tests for the registry contract ([#283](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/283))
 
 - `contracts/registry/src/prop_test.rs` (dev-dependency `proptest`, 48 cases per
   property, no regression files) checks: `serves_sep31` / `serves_sep6` are true iff the
@@ -1243,7 +1269,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - Adding `proptest` moved `cc` (1.4.2 to 1.5.1) and `find-msvc-tools` in
   `contracts/Cargo.lock`; both are build-time only.
 
-### Added — seeded property tests for the service body and the manifest loader ([#282](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/282))
+### Added â€” seeded property tests for the service body and the manifest loader ([#282](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/282))
 
 - `tests/service-properties.test.ts` and `tests/manifest-properties.test.ts` run 600
   generated cases per property, with no dependency (`tests/helpers/seeded.ts`). A
@@ -1255,7 +1281,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   oversized and poisoned fields and for YAML aliases; any `ok:true` result satisfies
   the schema invariants and parses to itself again.
 
-### Added — `pnpm mock:anchor`, a scriptable mock SEP-31 anchor ([#299](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/299))
+### Added â€” `pnpm mock:anchor`, a scriptable mock SEP-31 anchor ([#299](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/299))
 
 - `examples/mock-anchor/server.ts` serves SEP-1, SEP-10, SEP-12, SEP-31 and SEP-38
   over `node:http` with no new runtime dependency, and reproduces anchor misbehaviour
@@ -1266,7 +1292,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   and reports it UNVERIFIED, as it should for a fictional lane.
 - `tests/mock-anchor.test.ts` drives `execute()` through every scenario.
 
-### Added — `pnpm create:adapter` ([#204](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/204))
+### Added â€” `pnpm create:adapter` ([#204](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/204))
 
 - `pnpm create:adapter --id <slug> [--dir <path>]` scaffolds a custom `AnchorAdapter`
   package: `package.json`, an adapter whose verbs all fail "not implemented", a
@@ -1275,7 +1301,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
   never overwritten. `tests/create-adapter.test.ts` generates into a temp dir and
   type-checks the result.
 
-### Added — richer `SourceAnchorAdapter` port and mock ([#215](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/215))
+### Added â€” richer `SourceAnchorAdapter` port and mock ([#215](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/215))
 
 - `SourceAnchorAdapter` (which the engine already used for source funding) gains
   optional `name`, `capabilities()`, `quoteDeposit()` and an optional `{ account }`
@@ -1285,7 +1311,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - `createMockSourceAdapter` takes `name`, `pendingPolls`, `failOpen` and
   `instructions`, and is unit-tested in `tests/adapter-kit.test.ts`.
 
-### Added — `RedisTokenBucket`, a fleet-wide rate limiter ([#270](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/270))
+### Added â€” `RedisTokenBucket`, a fleet-wide rate limiter ([#270](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/270))
 
 - `RedisTokenBucket` in `@corridor/service` implements `RateLimiter` against a
   structural `RedisLike`, so neither ioredis nor node-redis is a dependency. An
@@ -1295,7 +1321,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - Unit tests run the logic against a fake `RedisLike`; an opt-in integration test
   (`CORRIDOR_TEST_REDIS_URL`) runs the real script, and CI has a `redis:7` job.
 
-### Fixed — Prometheus exposition conformance (#274)
+### Fixed â€” Prometheus exposition conformance (#274)
 
 - Added HELP metadata to emitted metric families and changed timing metrics from
   incomplete millisecond summaries to parser-compatible histograms measured in
@@ -1307,7 +1333,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - Added parser-based regression coverage for family types, HELP text, histogram
   buckets, aggregation, and escaped labels.
 
-### Added — `PostgresAuditSink`: a durable, append-only audit trail ([#272](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/272))
+### Added â€” `PostgresAuditSink`: a durable, append-only audit trail ([#272](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/272))
 
 The audit trail used to live only in memory, so the service lost it on every
 restart, even when `DATABASE_URL` gave it Postgres.
@@ -1326,7 +1352,7 @@ restart, even when `DATABASE_URL` gave it Postgres.
 - The CI `integration-postgres` job now also runs
   `tests/integration/audit-pg.test.ts`.
 
-### Added — flaky-test quarantine (2026-10-21)
+### Added â€” flaky-test quarantine (2026-10-21)
 
 A flaky test can be quarantined instead of deleted or silently skipped
 ([#284](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/284)):
@@ -1339,7 +1365,7 @@ A flaky test can be quarantined instead of deleted or silently skipped
   summary lists each quarantined test, its issue, and the outcome.
 - `tests/quarantine.test.ts` fails if a `quarantine()` call has no GitHub issue URL.
 
-### Maintenance — removed the unused `turbo.json`
+### Maintenance â€” removed the unused `turbo.json`
 
 - Turborepo was never installed or invoked: `pnpm typecheck` is one `tsc` pass
   and `pnpm test` is one `vitest run`. `turbo.json` and the `.turbo` entries in
@@ -1347,10 +1373,10 @@ A flaky test can be quarantined instead of deleted or silently skipped
   assumes there is task caching
   ([#285](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/285)).
 
-### Added — every service request carries an `X-Request-Id` into the logs and the audit trail ([#269](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/269))
+### Added â€” every service request carries an `X-Request-Id` into the logs and the audit trail ([#269](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/269))
 
 Engine logs and audit entries only carried `idempotencyKey` and `corridorId`,
-and the service neither assigned nor returned a request id — so an operator
+and the service neither assigned nor returned a request id â€” so an operator
 handed a `500` and a log file had no way to tie the two together.
 
 - `packages/service`: `server()` accepts an inbound `X-Request-Id` and echoes
@@ -1364,14 +1390,14 @@ handed a `500` and a log file had no way to tie the two together.
 - `packages/service`: a W3C `traceparent` is validated and passed through as a
   field on the response and on every log line (full tracing is a separate
   concern).
-- `packages/engine`: `ExecuteOptions.requestId` / `traceparent` scope the run —
+- `packages/engine`: `ExecuteOptions.requestId` / `traceparent` scope the run â€”
   `Logger.child(fields)` (new optional member, with `childLogger()` falling back
   to merging for third-party loggers) and `scopedAuditSink()` wrap the deps once,
   so _every_ emit site of a run inherits the id: transitions, the pre-settle
   gate detail, reconcile polls, halt notices. `AuditEntry` and `AuditDetail`
   gained optional `requestId` / `traceparent`.
 
-### Breaking — `StellarSettlementSubmitter` refuses mainnet unless it is opted in ([#275](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/275))
+### Breaking â€” `StellarSettlementSubmitter` refuses mainnet unless it is opted in ([#275](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/275))
 
 The "don't move real money by accident" check lived only in the example
 launchers (`examples/run-testnet.ts`, `examples/run-service.ts`,
@@ -1384,7 +1410,7 @@ straight from the manifest and signed whatever `settlement.network` said.
   corridor on a network that is not listed is refused with a non-retryable
   `SETTLEMENT_FAILED` before `loadAccount()`, so a refusal costs no sequence
   number, no signature and no transaction. **Embedders that settle on public
-  must now pass `allowedNetworks: ["testnet", "public"]`** — that is the whole
+  must now pass `allowedNetworks: ["testnet", "public"]`** â€” that is the whole
   point, but it is a breaking construction-time change.
 - `packages/stellar`: a `LocalKeypairSigner` (including one built from
   `signerSecret`) is refused on public unless `allowLocalSignerOnMainnet: true`
@@ -1392,7 +1418,7 @@ straight from the manifest and signed whatever `settlement.network` said.
   process is a testnet convenience, not a mainnet custody model.
 - `packages/stellar`: the Horizon endpoint's own `network_passphrase` is read
   from its root resource once, lazily, and compared with the corridor's
-  network — a testnet manifest pointed at a mainnet Horizon (or the reverse)
+  network â€” a testnet manifest pointed at a mainnet Horizon (or the reverse)
   is refused rather than signed. An endpoint that cannot be reached fails
   retryably; nothing was submitted, so retrying is safe. `fetchHorizonRoot` is
   the test seam; the check is skipped when a fake `horizonServer` is injected
@@ -1400,15 +1426,15 @@ straight from the manifest and signed whatever `settlement.network` said.
 - `examples/run-service.ts` and `examples/run-testnet.ts`: the submitter is
   constructed with `allowedNetworks` derived from `CORRIDOR_ALLOW_MAINNET=1`,
   so the launcher's opt-in and the signer's guard cannot drift apart.
-- `tests/stellar.test.ts`: public corridor without opt-in → refused with no
+- `tests/stellar.test.ts`: public corridor without opt-in â†’ refused with no
   `loadAccount` call; local signer on public refused even with the network
   allowed; explicit ack settles; endpoint/corridor passphrase mismatch refused
   (root read once); unverifiable endpoint retryable.
 
-### Added — `tests/service-http.test.ts`: the service transport, tested over a socket ([#281](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/281))
+### Added â€” `tests/service-http.test.ts`: the service transport, tested over a socket ([#281](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/281))
 
 `tests/service.test.ts` drives the pure `route()` in-process, which is the right
-way to test routing — but the transport in `server()` was mostly invisible to
+way to test routing â€” but the transport in `server()` was mostly invisible to
 it: JSON parsing, the lowercasing of inbound headers, `resolveClientIp()` /
 `trustProxy`, the content types written on the way out, and the catch-all that
 turns an unexpected throw into a 500. Only the two body-size cases went through
@@ -1416,18 +1442,18 @@ a real socket.
 
 - New black-box suite: mock adapters, mock submitter, a server on port 0, and
   assertions on status bytes, headers and response bodies. It covers POST
-  `/payments` → 200 and reading that key back, 401 without a key, a mixed-case
-  `Authorization` still authenticating, a cross-tenant `GET /payments/:key` →
+  `/payments` â†’ 200 and reading that key back, 401 without a key, a mixed-case
+  `Authorization` still authenticating, a cross-tenant `GET /payments/:key` â†’
   404, 429 after the token bucket drains, `/metrics` served as
   `text/plain; version=0.0.4` verbatim and unmetered, a forged
   `X-Forwarded-For` ignored by default and honoured under `trustProxy`, invalid
-  JSON → 400, and a rejecting store → 500 with the same server still answering
+  JSON â†’ 400, and a rejecting store â†’ 500 with the same server still answering
   the next request.
 - Servers are closed through `gracefulShutdown()` in `afterEach`, not
   `server.close()`, so nothing outlives the test.
 - 12 tests, ~0.3 s. No production code changed.
 
-### Fixed — `web/` reads corridor data and the state list from the repo, not hand copies ([#293](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/293))
+### Fixed â€” `web/` reads corridor data and the state list from the repo, not hand copies ([#293](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/293))
 
 `web/lib/corridors.ts` had hand-copied four of the six manifests and kept its
 own copy of `liveness()`, which still treated every lane as SEP-31. The
@@ -1445,10 +1471,10 @@ payment runner hand-listed the engine's states.
 - `tests/web-data.test.ts` and a CI step fail when the generated files are
   stale.
 
-### Fixed — `RegistryRouteResolver` checks the protocol the corridor declares, not SEP-31 ([#211](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/211))
+### Fixed â€” `RegistryRouteResolver` checks the protocol the corridor declares, not SEP-31 ([#211](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/211))
 
-The registry-backed resolver asked every lane the same question — "is this
-anchor attested as serving SEP-31?" — and refused any answer that was not yes.
+The registry-backed resolver asked every lane the same question â€” "is this
+anchor attested as serving SEP-31?" â€” and refused any answer that was not yes.
 A `protocol: sep6` corridor could therefore never clear the gate, and the
 tempting way to unblock it (adding the anchor to `allowUnattestedDomains`)
 would have quietly turned the evidence check off for that lane.
@@ -1460,7 +1486,7 @@ would have quietly turned the evidence check off for that lane.
   ("not attested as serving SEP-6 receive-side").
 - `packages/router`: `asAttestationSource()` adapts a source that only
   implements `servesSep31`, answering `false` for every other protocol rather
-  than guessing — a source that cannot speak for a protocol is not evidence
+  than guessing â€” a source that cannot speak for a protocol is not evidence
   that the anchor serves it. `AttestationSourceLike` is the union both shapes
   are accepted as, so an embedder that already wired a source up keeps working.
 - `packages/router`: a bespoke `custom:<id>` lane has no on-chain probe at all,
@@ -1479,7 +1505,7 @@ would have quietly turned the evidence check off for that lane.
   cannot wave a SEP-6 lane through. The existing cases run through the
   compatibility adapter.
 
-### Added — a worked example of a bespoke HTTP anchor adapter ([#206](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/206))
+### Added â€” a worked example of a bespoke HTTP anchor adapter ([#206](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/206))
 
 `examples/adapters/http-stub/` is a complete, runnable `AnchorAdapter` for an
 anchor that speaks a proprietary HTTP API instead of SEP-31. `HttpStubAdapter`
@@ -1500,11 +1526,11 @@ code: the engine needed no change to route through it, and
 `RegistryRouteResolver` still refuses it for want of an on-chain attestation
 probe unless the domain is explicitly allow-listed.
 
-### Fixed — the attester rejects a domain that is not in canonical form ([#246](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/246))
+### Fixed â€” the attester rejects a domain that is not in canonical form ([#246](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/246))
 
 `attest` checked only that a domain was non-empty and `<= 253` bytes, so the
-registry — which keys records by the raw string and appends every key to the
-bounded `Domains` list — accepted `Cowrie.Exchange`, `cowrie.exchange.` and
+registry â€” which keys records by the raw string and appends every key to the
+bounded `Domains` list â€” accepted `Cowrie.Exchange`, `cowrie.exchange.` and
 `https://cowrie.exchange/` as three permanent records for one anchor, each
 wasting one of 512 slots nobody can reclaim.
 
@@ -1520,33 +1546,33 @@ home domain is an origin, not a listener.
 account or simulates, so `pnpm attest` fails on the spelling instead of paying to
 be reverted on chain. The same list of spellings is pinned in
 `contracts/attester/src/test.rs` and `tests/domain.test.ts`;
-`docs/operations.md` §0 states the rule where a fleet entry is added.
+`docs/operations.md` Â§0 states the rule where a fleet entry is added.
 
-### Added — `describeResolverContract`: the RouteResolver contract, executable ([#260](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/260))
+### Added â€” `describeResolverContract`: the RouteResolver contract, executable ([#260](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/260))
 
 A private resolver is written outside this repo against the `RouteResolver`
 interface, and until now nothing shipped with it that could tell its author
-whether it honours the documented contract — `tests/router.test.ts` and
+whether it honours the documented contract â€” `tests/router.test.ts` and
 `tests/registry-resolver.test.ts` test the built-ins and are not reusable.
 
 `@corridor/router/testing` exports `describeResolverContract(name,
 makeResolver)`, which registers four cases: a decision carries a receiving
 anchor; the same intent twice yields the same anchor domain (resume safety);
 failure behaviour matches what the resolver documents, declared per resolver via
-`unresolvable` — `RegistryRouteResolver` refuses, `StaticRouteResolver` documents
+`unresolvable` â€” `RegistryRouteResolver` refuses, `StaticRouteResolver` documents
 that it trusts the manifest; and `split`, if present, sums to 1. The suite hands
 the factory the fixtures it will resolve, so a third party wires its fakes to the
 domains it is actually tested against.
 
 `checkResolverContract` returns the report without registering anything and
 `expectResolverContract` throws naming each failed clause, which is how
-`tests/router.test.ts` proves — with `it.fails` — that a deliberately broken
+`tests/router.test.ts` proves â€” with `it.fails` â€” that a deliberately broken
 resolver really fails the suite. Both built-ins and
 `examples/resolvers/allowlist-resolver.ts` run it; `docs/route-resolver.md`
 documents it for out-of-repo authors. vitest is a peer dependency of the
 `./testing` subpath only.
 
-### Added — observed receive assets and a declared country on registry records ([#242](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/242), design in [#241](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/241))
+### Added â€” observed receive assets and a declared country on registry records ([#242](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/242), design in [#241](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/241))
 
 The registry could already answer "does this anchor serve SEP-31", but not "what
 does it actually receive", which is the question a corridor is built around. Two
@@ -1582,14 +1608,14 @@ probe ran) and `country` is DECLARED (the anchor's own
   empty, when unrecorded), `getMeta` (null only for `NotFound`), `receivesAsset`,
   `getAnchor(domain, { meta: true })`, and `RegistryContractError`.
 - `pnpm attest` submits both halves per domain; `pnpm registry:read` prints
-  "not recorded" beside "nothing — asked and it accepts no asset" as two lines
+  "not recorded" beside "nothing â€” asked and it accepts no asset" as two lines
   that mean different things.
 
 The testnet contracts are not redeployed by this change: `upgrade()` needs the
 enrolled operator key, so `contracts/deployments.json` still records the wasm
 that is live, and the hashes change when that job runs.
 
-### Added — `justfile` for the day-to-day commands ([#288](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/288))
+### Added â€” `justfile` for the day-to-day commands ([#288](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/288))
 
 `install`, `check`, `contracts`, `web`, `pg-test`, `anchor-up` / `anchor-down` /
 `anchor-doctor`, `secret-scan` and `ci`, each calling the same commands
@@ -1597,12 +1623,12 @@ that is live, and the hashes change when that job runs.
 `pg-test` starts and removes the Postgres container CI gets from a service, and
 `just --list` documents every recipe. CONTRIBUTING.md now points at `just ci`.
 
-### Added — Zeam (South Africa) probed and added as the second VERIFIED lane ([#225](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/225))
+### Added â€” Zeam (South Africa) probed and added as the second VERIFIED lane ([#225](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/225))
 
-`corridors/zeam.corridor.yaml` — USD → ZAR over `mint.zeam.money`, probed
+`corridors/zeam.corridor.yaml` â€” USD â†’ ZAR over `mint.zeam.money`, probed
 2026-10-17 with `@corridor/probe`: SEP-10 signed a challenge and got a JWT,
 SEP-38 returned a firm quote, SEP-12 answered, and SEP-31 `/info` receives USDC
-(toml sha256 `92a309791b0eefff…`). Unlike Cowrie, Zeam publishes
+(toml sha256 `92a309791b0eefffâ€¦`). Unlike Cowrie, Zeam publishes
 `ANCHOR_QUOTE_SERVER`, so this lane keeps `fx.quote_source: sep38`.
 `contracts/anchors.json` now probes the domain on the scheduled attester job.
 
@@ -1610,10 +1636,10 @@ The payout currency is ZAR, not the KES the issue assumed: Zeam's toml anchors
 `ZARZ` (fiat ZAR) and `GBPZ`, and its Anchor Directory entry lists the
 Democratic Republic of the Congo, Malawi, South Africa, Zambia and Zimbabwe.
 
-### Added — `@corridor/sep6`: a SEP-6 withdrawal adapter on the same port ([#197](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/197))
+### Added â€” `@corridor/sep6`: a SEP-6 withdrawal adapter on the same port ([#197](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/197))
 
 `packages/sep6` implements `AnchorAdapter` for a `dest.protocol: sep6` corridor,
-so the engine's `quote → comply → open → settle → reconcile` run needs no
+so the engine's `quote â†’ comply â†’ open â†’ settle â†’ reconcile` run needs no
 changes to drive a SEP-6 anchor: `openTransaction` returns `stellar_payment`
 `instructions` (the anchor's `withdraw_anchor_account` and memo), and the
 on-chain leg still goes through `StellarPaymentStrategy`. The `/info` discovery
@@ -1625,17 +1651,17 @@ on-chain leg still goes through `StellarPaymentStrategy`. The `/info` discovery
   v4.3.0. The issue text named `POST /transactions/withdraw-exchange`, a path no
   version of the spec defines; verified live against
   `testanchor.stellar.org` (`TRANSFER_SERVER = https://testanchor.stellar.org/sep6`),
-  where GET returns 200 `{"id": …}` and POST returns "Request method 'POST' is
+  where GET returns 200 `{"id": â€¦}` and POST returns "Request method 'POST' is
   not supported".
 - Because that response carries no account, `openTransaction` follows up with
   exactly one authenticated `GET /transaction?id=` and reads
   `withdraw_anchor_account` / `withdraw_memo` / `withdraw_memo_type`. If the
   anchor still names no account the adapter refuses instead of returning an
-  empty address — non-retryable on purpose, since SEP-6 has no idempotent
+  empty address â€” non-retryable on purpose, since SEP-6 has no idempotent
   re-open and an automatic retry would initiate a second withdrawal.
 - The KYC-shaped answers are refusals, not instructions:
-  `non_interactive_customer_info_needed` → `KYC_REQUIRED` listing the fields,
-  `customer_info_status` denied → `KYC_REJECTED`, pending/unknown →
+  `non_interactive_customer_info_needed` â†’ `KYC_REQUIRED` listing the fields,
+  `customer_info_status` denied â†’ `KYC_REJECTED`, pending/unknown â†’
   `KYC_REQUIRED`. Matched on the body's `type` before the status code.
 - `SEP-10` auth is fail-closed and cached like `@corridor/sep31`, and
   `mapSep6Status` keeps the fail-open-to-polling discipline while adding
@@ -1647,11 +1673,11 @@ on-chain leg still goes through `StellarPaymentStrategy`. The `/info` discovery
   and `requestRefund` returns `REFUND_UNSUPPORTED` without a network call, as
   SEP-6 defines no sender-initiated refund.
 
-### Added — chaos suite: no money moves unless the gate passed ([#300](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/300))
+### Added â€” chaos suite: no money moves unless the gate passed ([#300](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/300))
 
-`tests/chaos.test.ts` injects one failure at a time into every step — route
+`tests/chaos.test.ts` injects one failure at a time into every step â€” route
 resolution, the four adapter verbs, all seven pre-settle gate checks,
-`gate.evaluate`, settle, reconcile — across `throw` / `retryable` /
+`gate.evaluate`, settle, reconcile â€” across `throw` / `retryable` /
 `non_retryable` / `timeout`, sweeping the three rollback policies where recovery
 differs. Per cell it asserts `submit()` was never reached when a step before
 settle failed, that money moved at most once and only after the last gate
@@ -1662,9 +1688,9 @@ adds no real waiting.
 
 Two tests record a documented discrepancy rather than papering over it: a throw
 from an adapter verb or from `submit()` is not caught by `run.ts`, so `execute()`
-rejects and the stored row stays non-terminal — only gate throws are fail-closed.
+rejects and the stored row stays non-terminal â€” only gate throws are fail-closed.
 
-### Fixed — dashboard accessibility pass (#295)
+### Fixed â€” dashboard accessibility pass (#295)
 
 - `/payments`: every label is associated with its control (`useId`), the refused-amount error is tied to the field with `aria-invalid` and `aria-describedby` and focus moves to it, and each step of the state machine carries its status as text, not only colour or opacity.
 - The outcome of a run is announced through a `role="status"` live region (one note while it runs, the result once known).
@@ -1675,10 +1701,10 @@ rejects and the stored row stays non-terminal — only gate throws are fail-clos
 ### Added
 
 - Engine dry-run mode (#298). `execute(intent, corridor, deps, { dryRun: true })` runs quote, comply, open and the pre-settle gate against the real anchor, then stops before `settling` without calling `SettlementSubmitter.submit()` or `findExisting()`. A run that passes the gate is persisted as `failed` with the new `DRY_RUN_COMPLETE` code. Its gate results go on the audit trail and in the error's `cause` (`DryRunReport`). The code is breaker-neutral and maps to HTTP 409. Exposed as `corridor canary --dry-run` (exit `0`; rejected with `--write`) and `--dry-run` on `pnpm example` / `pnpm testnet`. The opened SEP-31 transaction is never funded and expires on the anchor's side.
-- Dashboard freshness (#296). `fetchAttestations()` returns `readAt` and the RPC's `latestLedger`. The Attested anchors section shows "Read from <network> registry at <time> · ledger N · <age> ago · refreshes every 1 hour", with the age worked out in the browser and a warning style once it passes the revalidate window. Per-anchor staleness shows an approximate duration (~5 s/ledger) next to the ledger count.
+- Dashboard freshness (#296). `fetchAttestations()` returns `readAt` and the RPC's `latestLedger`. The Attested anchors section shows "Read from <network> registry at <time> Â· ledger N Â· <age> ago Â· refreshes every 1 hour", with the age worked out in the browser and a warning style once it passes the revalidate window. Per-anchor staleness shows an approximate duration (~5 s/ledger) next to the ledger count.
 - `mykobo.co` joins the attester anchor list in `contracts/anchors.json`. Its `stellar.toml` advertises SEP-6, SEP-24 and SEP-31, but the host it publishes for those APIs (`stellar.mykobo.co`) does not resolve, so the SEP-10 and SEP-31 probes fail and no corridor manifest is written. The probe outcome is recorded in the file's `$comment` (#226).
 
-### Added — QuoteProvider abstraction: SEP-38, adapter-native, and external pricing (#189)
+### Added â€” QuoteProvider abstraction: SEP-38, adapter-native, and external pricing (#189)
 
 - Introduces `Sep38QuoteProvider` and `AdapterQuoteProvider` implementing `QuoteProvider`.
 - Refactors `Sep31Adapter.requestQuote` to delegate to `Sep38QuoteProvider`.
@@ -1686,21 +1712,21 @@ rejects and the stored row stays non-terminal — only gate throws are fail-clos
 - Adds `EngineDeps.quoteProvider` allowing operators to inject custom quote providers or factories `(corridor, adapter) => QuoteProvider`.
 - Engine validates adapter capabilities when `quote_source: "native"` is configured and dispatches quoting to `AdapterQuoteProvider`.
 
-### Added — Engine: read adapter capabilities instead of assuming SEP-31 behaviour (#188)
+### Added â€” Engine: read adapter capabilities instead of assuming SEP-31 behaviour (#188)
 
 - Engine executes `checkCompatibility(corridor, caps, strategies)` before external adapter calls.
 - Adds `CAPABILITY_MISMATCH` to `CorridorErrorCode` (mapped to HTTP 422 in service layer and documented in API docs).
 - Fails execution with `CAPABILITY_MISMATCH` if corridor requires quotes (e.g. `sep38`) but adapter capabilities report `quotes: ["none"]`, or if adapter settlement capabilities are empty or have unsupported settlement kinds not covered by available settlement strategies.
 - Skips compliance / KYC step during execution and resume when adapter capabilities declare `kyc: "none"`.
 
-### Added — `OpenTransaction.instructions` discriminated union (#183)
+### Added â€” `OpenTransaction.instructions` discriminated union (#183)
 
 - Add `DepositInstructions` discriminated union (`stellar_payment`, `claimable_balance`, `adapter_settled`) to `@corridor/adapter-kit`.
 - Update `OpenTransaction` to carry `instructions: DepositInstructions` while retaining deprecated optional `depositAddress`, `memo`, and `memoType` fields and adding `toLegacy()` helper for single-release backward compatibility.
 - Update `Sep31Adapter` and `createMockAdapter` to return `instructions` with `kind: "stellar_payment"`.
 - Update `settle()` in `@corridor/engine` to switch on `instructions.kind` and fail closed (`SETTLEMENT_FAILED`, non-retryable) on unhandled instruction kinds before attempting payment submission.
 
-### Added — `--json` flag to `pnpm probe:anchor` (#232)
+### Added â€” `--json` flag to `pnpm probe:anchor` (#232)
 
 - Adds `--json` flag parsing to `examples/probe-anchor.ts` accepted in any argv position.
 - Suppresses banner and human logs when `--json` is supplied, streaming only the serialized JSON probe result to stdout.
@@ -1715,38 +1741,38 @@ derives `capabilities()` from it. The transfer verbs fail closed with
 `ANCHOR_UNAVAILABLE` until their issues land (#196, #197, #198). SEP-10 auth is
 deliberately not wired here; it waits on the shared client from #194.
 
-### Fixed — a resumed recovery run reports its real cause to the circuit breaker
+### Fixed â€” a resumed recovery run reports its real cause to the circuit breaker
 
 After a restart, a run resumed from `recovering` or `refund_pending` used to be
-judged by a synthesized `RECONCILE_MISMATCH` ("receiving transaction … was
+judged by a synthesized `RECONCILE_MISMATCH` ("receiving transaction â€¦ was
 refunded"), so the lane's stored `lastError` never showed what actually went
 wrong. The run's persisted `lastError` ("CODE: message") is now read back and
 used when its code is one the breaker already counts as a lane failure. Anything
 else (no `lastError`, one that does not parse, a neutral code) falls back to the
 old behaviour, so a resume is never judged more leniently than before.
 
-### Maintenance — remaining valid test fixtures declare `protocol: sep31`
+### Maintenance â€” remaining valid test fixtures declare `protocol: sep31`
 
 `canary-capped`, `limits`, `proven` and `stale-proof` now state their
 destination protocol explicitly, so parsing them no longer yields the legacy
 deprecation warning. `invalid.corridor.yaml` is left as it was, on purpose.
 
-### Added — pre-settle gate results are logged per check and copied into the audit trail ([#142](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/142))
+### Added â€” pre-settle gate results are logged per check and copied into the audit trail ([#142](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/142))
 
 Building on `AuditEntry.checks`, each gate check on the transition out of
-`verifying` is now also logged as `corridor.gate.check` — `info` when it
-passed, `warn` when it failed — and the audit entry takes a copy of the
+`verifying` is now also logged as `corridor.gate.check` â€” `info` when it
+passed, `warn` when it failed â€” and the audit entry takes a copy of the
 `checks` array, so a caller mutating its array afterwards cannot change what was
 recorded. `CheckResult.detail` is documented as PII-free: ids, amounts, asset
 codes, G-addresses and statuses only.
 
-### Added — Legacy flat SEP-31 dest endpoints: deprecation warning (#180)
+### Added â€” Legacy flat SEP-31 dest endpoints: deprecation warning (#180)
 
 - `parseCorridor` / `loadCorridor` now return `warnings: string[]` on success (additive; still assignable to `Outcome<Corridor>`).
 - A destination with no `protocol` (legacy flat SEP-31 endpoints) still parses as `sep31` and now yields a deprecation warning.
 - A destination with no `protocol` but a `transfer_server` or `base_url` endpoint is rejected with guidance to set `protocol: sep6` or `protocol: custom:<name>`.
 
-### Added — `fx.quote_source: external` path (#190)
+### Added â€” `fx.quote_source: external` path (#190)
 
 - `ExternalQuoteProvider` and `EngineDeps.externalQuote`: operators inject a
   pricing function for corridors with no SEP-38 server. Quotes are `firm: false`;
@@ -1757,7 +1783,7 @@ codes, G-addresses and statuses only.
   and the `QuoteProvider` interface. `capabilities()` is now required on
   `AnchorAdapter`, a breaking change for out-of-tree adapters.
 
-### Added — `AccountInspector` reads live reserve/fee and our payment history (2026-09-30)
+### Added â€” `AccountInspector` reads live reserve/fee and our payment history (2026-09-30)
 
 `AccountInspector` in `@corridor/stellar` is now the one read-only Horizon
 seam every chain-facing check reuses
@@ -1777,7 +1803,7 @@ seam every chain-facing check reuses
   "account does not exist"; an error whose message merely says "not found"
   is now a retryable failure.
 
-### Added — verify the settle payment on-chain before reconcile
+### Added â€” verify the settle payment on-chain before reconcile
 
 - New optional `EngineDeps.chainVerifier`. After `settled` (and on resume from
   `settled`) the engine re-checks the payment; a mismatch is a non-retryable
@@ -1788,24 +1814,24 @@ seam every chain-facing check reuses
 - Runs now record the `settlement` request so a resumed run can re-verify;
   Postgres stores add a nullable `settlement` column (added by `migrate()`).
 
-### Fixed — operations.md §1 step 4 described output a reader could never see (closes #129)
+### Fixed â€” operations.md Â§1 step 4 described output a reader could never see (closes #129)
 
 `docs/operations.md` step 4 instructed readers to run
 `pnpm cli plan corridors/reference.corridor.yaml` and said it "must report the lane
 runnable (no liveness warnings)". The reference corridor points at `localhost` and
-has no `endpoints_verified_at` by design — setting that field on a localhost manifest
-would be meaningless — so `plan` always prints `UNVERIFIED` plus a warning about
+has no `endpoints_verified_at` by design â€” setting that field on a localhost manifest
+would be meaningless â€” so `plan` always prints `UNVERIFIED` plus a warning about
 unconfirmed endpoints. Step 4 was therefore impossible to pass as written, which
 stopped readers dead.
 
 The step now shows the actual expected output and explains what the pre-flight is
 really checking: that the manifest parses (exit 0), that liveness is **not** `NOT
 RUNNABLE` (all required endpoint fields are present), and that it is **not**
-`✓ VERIFIED` (a localhost manifest reporting verified would be the lie to catch).
-The live readiness check — containers up, SEP-31 receiving, observer cursor in range
-— is `reference-anchor.sh doctor`, and the step now points there explicitly.
+`âœ“ VERIFIED` (a localhost manifest reporting verified would be the lie to catch).
+The live readiness check â€” containers up, SEP-31 receiving, observer cursor in range
+â€” is `reference-anchor.sh doctor`, and the step now points there explicitly.
 
-### Changed — anchor-side terminal failure after settle enters `refund_pending`
+### Changed â€” anchor-side terminal failure after settle enters `refund_pending`
 
 - Under `rollback: refund_sender`, when money has moved and the anchor reports a
   terminal failure, the run now goes `recovering -> refund_pending` and waits for
@@ -1814,7 +1840,7 @@ The live readiness check — containers up, SEP-31 receiving, observer cursor in
   `TransactionStatus` on the error's `cause` (`anchorTerminalStatus()`). Timeouts,
   stalls, the no-hash path and the `hold` / `manual` policies are unchanged.
 
-### Added — per-corridor reconcile cadence
+### Added â€” per-corridor reconcile cadence
 
 - Manifests can set `recovery.reconcile: { poll_seconds?, stall_polls? }`
   (`stall_polls: 0` disables stall detection). Resolution order is manifest,
@@ -1822,7 +1848,7 @@ The live readiness check — containers up, SEP-31 receiving, observer cursor in
   applies to resumed runs too. `liveness()` warns when
   `poll_seconds x stall_polls` is not below `timeout_seconds`.
 
-### Added — `source.protocol` declares how the sending side is reached (#182)
+### Added â€” `source.protocol` declares how the sending side is reached (#182)
 
 `source` now takes an optional `protocol`: `prefunded` (default; the operator
 already holds the bridge asset, needs only `name`/`asset`), `sep6` (requires
@@ -1839,7 +1865,7 @@ incidents, and each retry spends another fee to relearn the same fact. After
 `recovery.breaker.consecutive_failures` consecutive lane failures (default `3`)
 the corridor is **halted**: new payments are refused with `CORRIDOR_HALTED`
 (HTTP 503) before a run is created, so nothing reaches the anchor. A run already
-past settlement still reconciles and completes — a halt blocks new work, never
+past settlement still reconciles and completes â€” a halt blocks new work, never
 money the anchor is holding. A halt is sticky: only an explicit reset reopens it.
 
 - `@corridor/manifest`: optional `recovery.breaker.consecutive_failures`.
@@ -1859,13 +1885,13 @@ money the anchor is holding. A halt is sticky: only an explicit reset reopens it
   original settlement/reconcile cause), not when it parks in `refund_pending`.
 - Metrics: `corridor_breaker_tripped` (once per halt), `corridor_breaker_refused`
   (traffic turned away) and `corridor_breaker_reset`, each labelled `corridor`.
-  Opt-in — with no `deps.health` there is no gate, no state, and no series.
+  Opt-in â€” with no `deps.health` there is no gate, no state, and no series.
 - `corridor breaker status [corridorId]` and `corridor breaker reset <id>
---reason "…"`, reading the same `DATABASE_URL` the engine uses. The reason is
+--reason "â€¦"`, reading the same `DATABASE_URL` the engine uses. The reason is
   mandatory and stored with the OS user who ran it; there is no `--force`.
-- Runbook and alerting in `docs/operations.md` §7.
+- Runbook and alerting in `docs/operations.md` Â§7.
 
-### Added — `corridor canary` records a chain-verified proof in the manifest (2026-09-27)
+### Added â€” `corridor canary` records a chain-verified proof in the manifest (2026-09-27)
 
 `corridor canary <file> --amount <decimal> [--write]` drives one tiny real
 payment and, on `completed`, prints the `proof:` block it earned. With
@@ -1884,31 +1910,31 @@ inside `proof.max_age_days` (default 30). A stale proof drops the lane back to
 never promotes it. `canary_max_amount` (default `10.00` until recorded) caps
 future canaries. `proof` is optional, so every existing manifest still parses.
 
-### Added — corridor canary CLI command (#161) (2026-09-30)
+### Added â€” corridor canary CLI command (#161) (2026-09-30)
 
 Added `corridor canary <file.corridor.yaml> --amount <amount> [--network public]` CLI subcommand
 and shared wiring module (`@corridor/cli/wire`):
 
 - Drives one full, gated payment through the real stack (`Sep31Adapter`, `StellarSettlementSubmitter`, pre-settle gate, `RegistryRouteResolver`).
-- Refuses unless amount ≤ `proof.canary_max_amount` (defaults to `10.00`) and corridor liveness is at least `verified`.
+- Refuses unless amount â‰¤ `proof.canary_max_amount` (defaults to `10.00`) and corridor liveness is at least `verified`.
 - Requires `--network public` to run on mainnet; default refuses mainnet manifests.
 - Pre-settle gate (`balanceCheck`) verifies sender balances and reserve before on-chain settlement.
 - Engine: added optional `gate` to `EngineDeps` and evaluate before advancing to `settling`.
 - Manifest: added optional `proof.canary_max_amount` to `CorridorSchema`.
 - Reused wiring in both CLI canary subcommand and `examples/verify-corridor.ts`.
 
-### Docs — `web/README.md` matches the app again: three liveness states, six docs pages, own workspace root (#126) (2026-09-29)
+### Docs â€” `web/README.md` matches the app again: three liveness states, six docs pages, own workspace root (#126) (2026-09-29)
 
 `web/README.md` described the app it documents in three stale ways: it called the
 dashboard's build-time liveness "runnable / not runnable" when the dashboard has
-three states — `verified` / `unverified` / `not runnable`, and only `verified`
-counts as runnable — it listed five of the six shipped docs pages (omitting "Why
+three states â€” `verified` / `unverified` / `not runnable`, and only `verified`
+counts as runnable â€” it listed five of the six shipped docs pages (omitting "Why
 not Anchor Platform?"), and it called the app "not part of the pnpm workspace"
 although `web/` has been its own pnpm workspace root since #80
 (`web/pnpm-workspace.yaml`, with its own lockfile and its own CI job).
-Documentation only — no code, no behaviour change.
+Documentation only â€” no code, no behaviour change.
 
-### Added — Gate check: re-read receiver SEP-12 status and require ACCEPTED (#156) (2026-09-30)
+### Added â€” Gate check: re-read receiver SEP-12 status and require ACCEPTED (#156) (2026-09-30)
 
 Added `receiverKycCheck(adapter)` GateCheck (name `sep12.receiver`) in `@corridor/sep31`:
 
@@ -1917,7 +1943,7 @@ Added `receiverKycCheck(adapter)` GateCheck (name `sep12.receiver`) in `@corrido
 - For corridors without a `kyc_server`, passes with `detail: "no SEP-12 server"` so the audit trail clearly distinguishes unverified lanes from verified ones.
 - Added `PRESETTLE_RECEIVER_NOT_ACCEPTED` to `CorridorErrorCode` in `@corridor/types`.
 
-### Maintenance — ESLint 10 landed
+### Maintenance â€” ESLint 10 landed
 
 - `eslint` 10 landed in [#37](https://github.com/corridor-in-a-box/corridor-in-a-box/pull/37).
   The older deferred-upgrade note below records the state at the time; the
@@ -1926,23 +1952,23 @@ Added `receiverKycCheck(adapter)` GateCheck (name `sep12.receiver`) in `@corrido
   rather than a release comparison. The historical 0.1.0 section below remains
   unlinked until its release commit can be tagged.
 
-### Added — Pre-settle gate and corridor-halt error codes (#139) (2026-09-25)
+### Added â€” Pre-settle gate and corridor-halt error codes (#139) (2026-09-25)
 
 Added 9 dedicated pre-settle gate and circuit breaker error codes to `CorridorErrorCode`:
 
-- `PRESETTLE_ANCHOR_DRIFT` — live /info or stellar.toml no longer matches what was verified
-- `PRESETTLE_TX_MISMATCH` — the opened anchor transaction is not what we are about to pay
-- `PRESETTLE_DESTINATION_UNSAFE` — destination missing, no trustline, or not authorized
-- `PRESETTLE_INSUFFICIENT_FUNDS` — our balance cannot cover amount + fee + reserve
-- `PRESETTLE_QUOTE_WINDOW` — firm quote will not survive settle + confirm
-- `PRESETTLE_AMOUNT_OUT_OF_RANGE` — outside anchor or manifest min/max
-- `PRESETTLE_RECEIVER_NOT_ACCEPTED` — SEP-12 status is no longer ACCEPTED
-- `CORRIDOR_UNPROVEN` — amount above the canary cap on a non-PROVEN lane
-- `CORRIDOR_HALTED` — per-corridor circuit breaker is open
+- `PRESETTLE_ANCHOR_DRIFT` â€” live /info or stellar.toml no longer matches what was verified
+- `PRESETTLE_TX_MISMATCH` â€” the opened anchor transaction is not what we are about to pay
+- `PRESETTLE_DESTINATION_UNSAFE` â€” destination missing, no trustline, or not authorized
+- `PRESETTLE_INSUFFICIENT_FUNDS` â€” our balance cannot cover amount + fee + reserve
+- `PRESETTLE_QUOTE_WINDOW` â€” firm quote will not survive settle + confirm
+- `PRESETTLE_AMOUNT_OUT_OF_RANGE` â€” outside anchor or manifest min/max
+- `PRESETTLE_RECEIVER_NOT_ACCEPTED` â€” SEP-12 status is no longer ACCEPTED
+- `CORRIDOR_UNPROVEN` â€” amount above the canary cap on a non-PROVEN lane
+- `CORRIDOR_HALTED` â€” per-corridor circuit breaker is open
 
 Added helper `isPreSettleCode(code): boolean` in `@corridor/types` and mapped the error codes in `@corridor/service` HTTP router.
 
-### Added — `TransactionStatus` carries the anchor's expected amount, deposit account and memo (2026-09-26)
+### Added â€” `TransactionStatus` carries the anchor's expected amount, deposit account and memo (2026-09-26)
 
 `Sep31Adapter.getTransaction` read only `status`, `amount_in`,
 `amount_in_asset` and `refunds` off `GET /transactions/:id`, so the opened
@@ -1951,14 +1977,14 @@ transaction could not be cross-checked against the payment about to be sent.
 `TransactionStatus` now has optional `amountIn` (`Money`), `depositAddress`,
 `memo` and `memoType`, parsed from `amount_in`/`amount_in_asset`,
 `stellar_account_id`, `stellar_memo` and `stellar_memo_type`. As with
-`refunds`, each is read on its own and anything malformed — including a numeric
-`amount_in` — is omitted, never guessed; status classification is unchanged.
+`refunds`, each is read on its own and anything malformed â€” including a numeric
+`amount_in` â€” is omitted, never guessed; status classification is unchanged.
 `createMockAdapter` reports back what each opened transaction was given. The
 change is additive: other adapters may leave the fields undefined.
 
-### Changed — web/ migrated to Next.js 16 and TypeScript 7 (#85) (2026-09-02)
+### Changed â€” web/ migrated to Next.js 16 and TypeScript 7 (#85) (2026-09-02)
 
-`web/`'s `next` 15 → 16 bump landed in #11 as a dependency change only; the
+`web/`'s `next` 15 â†’ 16 bump landed in #11 as a dependency change only; the
 migration itself is now done. `web/tsconfig.json` sets the React automatic
 runtime and the generated route-type include that Next 16 mandates (it was being
 rewritten by `next build` on every run, leaving the checked-in file out of step
@@ -1966,16 +1992,16 @@ with what was compiled), and `web/next.config.ts` pins `outputFileTracingRoot`
 to the repo root so the workspace-root warning is gone with it. No application
 source changed.
 
-### Added — `reference-corridor` CI job runs a whole corridor (#75) (2026-09-02)
+### Added â€” `reference-corridor` CI job runs a whole corridor (#75) (2026-09-02)
 
 `.github/workflows/reference-corridor.yml` drives one payment through every leg
-— quote → comply → open → settle → reconcile → completed — against the Anchor
+â€” quote â†’ comply â†’ open â†’ settle â†’ reconcile â†’ completed â€” against the Anchor
 Platform reference stack, on its own schedule. `scripts/reference-anchor.sh
 doctor` and `pnpm verify:corridor` gate the job up front, so a missing or
 renamed prerequisite is reported in seconds rather than four minutes into a
 container.
 
-### Added — reconcile stall detection: `RECONCILE_STALLED` (HTTP 504) (#71) (2026-09-01)
+### Added â€” reconcile stall detection: `RECONCILE_STALLED` (HTTP 504) (#71) (2026-09-01)
 
 `reconcileUntil` can now tell an anchor that is slowly progressing apart from
 one whose observer is stuck on the same status. When `stallThreshold` is set
@@ -1986,23 +2012,23 @@ count, and recovers (refund / hold / give-up) instead of waiting out the whole
 corridor deadline. `RECONCILE_STALLED` maps to **HTTP 504** in
 `@corridor/service`, alongside `SETTLEMENT_TIMEOUT`.
 
-### Changed — every reconcile poll is logged and counted (#69) (2026-09-01)
+### Changed â€” every reconcile poll is logged and counted (#69) (2026-09-01)
 
 `reconcileUntil` was silent between "submitted" and "settled". The engine's
 injectable `Logger` and `Metrics` are now threaded through it, and each poll
 emits a `debug` log (`corridor.reconcile.poll` with `transactionId`,
-`status`, `poll` and `elapsedMs` — never full transaction bodies) plus a
+`status`, `poll` and `elapsedMs` â€” never full transaction bodies) plus a
 counter metric tagged with `corridor` and `status`. `LogLevel` gains
 `"debug"` for this.
 
-### Changed — `SETTLEMENT_TIMEOUT` carries poll count, elapsed, and first/last status (#70) (2026-09-01)
+### Changed â€” `SETTLEMENT_TIMEOUT` carries poll count, elapsed, and first/last status (#70) (2026-09-01)
 
 The timeout error used to name only the last observed status, which made a slow
 anchor indistinguishable from one that never updated. It now carries the poll
 count, elapsed milliseconds, and both the first and last observed status, and
 stays non-retryable so a timeout can never re-settle a payment.
 
-### Added — anchor-driven refunds on the `AnchorAdapter` port (#72) (2026-09-01)
+### Added â€” anchor-driven refunds on the `AnchorAdapter` port (#72) (2026-09-01)
 
 A payment credited to a third-party anchor cannot be reversed unilaterally
 on-chain, so refunds are modelled as an anchor-driven operation.
@@ -2011,22 +2037,22 @@ on-chain, so refunds are modelled as an anchor-driven operation.
 support refunds rejects with `REFUND_UNSUPPORTED`. The engine wiring that polls
 an anchor-driven refund is deliberately not part of this change.
 
-### Added — mock adapter can simulate refund outcomes (#77) (2026-09-01)
+### Added â€” mock adapter can simulate refund outcomes (#77) (2026-09-01)
 
 `MockAdapterOptions` gains a `refund` flag so tests can choose a branch: the
 anchor accepts and completes a refund, accepts and leaves it pending, or rejects
 it. Defaults are unchanged, so existing tests and engine behaviour are untouched.
 
-### Tests — live-anchor run asserts `completed`, not merely `settled` (#73) (2026-09-01)
+### Tests â€” live-anchor run asserts `completed`, not merely `settled` (#73) (2026-09-01)
 
 The SEP-31 live suite exercised SEP-10, SEP-38 and the conformance probes but
 never asserted the terminal state. A new env-gated case runs a full `execute()`
 for one payment and asserts the run reaches `completed` and that the trail
-contains `settled → reconciled → completed` in order. On failure it prints the
+contains `settled â†’ reconciled â†’ completed` in order. On failure it prints the
 stored state, trail, `lastError`, anchor transaction id and Stellar tx hash
 instead of a diff.
 
-### Tests — engine coverage for the refund path (#74) (2026-09-01)
+### Tests â€” engine coverage for the refund path (#74) (2026-09-01)
 
 `refundAndStop` had no tests of its own even though every branch in it runs
 after something has already gone wrong. Six new cases cover which terminal state
@@ -2034,15 +2060,15 @@ is reached, which reason is recorded, and whether the chain was touched. The
 anchor-driven `refund_pending` polling path stays uncovered until the engine
 wires it up.
 
-### Tests — crash-resume integration test never double-settles (#76) (2026-09-01)
+### Tests â€” crash-resume integration test never double-settles (#76) (2026-09-01)
 
 An env-gated integration test runs a payment to `completed`, simulates a crash
 by winding the persisted run back to `settled`, then resumes with the same
 idempotency key and asserts the run completes through
-`settled → reconciled → completed` with exactly one on-chain payment ever
+`settled â†’ reconciled â†’ completed` with exactly one on-chain payment ever
 submitted.
 
-### Changed — `web/` is its own pnpm workspace root (#80) (2026-09-01)
+### Changed â€” `web/` is its own pnpm workspace root (#80) (2026-09-01)
 
 Dependabot could never update `web/pnpm-lock.yaml`: with no workspace marker of
 its own, a resolver starting in `web/` walked up to the root workspace, saw
@@ -2050,14 +2076,14 @@ its own, a resolver starting in `web/` walked up to the root workspace, saw
 failed `ERR_PNPM_OUTDATED_LOCKFILE`. Adding `web/pnpm-workspace.yaml` makes
 `web/` a standalone workspace root.
 
-### Changed — dependency bumps (#78, #79, #81, #82, #11) (2026-09-01)
+### Changed â€” dependency bumps (#78, #79, #81, #82, #11) (2026-09-01)
 
 Dependabot bumps: `github/codeql-action` to v4.37.6 (#78), `@types/node` to
-^26.4.0 in `/web` (#79), `react-markdown` 9.1.0 → 10.1.0 in `/web` (#81),
-`lucide-react` 0.456.0 → 1.24.0 in `/web` (#82), and the `next` 15.5.19 →
+^26.4.0 in `/web` (#79), `react-markdown` 9.1.0 â†’ 10.1.0 in `/web` (#81),
+`lucide-react` 0.456.0 â†’ 1.24.0 in `/web` (#82), and the `next` 15.5.19 â†’
 16.3.3 bump in `/web` (#11, migration finished in #85).
 
-### Changed — attester rejections carry a typed contract error code (2026-09-24)
+### Changed â€” attester rejections carry a typed contract error code (2026-09-24)
 
 `AnchorAttester.attest` turned an attester-contract revert into a message such
 as "too soon: this domain was attested within the cooldown window (contract
@@ -2074,23 +2100,23 @@ contract itself rejected the attestation, the error carries its number as
 The error `code` and message text are unchanged, so existing callers keep
 working.
 
-### Breaking — Pre-settle gate mandatory by default with explicit named opt-out (2026-09-25)
+### Breaking â€” Pre-settle gate mandatory by default with explicit named opt-out (2026-09-25)
 
 The pre-settle gate is now mandatory before settlement execution. In `EngineDeps`, callers must supply either `gate: PreSettleGate` (e.g. `defaultSep31Gate()`) or explicitly opt out with `unsafeSkipPreSettleGate: true`. If neither is provided, `execute()` fails fast immediately with error code `ENGINE_MISCONFIGURED` before claiming the idempotency key (ensuring no run row is persisted).
 
 When opted out via `unsafeSkipPreSettleGate: true`, the engine passes through the `verifying` state, emits a warning log, and records a synthetic `gate.skipped` check on the transition audit entry. The `CompositeGate` runs checks concurrently, fail-closed, recording results on the `AuditEntry` and incrementing the `corridor.gate.check` metric.
 
-### Added — `verifying` state between `opened` and `settling` (2026-09-25)
+### Added â€” `verifying` state between `opened` and `settling` (2026-09-25)
 
 The engine moved straight from `opened` to `settling`, so a pre-settle gate done
-inside `opened` would have been invisible in the trail — `opened -> failed` could
-mean either "the anchor rejected the open" or "we refused to pay" — and it would
+inside `opened` would have been invisible in the trail â€” `opened -> failed` could
+mean either "the anchor rejected the open" or "we refused to pay" â€” and it would
 have run only once, while a retry re-entered `settling` after a backoff during
 which balances, quote validity and anchor status can all change.
 
 `verifying` makes the gate an auditable fact and, more importantly, an
 unskippable one. `settling` is now reachable ONLY from `verifying`, so a
-control-flow bug in `run.ts` cannot bypass it — the same "unreachable by
+control-flow bug in `run.ts` cannot bypass it â€” the same "unreachable by
 construction" argument the recovery states already make. `opened` and `retrying`
 lost their direct edges into `settling`; every attempt walks
 `opened -> verifying -> settling` on the first pass and
@@ -2099,17 +2125,17 @@ lost their direct edges into `settling`; every attempt walks
 state and engine wiring shipped with the pre-settle gate (#353); this entry adds
 the property tests that pin the invariant (#138).
 
-### Added — Gate check: balance covers amount, fee and minimum reserve (#151) (2026-09-25)
+### Added â€” Gate check: balance covers amount, fee and minimum reserve (#151) (2026-09-25)
 
 Added `balanceCheck(inspector, signerPublicKey, opts?)` GateCheck (name `chain.balance`) in `@corridor/stellar`:
 
-- Minimum reserve = `(2 + subentry_count + num_sponsoring − num_sponsored) × base_reserve`, computed strictly with `@corridor/types` decimal money helpers, never floats.
+- Minimum reserve = `(2 + subentry_count + num_sponsoring âˆ’ num_sponsored) Ã— base_reserve`, computed strictly with `@corridor/types` decimal money helpers, never floats.
 - Exposes `fee` from `StellarSettlementSubmitter` rather than duplicating `BASE_FEE`.
-- Refuses before signing unless bridge asset balance − selling liabilities ≥ amount, and XLM balance − selling liabilities − minimum reserve ≥ fee (plus amount when bridge asset is XLM).
+- Refuses before signing unless bridge asset balance âˆ’ selling liabilities â‰¥ amount, and XLM balance âˆ’ selling liabilities âˆ’ minimum reserve â‰¥ fee (plus amount when bridge asset is XLM).
 - Reports `PRESETTLE_INSUFFICIENT_FUNDS` with required vs available in `detail`.
 - Added `AccountInspector` read-only Horizon inspector and typed account facts in `@corridor/stellar`.
 
-### Security — soroban-sdk 25 → 27 clears GHSA-x57h-xx53-v53w (2026-08-31)
+### Security â€” soroban-sdk 25 â†’ 27 clears GHSA-x57h-xx53-v53w (2026-08-31)
 
 `contracts/Cargo.lock` pinned `stellar-xdr@25.0.0`, which carries a moderate
 advisory ([GHSA-x57h-xx53-v53w](https://github.com/advisories/GHSA-x57h-xx53-v53w):
@@ -2123,7 +2149,7 @@ that same vulnerable version, so neither `cargo update -p soroban-sdk` nor
 from soroban-sdk 26 onwards.
 
 `soroban-sdk` moves to `"27"` (resolving 27.0.6), which brings `stellar-xdr`
-27.0.0. **No contract source changed** — the 25 → 27 API surface used by these
+27.0.0. **No contract source changed** â€” the 25 â†’ 27 API surface used by these
 contracts is unchanged, and all 21 tests, `cargo fmt --check`, `cargo clippy
 --all-targets -D warnings` and the `wasm32v1-none` release build pass untouched.
 
@@ -2135,18 +2161,18 @@ only `soroban_sdk::String` host handles, never `stellar-xdr` directly, and never
 addresses matching a `main` build, but it needs the deployer key and is a
 maintainer decision rather than part of clearing the advisory.
 
-### Added — `pnpm verify:corridor` (2026-08-31)
+### Added â€” `pnpm verify:corridor` (2026-08-31)
 
 `pnpm verify:settle` proves the settle leg on live testnet. There was no
-equivalent for a whole corridor run — quote → comply → open → settle → reconcile
-→ completed — against the local reference server, so "does the full corridor
+equivalent for a whole corridor run â€” quote â†’ comply â†’ open â†’ settle â†’ reconcile
+â†’ completed â€” against the local reference server, so "does the full corridor
 work end to end" was a manual, undocumented procedure.
 
 `examples/verify-corridor.ts` drives one payment through every leg against the
 Anchor Platform reference server and exits non-zero unless the terminal state is
 `completed`. It is a gate rather than a capture: distinct exit codes let CI tell
 "the stack was not ready" from "the corridor ran and did not complete", and the
-trail is printed on both paths — reconstructed from the audit sink, so the
+trail is printed on both paths â€” reconstructed from the audit sink, so the
 FAILING run gets one too, which is the case worth reading.
 
 It fails early rather than hanging: `reference-anchor.sh doctor` runs before a
@@ -2154,35 +2180,35 @@ payment is opened, and the bridge asset is checked against the anchor's SEP-38
 `/info` (its own statement of what it will quote) so a wrong issuer is named up
 front instead of surfacing well after the quote. Every leg is pinned to the local
 reference server regardless of what the manifest says, and a `network: public`
-manifest is refused outright with no override — this runner drives payments at
+manifest is refused outright with no override â€” this runner drives payments at
 localhost, so mainnet here is always a mistake rather than a decision.
 
-### Added — `reference-anchor.sh doctor` (2026-08-31)
+### Added â€” `reference-anchor.sh doctor` (2026-08-31)
 
 When the reference anchor's observer falls behind, the symptom is a corridor run
 that reaches `settled`, polls for the whole of `recovery.timeout_seconds` and
-then fails with `SETTLEMENT_TIMEOUT` — minutes spent discovering something that
+then fails with `SETTLEMENT_TIMEOUT` â€” minutes spent discovering something that
 was knowable before the run started.
 
 `doctor` checks the stack up front and exits non-zero, naming the failing check,
 so it can gate a CI job or a `verify:corridor` run: every expected container is
 running, SEP-1 serves, SEP-31 `/info` advertises a non-empty receive list (the
 asset codes are printed, since "which asset can I receive today" is the question
-§1 tells you to ask), and the observer's cursor lag against Horizon.
+Â§1 tells you to ask), and the observer's cursor lag against Horizon.
 
 The lag is reported as a number of ledgers rather than a boolean, because the
 borderline cases are the ones worth seeing. It fails past
-`CURSOR_LAG_FAIL_LEDGERS`, defaulting to 180 — the default
+`CURSOR_LAG_FAIL_LEDGERS`, defaulting to 180 â€” the default
 `recovery.timeout_seconds` of 900s at testnet's ~5s close time, past which an
 observer cannot catch up to a fresh payment before the engine stops waiting.
 
-### Fixed — reference anchor started its observer on a stale cursor (2026-08-31)
+### Fixed â€” reference anchor started its observer on a stale cursor (2026-08-31)
 
 `scripts/reference-anchor.sh up` started the Stellar observer with whatever
 cursor was already in the platform DB. When that cursor was behind the ledger
 the settle leg landed in, the observer never matched the incoming payment and
 the transaction sat at `pending_sender` until the engine gave up with
-`SETTLEMENT_TIMEOUT` — the one full-stack attempt so far failed exactly this
+`SETTLEMENT_TIMEOUT` â€” the one full-stack attempt so far failed exactly this
 way, and it read as an engine bug rather than the harness bug it was.
 
 The cursor is not a config value: Anchor Platform 2.x keeps it in the platform
@@ -2203,7 +2229,7 @@ that all turned out to matter:
   the position a previous run left behind.
 
 `START_LEDGER`, `CURSOR_MARGIN_LEDGERS` and `HORIZON_URL` override the
-behaviour; see the script header and `docs/operations.md` §1.
+behaviour; see the script header and `docs/operations.md` Â§1.
 
 Two further fixes in the same path, both of which made the above unverifiable
 until they were dealt with:
@@ -2216,29 +2242,29 @@ until they were dealt with:
   this script has never created, so a failed `up` printed nothing useful. It
   reads `ap-sep` now.
 
-### Fixed — refunded runbook implied a reversal that never happens (2026-08-29)
+### Fixed â€” refunded runbook implied a reversal that never happens (2026-08-29)
 
 `docs/operations.md`'s `refunded` section said the engine "reversed (or had
 nothing to reverse)" the payment. With the real `StellarSettlementSubmitter`
-the engine never reverses anything — `refund()` always fails and the run
-escalates to `held` — so `refunded` is reachable only when no on-chain payment
+the engine never reverses anything â€” `refund()` always fails and the run
+escalates to `held` â€” so `refunded` is reachable only when no on-chain payment
 ever went out. The old wording could send an operator away satisfied while
 money sat with an anchor. The section now states the precondition plainly
-(`stellar_tx_hash` must be unset; if set, treat as `held` and file a bug —
+(`stellar_tx_hash` must be unset; if set, treat as `held` and file a bug â€”
 and an unset hash is the engine's belief, not proof: on an ambiguous
 submission, verify against Horizon before declaring the sender whole), the
-"why there is no automated refund" reasoning — on-chain reversal impossible,
-and SEP-31 offering the sender no refund endpoint — appears once in full and
+"why there is no automated refund" reasoning â€” on-chain reversal impossible,
+and SEP-31 offering the sender no refund endpoint â€” appears once in full and
 is linked from the `held`/`refunded` sections, and the `held` steps say
 "contact the anchor" outright instead of gesturing at a refund flow that has
 no API. ROADMAP's refund item gets the same precision.
 
-### Added — SEP-31 refund initiation fails closed with `REFUND_UNSUPPORTED` (2026-08-29)
+### Added â€” SEP-31 refund initiation fails closed with `REFUND_UNSUPPORTED` (2026-08-29)
 
 SEP-31 defines no sender-initiated refund endpoint: a refund is a decision the
 receiving anchor makes on its own side, only reported back through the
 transaction record's `refunds` object. So `Sep31Adapter.requestRefund()` is
-now an explicit, documented fail-closed — it returns the new non-retryable
+now an explicit, documented fail-closed â€” it returns the new non-retryable
 `REFUND_UNSUPPORTED` error code without touching the network, and the message
 points at the out-of-band runbook path instead. Anything else would be a
 bespoke, anchor-specific endpoint dressed up as protocol conformance; anchors
@@ -2252,26 +2278,26 @@ refusal message now points at the out-of-band runbook instead of a "SEP-31
 anchor refund" flow that does not exist, and `docs/sep-coverage.md` states
 the scope boundary plainly.
 
-### Added — `refund_pending` state for anchor-driven refunds (2026-08-29)
+### Added â€” `refund_pending` state for anchor-driven refunds (2026-08-29)
 
 The corridor state machine gains `refund_pending`: "we asked the receiving
 anchor to refund and are waiting to hear back." Today refunds always fail
-immediately and the run lands in `held`, so the state has no producer yet —
+immediately and the run lands in `held`, so the state has no producer yet â€”
 but once refunds are anchor-driven they become asynchronous, and an async
 operation with no state of its own is a run that looks finished while money
 is still in motion. Entered only from `recovering`; exits only to
 `refunded`, `held`, or `failed`; not terminal. It inherits `recovering`'s
-double-spend contract in full — every successor is terminal, so `settling`
+double-spend contract in full â€” every successor is terminal, so `settling`
 is unreachable from it by construction, and the property suite now asserts
 that over all paths (the same all-paths check that historically caught
 `settled -> recovering -> settling`). Both idempotency stores round-trip the
 new state (it is just a string, but the tests assert it rather than assume
 it, including against real Postgres).
 
-### Fixed — probe missed single-quoted stellar.toml values (2026-08-11)
+### Fixed â€” probe missed single-quoted stellar.toml values (2026-08-11)
 
 `tomlValue()` only matched double-quoted `KEY = "value"` lines. Both quote
-styles are valid TOML, and real anchors use both — `cowrie.exchange`'s live
+styles are valid TOML, and real anchors use both â€” `cowrie.exchange`'s live
 `stellar.toml` is entirely single-quoted, so a live probe against it detected
 only SEP-1 (the toml itself) and silently missed its real SEP-10, SEP-12, and
 SEP-31 support. Found by actually running `@corridor/probe` against a real
@@ -2280,37 +2306,37 @@ double quotes. Fixed to accept either quote style; regression tests in
 `tests/probe.test.ts` cover both. Re-probing after the fix confirmed
 `cowrie.exchange` for real: SEP-10 challenge signed and exchanged for a JWT,
 SEP-12 answered, SEP-31 `/info` returned a non-empty receive list (NGNT,
-USDC) — added as the `ng-cowrie` corridor in `web/lib/corridors.ts`, the
+USDC) â€” added as the `ng-cowrie` corridor in `web/lib/corridors.ts`, the
 first corridor in the repo with `endpoints_verified_at` actually set. No
 SEP-38 quote server is published, so its `quote_source` is `external`, and no
-payment has been attempted — a real settlement still needs a KYC'd business
+payment has been attempted â€” a real settlement still needs a KYC'd business
 relationship with Cowrie that this repo does not have.
 
-### Fixed — correctness & security (2026-08-10 audit)
+### Fixed â€” correctness & security (2026-08-10 audit)
 
 A second audit pass, this time over the settle leg, the on-chain registry
 probe, and credential comparisons. Each finding below is covered by a new
 regression test (`tests/stellar.test.ts`, `tests/engine.test.ts`,
 `tests/probe.test.ts`, `tests/types.test.ts`).
 
-- **An ambiguous Stellar submission was blindly retried — a real
+- **An ambiguous Stellar submission was blindly retried â€” a real
   double-payment path.** `StellarSettlementSubmitter.submit()` caught every
   exception from `submitTransaction()` identically, including a client-side
   network timeout that can happen AFTER Horizon already applied the
   transaction. The retry loop then built and sent an independently-valid
   second payment for the same amount and destination. `submit()` now
   distinguishes a confirmed Horizon rejection (`TransactionFailedError`,
-  e.g. `tx_bad_seq` — safe to retry) from a genuinely ambiguous failure,
+  e.g. `tx_bad_seq` â€” safe to retry) from a genuinely ambiguous failure,
   which it resolves by looking the transaction up by its precomputed hash
   before deciding, mirroring the pattern `@corridor/attester` already used
   correctly. `confirm()`'s own poll-timeout path was also flipped from
-  retryable to non-retryable for the same reason — a confirmation timeout on
+  retryable to non-retryable for the same reason â€” a confirmation timeout on
   an already-accepted transaction is read-side lag, not proof of failure.
 - **No serialization across concurrent settlements from one signer.**
-  `loadAccount()` was called fresh, unlocked, on every `submit()` — two
+  `loadAccount()` was called fresh, unlocked, on every `submit()` â€” two
   concurrent payments from the same account could read the same sequence
   number and race. Added a minimal per-instance async lock around
-  `loadAccount → build → sign → submitTransaction`, released immediately
+  `loadAccount â†’ build â†’ sign â†’ submitTransaction`, released immediately
   after submission (not held through the slower `confirm()` poll, so one
   ambiguous submission can't head-of-line-block every other in-flight
   payment).
@@ -2322,11 +2348,11 @@ regression test (`tests/stellar.test.ts`, `tests/engine.test.ts`,
 - **SSRF via unvalidated `stellar.toml` endpoints in `@corridor/probe`.**
   `WEB_AUTH_ENDPOINT` / `ANCHOR_QUOTE_SERVER` / `KYC_SERVER` /
   `DIRECT_PAYMENT_SERVER` were fetched straight out of a target domain's own
-  toml with no host or scheme validation — reachable via the repo's own
+  toml with no host or scheme validation â€” reachable via the repo's own
   "open a PR to add an anchor domain" flow. Added `isSafeUrl()`
   (`packages/probe/src/url-safety.ts`), a single choke point in the shared
   `get()` helper that refuses non-`https` and loopback/link-local/RFC1918/
-  metadata-endpoint hosts. Hostname/IP-literal only — does not close DNS
+  metadata-endpoint hosts. Hostname/IP-literal only â€” does not close DNS
   rebinding, tracked as a follow-up.
 - **Non-constant-time credential comparisons.** The web payments route's
   bearer check and `@corridor/service`'s API-key/owner checks used ordinary
@@ -2342,18 +2368,18 @@ regression test (`tests/stellar.test.ts`, `tests/engine.test.ts`,
   paths, looking up a matching tag by commit SHA when the ref itself isn't
   one.
 - `contracts/{registry,attester}/test_snapshots/` (soroban-sdk `testutils`
-  ledger-state dumps) are no longer tracked in git — nothing reads them
+  ledger-state dumps) are no longer tracked in git â€” nothing reads them
   back, they regenerated dirty on every `cargo test` run, and their missing
   trailing newline broke `pnpm lint` for anyone who ran the contract tests
   first.
 - Bumped `typescript-eslint` and `tsup` to clear their patched advisories
   (brace-expansion DoS, esbuild dev-server file read). At the time, `vitest`
   and `eslint` carried the remaining dev-only advisories and needed major-
-  version bumps (2→5, 9→10) to clear them; those upgrades were deferred as
+  version bumps (2â†’5, 9â†’10) to clear them; those upgrades were deferred as
   separate, deliberate work. `pnpm audit --prod` was clean, and none of those
   dependencies shipped in a built artifact.
 
-### Fixed — correctness & security
+### Fixed â€” correctness & security
 
 Findings from an audit of this repo. Each was confirmed by execution against the
 code as shipped, and each is now covered by a regression test in
@@ -2367,7 +2393,7 @@ code as shipped, and each is now covered by a regression test in
   at both boundaries, plus an optional per-corridor `limits.max_amount` ceiling.
 - **KYC was checked against the wrong account.** The SEP-12 status query was
   keyed to the operator's own SEP-10 signing account whenever a signer was
-  configured — which is every production wiring — so `comply` answered "is the
+  configured â€” which is every production wiring â€” so `comply` answered "is the
   operator in good standing?" and recorded the result as the _recipient's_
   verdict. It now queries the recipient's SEP-12 customer id
   (`PartyRef.sep12Id`) and fails closed when there isn't one. Relatedly,
@@ -2379,7 +2405,7 @@ code as shipped, and each is now covered by a regression test in
   compliance verdict. Auth failure is now a hard, retryable error whenever a
   signer is configured.
 - **`GET /payments/:key` leaked across tenants.** Any valid API key could read
-  any run — including its `stellarTxHash` — by guessing a caller-chosen
+  any run â€” including its `stellarTxHash` â€” by guessing a caller-chosen
   idempotency key. Runs now carry an `owner` set from the validated credential,
   reads are scoped to it, and only the error _code_ is returned rather than the
   stored message (which carries anchor URLs and upstream response bodies).
@@ -2392,7 +2418,7 @@ code as shipped, and each is now covered by a regression test in
 - **The SEP-38 `sell_amount` was discarded.** The anchor's own sell amount was
   parsed and thrown away, so the settle leg paid the amount originally requested
   rather than the one the firm quote bound to. Quotes are also now rejected when
-  `buy_amount` contradicts `price × sell_amount` beyond a rounding tolerance.
+  `buy_amount` contradicts `price Ã— sell_amount` beyond a rounding tolerance.
 - **The web API route lent out its credentials.** It proxied any anonymous
   caller's body to the internal `@corridor/service` _with the server's API key_
   attached. Proxying now requires `CORRIDOR_WEB_API_KEY` and fails closed if the
@@ -2404,22 +2430,22 @@ code as shipped, and each is now covered by a regression test in
   still true, disabling the button until a page reload. Also fixed the failed-step
   highlight, which was computed from a hardcoded state and never rendered.
 
-### Changed — honesty of reported status
+### Changed â€” honesty of reported status
 
 - **Liveness now has three states, not two.** `runnable`/`not runnable` was
   derived purely from whether an endpoint string was non-empty, so a manifest
   naming a fictional anchor was reported as healthy by both `corridor plan` and
   the dashboard. Corridors are now `VERIFIED` (endpoints confirmed against a
   published `stellar.toml` on a recorded date, via the new
-  `dest.endpoints.endpoints_verified_at`), `UNVERIFIED` (present but unchecked —
+  `dest.endpoints.endpoints_verified_at`), `UNVERIFIED` (present but unchecked â€”
   **the honest default**, and where every corridor in this repo currently sits),
   or `NOT RUNNABLE`.
 - **`mx-bitso.corridor.yaml` renamed to `mx-example.corridor.yaml`** and stripped
   of the company name. Its endpoints are and always were fictional; naming a real
   company on it implied a relationship that does not exist.
-- **Two ROADMAP items reverted from ✅ to ⬜** because they did not survive a code
+- **Two ROADMAP items reverted from âœ… to â¬œ** because they did not survive a code
   read: Corridor #1 (a template with placeholder endpoints, not a live lane) and
-  "Real refund path (reverse settlement)" (`refund()` unconditionally fails —
+  "Real refund path (reverse settlement)" (`refund()` unconditionally fails â€”
   what ships is escalation to a manual `held`, not a reversal). The grant
   proposal's corresponding claims were corrected the same way.
 
@@ -2435,10 +2461,10 @@ code as shipped, and each is now covered by a regression test in
   tests for the adapter.
 - Env-gated integration test against a real SEP-31 server (`tests/integration/`).
 - `docs/operations.md` (runbook) and `docs/sep-coverage.md` (SEP-31 vs SEP-6/24).
-- `IdempotencyStore.create()` — an atomic claim (conditional `INSERT … ON
+- `IdempotencyStore.create()` â€” an atomic claim (conditional `INSERT â€¦ ON
 CONFLICT DO NOTHING` in Postgres) implemented by both stores, plus regression
   tests for the concurrent-claim path.
-- `PrometheusMetrics` — a zero-dependency `Metrics` sink that renders Prometheus
+- `PrometheusMetrics` â€” a zero-dependency `Metrics` sink that renders Prometheus
   text exposition, plus a `metricsText` option on `@corridor/service` that serves
   it at `GET /metrics` (public + unmetered). Runbook gains a Metrics & alerting
   section with `held`/`failed` alert rules.
@@ -2446,7 +2472,7 @@ CONFLICT DO NOTHING` in Postgres) implemented by both stores, plus regression
   option so a shared (e.g. Redis) limiter can replace the per-process
   `TokenBucket` for multi-replica deployments.
 - `gracefulShutdown(server)` helper to drain in-flight requests on SIGTERM/SIGINT.
-- One-command testnet runner (`pnpm testnet` → `examples/run-testnet.ts`) wiring
+- One-command testnet runner (`pnpm testnet` â†’ `examples/run-testnet.ts`) wiring
   the real adapter + submitter + Postgres store to capture a live run; refuses
   mainnet without `CORRIDOR_ALLOW_MAINNET=1`.
 - Live-Postgres integration test for `PostgresIdempotencyStore` (concurrent
@@ -2455,16 +2481,16 @@ CONFLICT DO NOTHING` in Postgres) implemented by both stores, plus regression
 - The `web/` API route now proxies to a real `@corridor/service` when
   `CORRIDOR_SERVICE_URL` is set; the in-repo simulation is fenced as demo-only.
 - README status badges (CI, license, Node).
-- One-command service runner (`pnpm serve` → `examples/run-service.ts`) wiring
+- One-command service runner (`pnpm serve` â†’ `examples/run-service.ts`) wiring
   the real adapter/submitter/store behind `createService().server().listen()`
-  — previously the service was importable but nothing ever started it. Serves
+  â€” previously the service was importable but nothing ever started it. Serves
   every corridor manifest in `corridors/`, skipping `network: public` lanes
   unless `CORRIDOR_ALLOW_MAINNET=1`.
 - An on-page "build-time snapshot, not a live liveness feed" label on the web
-  dashboard's Corridors section — the underlying data was already disclosed in
+  dashboard's Corridors section â€” the underlying data was already disclosed in
   a code comment, now it's visible on the page itself.
 - Dedicated unit tests for `@corridor/cli`, `@corridor/router`, and
-  `@corridor/adapter-kit` — previously exercised only incidentally through
+  `@corridor/adapter-kit` â€” previously exercised only incidentally through
   other packages' tests; `conformanceSuite` had no coverage that actually ran
   in CI.
 - `.github/CODEOWNERS`, `.github/dependabot.yml` (npm + github-actions,
@@ -2484,13 +2510,13 @@ CONFLICT DO NOTHING` in Postgres) implemented by both stores, plus regression
   by installing the actual packed tarball into a scratch project and running
   the resulting `corridor` bin. The other 8 packages are unpublished still.
 - `release.yml`: tag-triggered (`cli-vX.Y.Z`) npm publish workflow for
-  `@corridor/cli` — full test suite, bundle build, a smoke run of the built
-  bin, a tag↔package-version check, then `npm publish --provenance`. Needs
+  `@corridor/cli` â€” full test suite, bundle build, a smoke run of the built
+  bin, a tagâ†”package-version check, then `npm publish --provenance`. Needs
   one repo secret (`NPM_TOKEN`).
 - The live-anchor suite (and the nightly workflow) now honours
   `ANCHOR_ASSET_ISSUER` / `ANCHOR_DEST_ASSET`, and `.env.example` + README
   document verified known-good values for the public SDF test anchor
-  (`testanchor.stellar.org`) — the read-only probe runs against a real anchor
+  (`testanchor.stellar.org`) â€” the read-only probe runs against a real anchor
   with no self-hosted infrastructure.
 
 - README links the live web dashboard (corridor-in-a-box.vercel.app), which
@@ -2500,15 +2526,15 @@ CONFLICT DO NOTHING` in Postgres) implemented by both stores, plus regression
   probe-based SEP conformance data on-chain per anchor domain: the registry
   only accepts writes forwarded by the configured attester contract
   (`require_auth` chained through both), enforces a per-domain attestation
-  cooldown, and caps storage (`MAX_DOMAINS`). Deployed to testnet — contract
+  cooldown, and caps storage (`MAX_DOMAINS`). Deployed to testnet â€” contract
   IDs committed in `contracts/deployments.json`; mainnet fields stay `null`
   by policy until a testnet deployment has been exercised for a wave. 21
   Rust tests, clippy clean.
-- `@corridor/probe` — runs real SEP-10/SEP-38/SEP-31 conformance probes
+- `@corridor/probe` â€” runs real SEP-10/SEP-38/SEP-31 conformance probes
   against a domain's published `stellar.toml` (auth challenge, firm-quote
   expiry check, non-empty SEP-31 receive list) and reports which SEPs are
   advertised vs. actually served.
-- `@corridor/attester` — signs and submits a `ProbeResult` through the
+- `@corridor/attester` â€” signs and submits a `ProbeResult` through the
   on-chain attester contract; maps raw Soroban host errors to
   operator-readable messages ("not an enrolled attester", "too soon: within
   the cooldown window").
@@ -2519,33 +2545,33 @@ CONFLICT DO NOTHING` in Postgres) implemented by both stores, plus regression
   secrets are unset, so its live-anchor assertions actually run in CI
   instead of skipping.
 - The web dashboard's "Attested anchors" panel now reads the on-chain
-  registry (`web/lib/registry.ts`, via a Soroban simulation call — no
+  registry (`web/lib/registry.ts`, via a Soroban simulation call â€” no
   signing key, no fee) instead of showing only the static corridor list.
   The page is incrementally re-rendered on an hourly `revalidate`, so what
-  you see is real chain data up to an hour old — **not** a read per request,
+  you see is real chain data up to an hour old â€” **not** a read per request,
   as this entry previously claimed. Each card still reports its own
   attestation age in ledgers, which is the number that actually matters.
   The Corridors section, which is still the static manifest, is explicitly
-  labeled "manifest snapshot — not a live liveness probe" so the two are
+  labeled "manifest snapshot â€” not a live liveness probe" so the two are
   never confused.
 - `@corridor/router` gained a registry-gated `RouteResolver`
   (`RegistryRouteResolver`): fails closed on an unreachable registry,
   refuses unattested domains, and enforces a max-staleness bound. Opt-in
-  alongside the existing static resolver — not yet the default for
+  alongside the existing static resolver â€” not yet the default for
   `@corridor/engine` callers.
-- `tests/money-properties.test.ts` and `tests/state-properties.test.ts` —
+- `tests/money-properties.test.ts` and `tests/state-properties.test.ts` â€”
   property-based tests (round-trip/commutativity/associativity for money
   math over ~400 generated cases each; an exhaustive walk of the engine's
   state-transition graph). The state-graph walk found
   `settled -> recovering -> settling` was reachable in the transition table
-  (never taken by actual control flow, but reachable by the table alone) —
+  (never taken by actual control flow, but reachable by the table alone) â€”
   see the `retrying`/`recovering` split below.
-- Upgraded `@stellar/stellar-sdk` 13 → 16 across every workspace package.
+- Upgraded `@stellar/stellar-sdk` 13 â†’ 16 across every workspace package.
 
 ### Fixed
 
 - **The SEP-38 quote request was spec-invalid and every live anchor rejected
-  it.** The adapter sent `sell_asset: stellar:USDC` (no issuer — the anchor
+  it.** The adapter sent `sell_asset: stellar:USDC` (no issuer â€” the anchor
   answers 404 `sell_asset not found`) and omitted the required `context`
   field (400 `Unsupported context`). Found by running the opt-in live suite
   against the SDF test anchor; mocks never caught it. `requestQuote` now
@@ -2555,7 +2581,7 @@ CONFLICT DO NOTHING` in Postgres) implemented by both stores, plus regression
   quote followed immediately.
 
 - `.env.example` documented `CORRIDOR_HORIZON_URL`, which nothing in the
-  codebase reads — the real scripts read `HORIZON_URL`. Renamed, and added
+  codebase reads â€” the real scripts read `HORIZON_URL`. Renamed, and added
   the previously-undocumented `MANIFEST`, `CORRIDOR_ALLOW_MAINNET`, and
   `CORRIDORS_DIR` variables.
 - **Concurrent double-settlement window in the idempotency gate.** `execute()`
@@ -2568,23 +2594,23 @@ CONFLICT DO NOTHING` in Postgres) implemented by both stores, plus regression
 - **Unbounded memory in the rate limiter.** The `TokenBucket` map never evicted
   client entries (and the key can be a spoofable `X-Forwarded-For`), an
   exhaustion vector. It now evicts fully-refilled idle buckets (behaviour-neutral)
-  and keys off a transport-resolved client IP rather than a raw header — see
+  and keys off a transport-resolved client IP rather than a raw header â€” see
   `trustProxy`.
 - A thrown error inside the HTTP request handler (e.g. an unreachable idempotency
   DB) now returns `500` instead of hanging the socket / risking a process crash.
 - **First real testnet settlement.** `pnpm verify:settle`
   (`examples/verify-settle-leg.ts`) executed a real payment on Stellar
-  testnet — transaction hash and ledger committed in ROADMAP.md — closing
+  testnet â€” transaction hash and ledger committed in ROADMAP.md â€” closing
   the "settle leg never actually run" gap.
 - **Five spec bugs found by running against a real SEP-31 anchor.** Standing
   up the Anchor Platform reference server locally and running the full
-  quote → comply → settle flow against it (rather than mocks) surfaced and
+  quote â†’ comply â†’ settle flow against it (rather than mocks) surfaced and
   fixed: a SEP-38 `price`/`total_price` inversion, memo type sent as text
   instead of hash, a missing `destination_asset`/`fields.transaction`, a
   SEP-12 `type` mismatch, and Horizon error responses swallowing
-  `result_codes`. The resulting corridor run — SEP-10 auth, SEP-12
+  `result_codes`. The resulting corridor run â€” SEP-10 auth, SEP-12
   registration for both parties, SEP-38 firm quote, SEP-31 transaction
-  open, and a settle tx the anchor attributed by hash memo — landed with
+  open, and a settle tx the anchor attributed by hash memo â€” landed with
   its transaction hash and ledger committed in ROADMAP.md. Separately, the
   new probe/attest packages above independently confirmed
   `testanchor.stellar.org`'s own SEP-31 receive list is empty, so it does
@@ -2599,27 +2625,27 @@ CONFLICT DO NOTHING` in Postgres) implemented by both stores, plus regression
   for failures known to have happened before money moved; `recovering` is
   terminal and cannot.
 
-## 0.1.0 — 2026-06-18
+## 0.1.0 â€” 2026-06-18
 
 Initial public release: the walking skeleton.
 
 ### Added
 
-- `@corridor/types` — `Outcome<T>` no-throw result type and decimal-safe `Money`.
-- `@corridor/manifest` — Zod schema + loader for a `*.corridor.yaml`; the corridor
+- `@corridor/types` â€” `Outcome<T>` no-throw result type and decimal-safe `Money`.
+- `@corridor/manifest` â€” Zod schema + loader for a `*.corridor.yaml`; the corridor
   abstraction.
-- `@corridor/adapter-kit` — `AnchorAdapter` port, conformance probes, mock adapter.
-- `@corridor/sep31` — one adapter for any standards-compliant SEP-31 anchor
+- `@corridor/adapter-kit` â€” `AnchorAdapter` port, conformance probes, mock adapter.
+- `@corridor/sep31` â€” one adapter for any standards-compliant SEP-31 anchor
   (SEP-10 auth + SEP-12 KYC; crypto behind an injected signer).
-- `@corridor/stellar` — settlement submitter + SEP-10 signer; `ExternalSigner`
+- `@corridor/stellar` â€” settlement submitter + SEP-10 signer; `ExternalSigner`
   (KMS/HSM) port.
-- `@corridor/router` — `RouteResolver` seam + static default.
-- `@corridor/engine` — corridor-agnostic orchestration of quote → comply → settle
-  → reconcile → recover, with a persisted state machine, crash-resume, recovery,
+- `@corridor/router` â€” `RouteResolver` seam + static default.
+- `@corridor/engine` â€” corridor-agnostic orchestration of quote â†’ comply â†’ settle
+  â†’ reconcile â†’ recover, with a persisted state machine, crash-resume, recovery,
   audit trail, metrics hooks, and a durable Postgres idempotency store.
-- `@corridor/service` — thin HTTP API over the engine (API-key auth, rate limit).
-- `@corridor/cli` — manifest validation and an offline runnability `plan`.
-- Reference, MX/Bitso, and NG→CN corridor manifests.
+- `@corridor/service` â€” thin HTTP API over the engine (API-key auth, rate limit).
+- `@corridor/cli` â€” manifest validation and an offline runnability `plan`.
+- Reference, MX/Bitso, and NGâ†’CN corridor manifests.
 - Docs: key management, "why not Anchor Platform".
 
 [Unreleased]: https://github.com/corridor-in-a-box/corridor-in-a-box/commits/main
