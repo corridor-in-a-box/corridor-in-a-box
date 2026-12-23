@@ -29,6 +29,7 @@ import { CREATE_BREAKERS_TABLE_SQL, BREAKERS_MIGRATION_SQL } from "./breaker-pg"
 import { CREATE_AUDIT_TABLE_SQL } from "./audit-pg";
 // And for rate history (RFC 0004 §3, #589): rate-samples-pg imports only types from here.
 import { RATE_HISTORY_MIGRATION_SQL } from "./rate-samples-pg";
+import { RECEIPTS_MIGRATION_SQL } from "./receipts-pg";
 
 export interface QueryResult<R = Record<string, unknown>> {
   rows: R[];
@@ -130,6 +131,8 @@ export async function migrate(db: Queryable): Promise<void> {
   await db.query(CREATE_AUDIT_TABLE_SQL);
   // Rate history (RFC 0004 §3, #589): raw samples and their daily summaries.
   for (const sql of RATE_HISTORY_MIGRATION_SQL) await db.query(sql);
+  // Transfer receipts (RFC 0005, #929).
+  for (const sql of RECEIPTS_MIGRATION_SQL) await db.query(sql);
   // The circuit-breaker table ships from the same entry point on purpose. It is
   // one more `create table if not exists`, so a deployment that has not run
   // migrate() since upgrading would get breaker errors on every payment — the
