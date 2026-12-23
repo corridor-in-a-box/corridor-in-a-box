@@ -1786,3 +1786,163 @@ fn bump_keeps_a_suspension_alive_alongside_the_record() {
     f.client.bump(&d);
     assert_eq!(ttl(), TTL_EXTEND_TO);
 }
+
+// --- quorum & active attester governance ----------------------------------
+
+#[test]
+fn genesis_enrolls_initial_attester_with_quorum_one() {
+    let f = setup();
+    assert_eq!(f.client.quorum(), 1);
+    assert_eq!(f.client.active_attester_count(), 1);
+    assert_eq!(
+        f.client.active_attesters(),
+        Vec::from_array(&f.env, [f.attester.clone()])
+    );
+    assert!(f.client.is_attester(&f.attester));
+}
+
+#[test]
+fn quorum_and_attester_transitions_follow_safety_rules() {
+    let f = setup();
+    let bob = Address::generate(&f.env);
+    let carol = Address::generate(&f.env);
+
+    // Add two more attesters and raise quorum to 2-of-3.
+    f.client.add_attester(&bob);
+    f.client.add_attester(&carol);
+    assert_eq!(f.client.active_attester_count(), 3);
+    assert!(f.client.is_attester(&bob));
+    assert!(f.client.is_attester(&carol));
+
+    f.client.set_quorum(&2);
+    assert_eq!(f.client.quorum(), 2);
+
+    // Removing one leaves 2-of-2, which is valid.
+    f.client.remove_attester(&carol);
+    assert_eq!(f.client.active_attester_count(), 2);
+    assert!(!f.client.is_attester(&carol));
+
+    // Removing another would drop active count to 1 < quorum (2) -> refused.
+    assert_eq!(
+        f.client.try_remove_attester(&bob),
+        Err(Ok(Error::QuorumWouldExceedAttesters))
+    );
+    assert_eq!(f.client.active_attester_count(), 2);
+    assert!(f.client.is_attester(&bob));
+
+    // Lower quorum first, then remove the genesis attester cleanly.
+    f.client.set_quorum(&1);
+    f.client.remove_attester(&f.attester);
+    assert_eq!(f.client.active_attester_count(), 1);
+    assert!(!f.client.is_attester(&f.attester));
+    assert!(f.client.is_attester(&bob));
+
+    // Cannot remove the last remaining attester while quorum is 1.
+    assert_eq!(
+        f.client.try_remove_attester(&bob),
+        Err(Ok(Error::QuorumWouldExceedAttesters))
+    );
+
+    // Re-adding a previously removed attester succeeds.
+    f.client.add_attester(&carol);
+    assert_eq!(f.client.active_attester_count(), 2);
+    assert!(f.client.is_attester(&carol));
+}
+
+#[test]
+fn invalid_quorum_and_attester_operations_return_typed_errors() {
+    let f = setup();
+    let stranger = Address::generate(&f.env);
+
+    // Duplicate enrollment.
+    assert_eq!(
+        f.client.try_add_attester(&f.attester),
+        Err(Ok(Error::AttesterAlreadyEnrolled))
+    );
+
+    // Removing an address that is not enrolled.
+    assert_eq!(
+        f.client.try_remove_attester(&stranger),
+        Err(Ok(Error::AttesterNotFound))
+    );
+
+    // Quorum cannot be zero or exceed active attester count.
+    assert_eq!(f.client.try_set_quorum(&0), Err(Ok(Error::InvalidQuorum)));
+    assert_eq!(f.client.try_set_quorum(&2), Err(Ok(Error::InvalidQuorum)));
+    assert_eq!(f.client.quorum(), 1);
+}
+
+#[test]
+fn rejects_enrolling_more_than_max_attesters() {
+    let f = setup();
+    // Genesis already enrolled 1 attester.
+    for _ in 1..MAX_ATTESTERS {
+        f.client.add_attester(&Address::generate(&f.env));
+    }
+    assert_eq!(f.client.active_attester_count(), MAX_ATTESTERS);
+
+    let overflow = Address::generate(&f.env);
+    assert_eq!(
+        f.client.try_add_attester(&overflow),
+        Err(Ok(Error::TooManyAttesters))
+    );
+    assert_eq!(f.client.active_attester_count(), MAX_ATTESTERS);
+}
+
+#[test]
+fn upgraded_contract_without_quorum_keys_falls_back_cleanly() {
+    let f = setup();
+    // Simulate a pre-upgrade contract instance that lacks Attesters and Quorum keys.
+    f.env.as_contract(&f.client.address, || {
+        f.env.storage().instance().remove(&DataKey::Attesters);
+        f.env.storage().instance().remove(&DataKey::Quorum);
+    });
+
+    assert_eq!(f.client.quorum(), 1);
+    assert_eq!(f.client.active_attester_count(), 1);
+    assert!(f.client.is_attester(&f.attester));
+
+    // Removing the sole fallback attester is still refused.
+    assert_eq!(
+        f.client.try_remove_attester(&f.attester),
+        Err(Ok(Error::QuorumWouldExceedAttesters))
+    );
+
+    // Adding a second attester materializes the keys and allows quorum 2.
+    let second = Address::generate(&f.env);
+    f.client.add_attester(&second);
+    f.client.set_quorum(&2);
+    assert_eq!(f.client.quorum(), 2);
+    assert_eq!(f.client.active_attester_count(), 2);
+}
+
+#[test]
+fn emits_events_for_quorum_and_attester_changes() {
+    let f = setup();
+    let bob = Address::generate(&f.env);
+
+    f.client.add_attester(&bob);
+    let added = AttesterAdded {
+        attester: bob.clone(),
+        active_attesters: 2,
+    }
+    .to_xdr(&f.env, &f.client.address);
+    assert_eq!(f.env.events().all().events(), [added]);
+
+    f.client.set_quorum(&2);
+    let updated = QuorumUpdated {
+        threshold: 2,
+        active_attesters: 2,
+    }
+    .to_xdr(&f.env, &f.client.address);
+    assert_eq!(f.env.events().all().events(), [updated]);
+
+    f.client.set_quorum(&1);
+    f.client.remove_attester(&bob);
+    let removed = AttesterRemoved {
+        attester: bob,
+        active_attesters: 1,
+    }
+    .to_xdr(&f.env, &f.client.address);
+    assert_eq!(f.env.events().all().events(), [removed]);
+}

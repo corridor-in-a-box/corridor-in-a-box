@@ -7,6 +7,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — registry quorum governance and proptest state-machine invariants (#969)
+
+- `corridor-registry`: added admin-only `add_attester`, `remove_attester`, and
+  `set_quorum` transitions (plus `quorum`, `active_attesters`,
+  `active_attester_count`, and `is_attester` reads) enforcing
+  `1 <= quorum <= active_attesters` with typed errors on invalid transitions.
+- `contracts/registry/src/prop_test.rs`: expanded the `proptest!` suite with
+  state-machine and authorization invariants over arbitrary sequences of
+  attester and quorum transitions.
+
 ### Fixed — `stellar.toml` hash pin accepts uppercase hex (#1003)
 
 - `@corridor/stellar`'s `tomlHashCheck` normalizes the attested pin (trim +

@@ -149,6 +149,10 @@ pub const PROBE_NAMES: [&str; 7] = [
 /// ecosystem outgrows it rather than discovering the limit in production.
 pub const MAX_DOMAINS: u32 = 512;
 
+/// Upper bound on active attesters enrolled in quorum governance. Bounds the
+/// linear membership scan and instance storage footprint.
+pub const MAX_ATTESTERS: u32 = 64;
+
 /// Upper bound on the receive asset codes stored per anchor. An anchor listing
 /// more than this has assets nobody can route through, and the list is read in
 /// full by `get_meta`, so its size is the size of that read.
@@ -317,6 +321,13 @@ enum DataKey {
     /// The admin's suspension of a domain, if it has one. Appended, and not a
     /// field on `AnchorRecord`, for the same reason as `Receive`.
     Suspension(String),
+    /// Enrolled attesters participating in quorum governance. Appended at the
+    /// end of `DataKey` to preserve backwards compatibility with existing
+    /// on-chain storage.
+    Attesters,
+    /// Minimum number of active attesters required for quorum (K). Always
+    /// satisfies `1 <= quorum <= active_attesters.len()`.
+    Quorum,
 }
 
 #[contracterror]
@@ -348,6 +359,17 @@ pub enum Error {
     InvalidAmount = 11,
     /// A suspension that would already be over when it was written.
     InvalidSuspensionEnd = 12,
+    /// Attempted to enroll an attester that is already active.
+    AttesterAlreadyEnrolled = 13,
+    /// Attempted to remove an attester that is not currently active.
+    AttesterNotFound = 14,
+    /// Adding another attester would exceed `MAX_ATTESTERS`.
+    TooManyAttesters = 15,
+    /// Quorum threshold must satisfy `1 <= threshold <= active_attesters.len()`.
+    InvalidQuorum = 16,
+    /// Removing this attester would drop `active_attesters.len()` below the
+    /// configured quorum threshold. Lower the quorum first.
+    QuorumWouldExceedAttesters = 17,
 }
 
 const SEP_MASK: u32 = (1u32 << SEP_NUMBERS.len()) - 1;
@@ -456,6 +478,60 @@ pub struct SuspensionLifted {
     pub domain: String,
 }
 
+/// Emitted when the admin enrolls a new active attester.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttesterAdded {
+    #[topic]
+    pub attester: Address,
+    pub active_attesters: u32,
+}
+
+/// Emitted when the admin removes an active attester.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttesterRemoved {
+    #[topic]
+    pub attester: Address,
+    pub active_attesters: u32,
+}
+
+/// Emitted when the admin updates the quorum threshold.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuorumUpdated {
+    pub threshold: u32,
+    pub active_attesters: u32,
+}
+
+/// Load the active attester list, falling back to the single configured
+/// `DataKey::Attester` for contracts upgraded from a version before quorum
+/// governance existed.
+fn load_attesters(env: &Env) -> Vec<Address> {
+    if let Some(list) = env
+        .storage()
+        .instance()
+        .get::<_, Vec<Address>>(&DataKey::Attesters)
+    {
+        return list;
+    }
+    let mut list = Vec::new(env);
+    if let Some(attester) = env
+        .storage()
+        .instance()
+        .get::<_, Address>(&DataKey::Attester)
+    {
+        list.push_back(attester);
+    }
+    list
+}
+
+/// Load the configured quorum threshold, defaulting to `1` for contracts
+/// upgraded from a version before quorum governance existed.
+fn load_quorum(env: &Env) -> u32 {
+    env.storage().instance().get(&DataKey::Quorum).unwrap_or(1)
+}
+
 /// Keeps the contract instance (its `Admin`, `Attester` and `Domains`, and its
 /// code) alive. Called from every path that writes instance storage.
 fn extend_instance(env: &Env) {
@@ -559,6 +635,12 @@ impl Registry {
         env.storage()
             .instance()
             .set(&DataKey::Domains, &Vec::<String>::new(&env));
+        let mut attesters = Vec::new(&env);
+        attesters.push_back(attester);
+        env.storage()
+            .instance()
+            .set(&DataKey::Attesters, &attesters);
+        env.storage().instance().set(&DataKey::Quorum, &1u32);
         extend_instance(&env);
     }
 
@@ -999,6 +1081,110 @@ impl Registry {
         env.storage().instance().set(&DataKey::Attester, &attester);
         extend_instance(&env);
         Ok(())
+    }
+
+    /// Enroll a new attester in the active quorum set. Admin only.
+    ///
+    /// Rejects duplicates (`AttesterAlreadyEnrolled`) and enrollment past
+    /// `MAX_ATTESTERS` (`TooManyAttesters`).
+    pub fn add_attester(env: Env, attester: Address) -> Result<(), Error> {
+        Self::admin(env.clone())?.require_auth();
+        let mut attesters = load_attesters(&env);
+        if attesters.contains(&attester) {
+            return Err(Error::AttesterAlreadyEnrolled);
+        }
+        if attesters.len() >= MAX_ATTESTERS {
+            return Err(Error::TooManyAttesters);
+        }
+        attesters.push_back(attester.clone());
+        let active_attesters = attesters.len();
+        env.storage()
+            .instance()
+            .set(&DataKey::Attesters, &attesters);
+        if !env.storage().instance().has(&DataKey::Quorum) {
+            env.storage().instance().set(&DataKey::Quorum, &1u32);
+        }
+        extend_instance(&env);
+
+        AttesterAdded {
+            attester,
+            active_attesters,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Remove an attester from the active quorum set. Admin only.
+    ///
+    /// Refuses the removal with `QuorumWouldExceedAttesters` if removing this
+    /// attester would leave fewer active attesters than the current quorum
+    /// threshold (preventing governance deadlock).
+    pub fn remove_attester(env: Env, attester: Address) -> Result<(), Error> {
+        Self::admin(env.clone())?.require_auth();
+        let mut attesters = load_attesters(&env);
+        let Some(idx) = attesters.first_index_of(&attester) else {
+            return Err(Error::AttesterNotFound);
+        };
+        let quorum = load_quorum(&env);
+        let remaining = attesters.len() - 1;
+        if remaining < quorum {
+            return Err(Error::QuorumWouldExceedAttesters);
+        }
+        attesters.remove(idx);
+        env.storage()
+            .instance()
+            .set(&DataKey::Attesters, &attesters);
+        extend_instance(&env);
+
+        AttesterRemoved {
+            attester,
+            active_attesters: remaining,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Update the quorum threshold K. Admin only.
+    ///
+    /// Requires `1 <= threshold <= active_attesters.len()`, returning
+    /// `InvalidQuorum` otherwise so the registry can never enter a zero-quorum
+    /// or deadlocked state.
+    pub fn set_quorum(env: Env, threshold: u32) -> Result<(), Error> {
+        Self::admin(env.clone())?.require_auth();
+        let attesters = load_attesters(&env);
+        let active_attesters = attesters.len();
+        if threshold == 0 || threshold > active_attesters {
+            return Err(Error::InvalidQuorum);
+        }
+        env.storage().instance().set(&DataKey::Quorum, &threshold);
+        extend_instance(&env);
+
+        QuorumUpdated {
+            threshold,
+            active_attesters,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Current quorum threshold K.
+    pub fn quorum(env: Env) -> u32 {
+        load_quorum(&env)
+    }
+
+    /// Currently enrolled active attesters.
+    pub fn active_attesters(env: Env) -> Vec<Address> {
+        load_attesters(&env)
+    }
+
+    /// Count of currently enrolled active attesters.
+    pub fn active_attester_count(env: Env) -> u32 {
+        load_attesters(&env).len()
+    }
+
+    /// Whether `who` is currently in the active attester set.
+    pub fn is_attester(env: Env, who: Address) -> bool {
+        load_attesters(&env).contains(&who)
     }
 
     /// Replace this contract's code. Admin only.
