@@ -7,6 +7,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — receipts table in the run store (#929)
+
+- `migrate()` now creates `corridor_receipts`, so re-run it when you upgrade.
+- `@corridor/engine` exports `PostgresReceiptStore`, a `ReceiptSink` that keeps the raw signed body byte for byte and never overwrites a stored receipt.
+- `RECEIPTS_ROLLBACK_SQL` drops the table. `migrate()` never runs it.
+
 ### Fixed — `stellar.toml` hash pin accepts uppercase hex (#1003)
 
 - `@corridor/stellar`'s `tomlHashCheck` normalizes the attested pin (trim +
