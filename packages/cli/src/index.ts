@@ -39,7 +39,12 @@ import {
   type Corridor,
 } from "@corridor/manifest";
 import { isSettleableAmount } from "@corridor/types";
-import { PostgresIdempotencyStore, migrate, type CorridorHealthStore } from "@corridor/engine";
+import {
+  PostgresIdempotencyStore,
+  PostgresReceiptStore,
+  migrate,
+  type CorridorHealthStore,
+} from "@corridor/engine";
 import { newCommand } from "./new.js";
 import {
   RESOLVE_USAGE,
@@ -48,6 +53,7 @@ import {
   parseResolveArgs,
   resolveHeldRun,
 } from "./runs.js";
+import { parseReceiptArgs, RECEIPT_USAGE, showReceipt } from "./receipt.js";
 import { AccountInspector } from "@corridor/stellar";
 import { finalizeCanary } from "./proof.js";
 import { EXIT_NOT_COMPLETED, executeCanary } from "./wire.js";
@@ -93,6 +99,7 @@ const USAGE = [
   "       corridor simulate <file.corridor.yaml> --amount <amount> [--json]",
   "       corridor keys check <domain> [--contract <C...>] [--network <testnet|public>] [--rpc <url>] [--json]",
   "       corridor completion <bash|zsh|fish>",
+  "       corridor receipt show <runId> [--anchor <domain>] [--json]",
   "",
   "corridor breaker — inspect and reopen halted lanes (reads DATABASE_URL):",
   BREAKER_USAGE,
@@ -121,6 +128,7 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === "completion") return completionCommand(argv.slice(1));
   if (cmd === "diff") return diffCommand(argv.slice(1));
   if (cmd === "keys") return keysCommand(argv.slice(1));
+  if (cmd === "receipt") return receiptCommand(argv.slice(1));
   if (!cmd || (cmd !== "validate" && cmd !== "plan" && cmd !== "lint" && cmd !== "canary")) {
     console.error(USAGE);
     return EXIT_USAGE;
@@ -464,6 +472,30 @@ async function resolveCommand(args: string[]): Promise<number> {
   return withStore((store) => resolveHeldRun(store, parsed, resolvedBy));
 }
 
+async function receiptCommand(argv: string[]): Promise<number> {
+  const parsed = parseReceiptArgs(argv);
+  if (!parsed) {
+    console.error(RECEIPT_USAGE);
+    return EXIT_USAGE;
+  }
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) {
+    console.error("✗ DATABASE_URL is required for corridor receipt");
+    return EXIT_FAILED;
+  }
+  const { Pool } = await import("pg");
+  const pool = new Pool({ connectionString });
+  try {
+    await migrate(pool);
+    return await showReceipt(parsed, {
+      runs: new PostgresIdempotencyStore(pool),
+      receipts: new PostgresReceiptStore(pool),
+    });
+  } finally {
+    await pool.end();
+  }
+}
+
 async function withStore(
   fn: (store: PostgresIdempotencyStore) => Promise<number>,
 ): Promise<number> {
@@ -586,6 +618,7 @@ const COMPLETION_COMMANDS = [
   "routes",
   "diff",
   "keys",
+  "receipt",
   "doctor",
   "completion",
 ] as const;
@@ -613,6 +646,7 @@ const COMPLETION_FLAGS: Record<string, readonly string[]> = {
   ],
   diff: [],
   keys: ["check", "--contract", "--network", "--rpc", "--json"],
+  receipt: ["show", "--anchor", "--json"],
   doctor: ["--live", "--network"],
   completion: ["bash", "zsh", "fish"],
 };

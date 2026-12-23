@@ -362,6 +362,44 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "429": { $ref: "#/components/responses/RateLimited" }
+  /payments/{key}/receipt:
+    get:
+      tags: [payments]
+      operationId: getPaymentReceipt
+      summary: Read a payment's receipt
+      description: |
+        Scoped like `GET /payments/{key}`. Returns the strongest receipt stored for the run.
+        `rawBody` and `signature` are base64 of the exact bytes the anchor signed.
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: The idempotency key the payment was created with.
+          schema: { type: string }
+      responses:
+        "200":
+          description: The receipt and its provenance.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaymentReceipt" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: No such run for this caller, or no receipt for it.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "501":
+          description: The service has no receipt store.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /callbacks/sep31/{corridorId}:
     post:
       tags: [payments]
@@ -520,6 +558,36 @@ components:
               - { $ref: "#/components/schemas/AmountInvalid" }
               - { $ref: "#/components/schemas/RouteOptionInvalid" }
   schemas:
+    Receipt:
+      type: object
+      description: A signed transfer receipt (RFC 0005).
+      required: [id, sep, anchorDomain, transactionId, kind, status, provenance, evidence]
+      properties:
+        id: { type: string }
+        sep: { type: integer, enum: [6, 24, 31] }
+        anchorDomain: { type: string }
+        transactionId: { type: string }
+        kind: { type: string }
+        status: { type: string }
+        provenance:
+          { type: string, enum: [anchor-signed, zk-notarized, sender-recorded, unsigned] }
+        evidence:
+          type: object
+          required: [rawBody, host, timestamp]
+          properties:
+            rawBody: { type: string, contentEncoding: base64 }
+            signature: { type: string, contentEncoding: base64 }
+            signingKey: { type: string }
+            host: { type: string }
+            timestamp: { type: integer }
+    PaymentReceipt:
+      type: object
+      required: [provenance, receipt]
+      additionalProperties: false
+      properties:
+        provenance:
+          { type: string, enum: [anchor-signed, zk-notarized, sender-recorded, unsigned] }
+        receipt: { $ref: "#/components/schemas/Receipt" }
     Forbidden:
       type: object
       required: [error, requiredScope]
