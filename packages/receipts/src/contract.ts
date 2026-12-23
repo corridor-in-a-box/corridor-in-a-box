@@ -5,6 +5,7 @@
 // see docs/receipts-privacy.md.
 
 import {
+  Account,
   BASE_FEE,
   Contract,
   nativeToScVal,
@@ -71,27 +72,48 @@ export class SorobanReceiptContractClient implements ReceiptContractClient {
     this.contract = new Contract(opts.contractId);
   }
 
-  async submit(receipt: Receipt): Promise<Outcome<{ txHash: string }, ReceiptSubmitError>> {
+  /**
+   * Asks the contract whether it would take this receipt. Nothing is signed or
+   * sent; `source` is any funded account.
+   */
+  async simulate(receipt: Receipt, source: string): Promise<Outcome<void, string>> {
+    try {
+      const built = this.build(await this.server.getAccount(source), receipt);
+      const sim = await this.server.simulateTransaction(built);
+      return rpc.Api.isSimulationError(sim) ? err(sim.error) : ok(undefined);
+    } catch (cause) {
+      return err(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  private build(source: Account, receipt: Receipt) {
     const { signature, rawBody, host, timestamp } = receipt.evidence;
-    if (receipt.provenance !== "anchor-signed" || signature?.length !== 64) {
+    return new TransactionBuilder(source, {
+      fee: BASE_FEE,
+      networkPassphrase: this.opts.networkPassphrase,
+    })
+      .addOperation(
+        this.contract.call(
+          "submit",
+          nativeToScVal(receipt.anchorDomain, { type: "string" }),
+          nativeToScVal(timestamp, { type: "u64" }),
+          nativeToScVal(host, { type: "string" }),
+          xdr.ScVal.scvBytes(Buffer.from(rawBody)),
+          xdr.ScVal.scvBytes(Buffer.from(signature ?? new Uint8Array())),
+        ),
+      )
+      .setTimeout(30)
+      .build();
+  }
+
+  async submit(receipt: Receipt): Promise<Outcome<{ txHash: string }, ReceiptSubmitError>> {
+    if (receipt.provenance !== "anchor-signed" || receipt.evidence.signature?.length !== 64) {
       return failure("NOT_SIGNED", "the contract accepts only an anchor-signed receipt");
     }
-    const { signer, networkPassphrase } = this.opts;
+    const { signer } = this.opts;
     try {
       const source = await this.server.getAccount(signer.publicKey);
-      const built = new TransactionBuilder(source, { fee: BASE_FEE, networkPassphrase })
-        .addOperation(
-          this.contract.call(
-            "submit",
-            nativeToScVal(receipt.anchorDomain, { type: "string" }),
-            nativeToScVal(timestamp, { type: "u64" }),
-            nativeToScVal(host, { type: "string" }),
-            xdr.ScVal.scvBytes(Buffer.from(rawBody)),
-            xdr.ScVal.scvBytes(Buffer.from(signature)),
-          ),
-        )
-        .setTimeout(30)
-        .build();
+      const built = this.build(source, receipt);
 
       // A contract refusal (unbound key, duplicate) shows up here, before any fee.
       const sim = await this.server.simulateTransaction(built);
