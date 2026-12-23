@@ -34,6 +34,9 @@ import {
   type SettlementSubmitter,
   type SettlementStrategy,
   type StoredRun,
+  InMemoryReceiptOutbox,
+  resumePendingReceipts,
+  silentLogger,
 } from "@corridor/engine";
 import type { TransactionStatus } from "@corridor/adapter-kit";
 import type { Receipt, ReceiptContractClient } from "@corridor/receipts";
@@ -3780,6 +3783,46 @@ describe("publishing receipts after completion (#925)", () => {
     const r = await execute(intent("publish-refused"), corridor(), d);
     expect(r.ok).toBe(false);
     expect(publishReceipts.client.submit).not.toHaveBeenCalled();
+  });
+
+  it.each(["error", "refunded", "expired"] as const)(
+    "submits the %s receipt of a run the anchor failed (#926)",
+    async (status) => {
+      const publishReceipts = publishing(accepted, { ...receipt, status });
+      const refundStatus = {
+        amountRefunded: { asset: "USDC", amount: "100.00" },
+        amountFee: { asset: "USDC", amount: "0" },
+        payments: [],
+        completeness: "full" as const,
+      };
+      const failing = {
+        ...deps({ terminalFailure: true, refundStatus }),
+        sleep: async () => {},
+        publishReceipts,
+      };
+      const r = await execute(intent(`publish-${status}`), corridor(), failing);
+      expect(r.ok).toBe(false);
+      expect(publishReceipts.client.submit).toHaveBeenCalledWith({ ...receipt, status });
+    },
+  );
+
+  it("submits after a restart what was lost before it (#930)", async () => {
+    const outbox = new InMemoryReceiptOutbox();
+    const store = new InMemoryIdempotencyStore();
+    const down = publishing(async () => {
+      throw new Error("process died");
+    });
+    await execute(intent("publish-crash"), corridor(), {
+      ...deps(),
+      idempotency: store,
+      publishReceipts: { ...down, outbox },
+    });
+    expect(await outbox.list()).toEqual(["publish-crash"]);
+
+    const back = publishing(accepted);
+    await resumePendingReceipts({ ...back, outbox }, store, silentLogger);
+    expect(back.client.submit).toHaveBeenCalledOnce();
+    expect(await outbox.list()).toEqual([]);
   });
 
   it("submits nothing that the anchor did not sign", async () => {
