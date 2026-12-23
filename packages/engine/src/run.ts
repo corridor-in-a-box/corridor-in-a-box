@@ -88,7 +88,13 @@ import {
   type RouteChoice,
 } from "./observability";
 import type { CheckResult, GateContext, PreSettleGate } from "./gate";
-import { publishRunReceipt, type ReceiptPublishing, type ReceiptSink } from "./receipts";
+import {
+  markReceiptPending,
+  publishRunReceipt,
+  type ReceiptPublishing,
+  type ReceiptSink,
+} from "./receipts";
+import { quoteHash, type QuoteCommitment } from "./quote-commitment";
 import {
   BREAKER_METRICS,
   MeteredCorridorHealthStore,
@@ -154,10 +160,15 @@ export interface EngineDeps {
    */
   receipts?: ReceiptSink;
   /**
-   * Publish a completed run's receipt on chain. Off when omitted. `execute()`
+   * Publish a finished run's receipt on chain. Off when omitted. `execute()`
    * waits for the transaction to confirm before returning.
    */
   publishReceipts?: ReceiptPublishing;
+  /**
+   * Records the accepted quote's hash before settlement (#928). Off when
+   * omitted. A failure is logged and the payment goes on.
+   */
+  commitQuote?: (commitment: QuoteCommitment) => Promise<void>;
   /** Maximum payment amount while a corridor has no fresh canary proof. Defaults to "10". */
   unprovenMaxAmount?: string;
   /**
@@ -798,6 +809,7 @@ async function runAttempt(
   run.quoteFirm = q.value.firm;
   run.priceLabel = q.value.firm ? "locked" : "indicative";
   run.settlementAmount = q.value.sourceAmount.amount;
+  run.promisedAmount = q.value.destAmount;
 
   const guaranteeEstimates = Boolean(opts.guaranteeEstimates ?? deps.guaranteeEstimates);
   let guaranteedAmountStr: string | undefined;
@@ -1013,6 +1025,24 @@ async function runAttempt(
       return finishFailure(expired);
     }
 
+    if (deps.commitQuote) {
+      const commitment: QuoteCommitment = {
+        provenance: "sender-recorded",
+        idempotencyKey: run.idempotencyKey,
+        quoteHash: quoteHash(q.value),
+      };
+      const fields = { ...commitment, corridorId: corridor.id };
+      try {
+        await deps.commitQuote(commitment);
+        (deps.logger ?? silentLogger).log("info", "corridor.quote.committed", fields);
+      } catch (cause) {
+        (deps.logger ?? silentLogger).log("warn", "corridor.quote.commit_failed", {
+          ...fields,
+          error: cause instanceof Error ? cause.message : String(cause),
+        });
+      }
+    }
+
     {
       const t = await advance("settling");
       if (!t.ok) return die(t.error);
@@ -1138,6 +1168,7 @@ async function runAttempt(
 
   // --- 5. complete ------------------------------------------------------
   {
+    await markReceiptPending(deps.publishReceipts, run, deps.logger ?? silentLogger);
     const t = await advance("completed");
     if (!t.ok) return die(t.error);
   }
@@ -1674,6 +1705,11 @@ async function emitTransition(
       });
     }
   }
+  // A receipt only for successes would hide failures (#926). Completed runs
+  // publish where they complete.
+  if (run.state === "failed" || run.state === "refunded" || run.state === "held") {
+    await publishRunReceipt(deps.publishReceipts, run, deps.logger ?? silentLogger);
+  }
 }
 
 /**
@@ -2084,6 +2120,7 @@ async function resumeRun(
   }
 
   if (run.state === "reconciled") {
+    await markReceiptPending(deps.publishReceipts, run, deps.logger ?? silentLogger);
     const done = await context.advance("completed");
     if (!done.ok) return done;
     await recordOutcome("completed");

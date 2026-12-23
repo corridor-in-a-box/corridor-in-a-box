@@ -45,6 +45,27 @@ create table if not exists corridor_audit (
   constraint corridor_audit_transition_once unique (idempotency_key, version, to_state)
 );`;
 
+/**
+ * Lets several receipt events share a transition's (version, to_state) (#924):
+ * `receipt_id` joins the unique key, and is '' for an ordinary transition.
+ * Generated from `detail`, so the insert is the same for both. Runs once; the
+ * constraint keeps its name, so an older replica still inserts during a rollout.
+ */
+export const AUDIT_MIGRATION_SQL = `
+do $$
+begin
+  if not exists (
+    select 1 from pg_attribute
+     where attrelid = 'corridor_audit'::regclass and attname = 'receipt_id' and not attisdropped
+  ) then
+    alter table corridor_audit
+      add column receipt_id text generated always as (coalesce(detail->>'receiptId', '')) stored,
+      drop constraint corridor_audit_transition_once,
+      add constraint corridor_audit_transition_once
+        unique (idempotency_key, version, to_state, receipt_id);
+  end if;
+end $$;`;
+
 const FIXED = new Set([
   "idempotencyKey",
   "corridorId",

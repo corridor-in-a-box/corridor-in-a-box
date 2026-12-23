@@ -257,7 +257,7 @@ export function formatKeysCheck(report: KeysCheckReport): string {
   return lines.join("\n");
 }
 
-function defaultReceiptsDeployment(network: KeysNetwork): {
+export function defaultReceiptsDeployment(network: KeysNetwork): {
   rpcUrl: string;
   networkPassphrase: string;
   contractId: string | null;

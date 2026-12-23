@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { ReceiptDetail } from "@/components/ReceiptDetail";
+import { ReceiptVerifier } from "@/components/ReceiptVerifier";
 import { isReceiptHash, type ReceiptPageData } from "@/lib/receipts";
 
 export async function generateMetadata({
@@ -19,10 +20,28 @@ async function loadTestnetReceipt(_hash: string): Promise<ReceiptPageData | null
   return null;
 }
 
-export default async function ReceiptPage({ params }: { params: Promise<{ hash: string }> }) {
+export default async function ReceiptPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ hash: string }>;
+  searchParams: Promise<{ tx?: string | string[] }>;
+}) {
   const { hash } = await params;
+  const { tx } = await searchParams;
   const validHash = isReceiptHash(hash);
   const receipt = validHash ? await loadTestnetReceipt(hash) : null;
 
-  return <ReceiptDetail hash={hash} validHash={validHash} receipt={receipt} />;
+  return (
+    <div className="flex flex-col gap-8">
+      <ReceiptDetail hash={hash} validHash={validHash} receipt={receipt} />
+      {validHash ? (
+        <ReceiptVerifier
+          hash={hash}
+          contractId={process.env.NEXT_PUBLIC_RECEIPTS_CONTRACT_ID || null}
+          initialTxHash={typeof tx === "string" ? tx : ""}
+        />
+      ) : null}
+    </div>
+  );
 }

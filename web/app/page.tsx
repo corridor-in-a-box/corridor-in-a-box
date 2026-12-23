@@ -3,6 +3,7 @@ import { ArrowRight, Boxes, ShieldCheck, Repeat, Activity, Info, Link2 } from "l
 import { Button } from "@/components/ui/Button";
 import { CorridorCard } from "@/components/CorridorCard";
 import { LatestRealRun } from "@/components/LatestRealRun";
+import { LatestReceipt } from "@/components/LatestReceipt";
 import { LivenessLegend } from "@/components/LivenessLegend";
 import { AttestedAnchorsSection } from "@/components/AttestedAnchorsSection";
 import { NetworkSwitch } from "@/components/NetworkSwitch";
@@ -13,6 +14,7 @@ import { corridors, liveness } from "@/lib/corridors";
 import { NETWORK_LABEL, type NetworkId } from "@/lib/network";
 import { fetchRateSummaries } from "@/lib/rate-summaries";
 import { buildRateHistory } from "@/lib/rates";
+import { latestTestnetReceipt } from "@/lib/latest-receipt";
 import { latestReferenceRun } from "@/lib/reference-runs";
 import { fetchAttestations, registryId, REGISTRY_NETWORK } from "@/lib/registry";
 
@@ -70,6 +72,10 @@ export default async function Home() {
 
       <section aria-labelledby="latest-run-heading">
         <LatestRealRun run={latestReferenceRun()} />
+      </section>
+
+      <section aria-labelledby="latest-receipt-heading">
+        <LatestReceipt receipt={latestTestnetReceipt()} />
       </section>
 
       {/* Features */}
