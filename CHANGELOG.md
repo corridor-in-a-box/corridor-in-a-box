@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — latest receipt on the dashboard (#952)
+
+- The home page shows the newest testnet receipt from `web/lib/generated/testnet-receipts.json`,
+  or says that none has been published yet. It never shows a sample.
+
 ### Fixed — `stellar.toml` hash pin accepts uppercase hex (#1003)
 
 - `@corridor/stellar`'s `tomlHashCheck` normalizes the attested pin (trim +
