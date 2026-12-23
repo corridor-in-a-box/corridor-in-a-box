@@ -868,6 +868,241 @@ fn rejects_a_country_that_is_not_alpha2() {
         .put_meta(&d, &codes(&f.env, &["NGN"]), &None, &f.attester);
 }
 
+fn has_meta_entry(f: &Fixture, d: &String) -> bool {
+    f.env.as_contract(&f.client.address, || {
+        f.env.storage().persistent().has(&DataKey::Meta(d.clone()))
+    })
+}
+
+fn has_receive_entry(f: &Fixture, d: &String) -> bool {
+    f.env.as_contract(&f.client.address, || {
+        f.env
+            .storage()
+            .persistent()
+            .has(&DataKey::Receive(d.clone()))
+    })
+}
+
+/// Builds a distinct asset code of exact length `MAX_ASSET_CODE_LEN` using
+/// `ASSET_NAMES[index]` as a unique prefix.
+fn max_len_asset_code(index: usize) -> std::string::String {
+    let mut s = std::string::String::from(ASSET_NAMES[index]);
+    while s.len() < MAX_ASSET_CODE_LEN as usize {
+        s.push('X');
+    }
+    s
+}
+
+#[test]
+fn meta_asset_code_boundary_accepts_max_length_and_rejects_oversized_without_mutation() {
+    assert_eq!(AT_LIMIT_CODE.len(), MAX_ASSET_CODE_LEN as usize);
+    assert_eq!(OVER_LIMIT_CODE.len(), MAX_ASSET_CODE_LEN as usize + 1);
+
+    let f = setup();
+    f.env.ledger().set_sequence_number(1_000);
+    let d = domain(&f.env);
+    put(&f, &d);
+    let before_anchor = f.client.get_anchor(&d);
+
+    // Oversized asset code (boundary + 1) on an empty metadata slot is rejected
+    // with zero persistent storage mutation and no events.
+    let res = f.client.try_put_meta(
+        &d,
+        &codes(&f.env, &[OVER_LIMIT_CODE]),
+        &country(&f.env, "NG"),
+        &f.attester,
+    );
+    assert_eq!(res, Err(Ok(Error::InvalidAssetCode)));
+    assert!(!has_meta_entry(&f, &d));
+    assert_eq!(f.client.try_get_meta(&d), Err(Ok(Error::NotFound)));
+    assert!(f.env.events().all().events().is_empty());
+
+    // Exact boundary length (MAX_ASSET_CODE_LEN) is accepted and stored verbatim.
+    let at_limit = codes(&f.env, &[AT_LIMIT_CODE]);
+    f.client
+        .put_meta(&d, &at_limit, &country(&f.env, "NG"), &f.attester);
+    let before_meta = f.client.get_meta(&d);
+    assert_eq!(before_meta.receive_assets, at_limit);
+    assert_eq!(before_meta.country, country(&f.env, "NG"));
+    assert_eq!(before_meta.attested_ledger, 1_000);
+    assert!(f
+        .client
+        .receives_asset(&d, &String::from_str(&f.env, AT_LIMIT_CODE)));
+
+    // Subsequent rejected writes (boundary + 1 alone, mixed with a valid code,
+    // or empty) must leave existing metadata and anchor records untouched.
+    f.env.ledger().set_sequence_number(2_000);
+    for invalid_list in [
+        &[OVER_LIMIT_CODE][..],
+        &["NGN", OVER_LIMIT_CODE][..],
+        &[""][..],
+    ] {
+        let res = f.client.try_put_meta(
+            &d,
+            &codes(&f.env, invalid_list),
+            &country(&f.env, "KE"),
+            &f.attester,
+        );
+        assert_eq!(res, Err(Ok(Error::InvalidAssetCode)));
+        assert_eq!(f.client.get_meta(&d), before_meta);
+        assert_eq!(f.client.get_anchor(&d), before_anchor);
+        assert!(f.env.events().all().events().is_empty());
+    }
+}
+
+#[test]
+fn meta_country_length_boundary_accepts_exact_and_rejects_oversized_without_mutation() {
+    assert_eq!(COUNTRY_CODE_LEN, 2);
+
+    let f = setup();
+    f.env.ledger().set_sequence_number(1_000);
+    let d = domain(&f.env);
+    put(&f, &d);
+    let before_anchor = f.client.get_anchor(&d);
+
+    // Reject boundary + 1 ("NGA"), boundary - 1 ("N"), empty (""), and 2-byte
+    // non-ASCII UTF-8 ("É") on an empty metadata slot with zero mutation.
+    for bad in ["NGA", "N", "", "\u{00C9}"] {
+        let res = f.client.try_put_meta(
+            &d,
+            &codes(&f.env, &["NGN"]),
+            &country(&f.env, bad),
+            &f.attester,
+        );
+        assert_eq!(res, Err(Ok(Error::InvalidCountry)), "accepted {bad:?}");
+        assert!(!has_meta_entry(&f, &d));
+        assert_eq!(f.client.try_get_meta(&d), Err(Ok(Error::NotFound)));
+        assert!(f.env.events().all().events().is_empty());
+    }
+
+    // Exact COUNTRY_CODE_LEN uppercase ASCII is accepted cleanly.
+    f.client.put_meta(
+        &d,
+        &codes(&f.env, &["KES"]),
+        &country(&f.env, "KE"),
+        &f.attester,
+    );
+    let before_meta = f.client.get_meta(&d);
+    assert_eq!(before_meta.country, country(&f.env, "KE"));
+    assert_eq!(before_meta.attested_ledger, 1_000);
+
+    // Rejected overwrites (boundary + 1 and boundary - 1) must not mutate
+    // existing metadata, its ledger timestamp, or emit events.
+    f.env.ledger().set_sequence_number(2_000);
+    for bad in ["KEN", "K"] {
+        let res = f.client.try_put_meta(
+            &d,
+            &codes(&f.env, &["NGN"]),
+            &country(&f.env, bad),
+            &f.attester,
+        );
+        assert_eq!(res, Err(Ok(Error::InvalidCountry)), "accepted {bad:?}");
+        assert_eq!(f.client.get_meta(&d), before_meta);
+        assert_eq!(f.client.get_anchor(&d), before_anchor);
+        assert!(f.env.events().all().events().is_empty());
+    }
+}
+
+#[test]
+fn meta_max_payload_accepts_full_list_of_max_length_codes_and_rejects_overflow_without_mutation() {
+    let f = setup();
+    f.env.ledger().set_sequence_number(1_000);
+    let d = domain(&f.env);
+    put(&f, &d);
+
+    let max_strings: std::vec::Vec<std::string::String> =
+        (0..ASSET_NAMES.len()).map(max_len_asset_code).collect();
+    let mut at_limit = Vec::new(&f.env);
+    let mut over_limit = Vec::new(&f.env);
+    for (i, s) in max_strings.iter().enumerate() {
+        assert_eq!(s.len(), MAX_ASSET_CODE_LEN as usize);
+        let sdk_str = String::from_str(&f.env, s);
+        if i < MAX_RECEIVE_ASSETS as usize {
+            at_limit.push_back(sdk_str.clone());
+        }
+        over_limit.push_back(sdk_str);
+    }
+    assert_eq!(at_limit.len(), MAX_RECEIVE_ASSETS);
+    assert_eq!(over_limit.len(), MAX_RECEIVE_ASSETS + 1);
+
+    // Overflow on an empty metadata slot rejects with zero storage mutation.
+    let res = f
+        .client
+        .try_put_meta(&d, &over_limit, &country(&f.env, "NG"), &f.attester);
+    assert_eq!(res, Err(Ok(Error::TooManyAssets)));
+    assert!(!has_meta_entry(&f, &d));
+    assert_eq!(f.client.try_get_meta(&d), Err(Ok(Error::NotFound)));
+    assert!(f.env.events().all().events().is_empty());
+
+    // Exact ceiling (MAX_RECEIVE_ASSETS entries, each MAX_ASSET_CODE_LEN bytes)
+    // plus max-length country code is accepted cleanly.
+    f.client
+        .put_meta(&d, &at_limit, &country(&f.env, "NG"), &f.attester);
+    let before_meta = f.client.get_meta(&d);
+    assert_eq!(before_meta.receive_assets, at_limit);
+    assert_eq!(before_meta.country, country(&f.env, "NG"));
+    assert_eq!(before_meta.attested_ledger, 1_000);
+
+    // Overflow overwrite leaves existing metadata completely untouched.
+    f.env.ledger().set_sequence_number(2_000);
+    let res = f
+        .client
+        .try_put_meta(&d, &over_limit, &country(&f.env, "KE"), &f.attester);
+    assert_eq!(res, Err(Ok(Error::TooManyAssets)));
+    assert_eq!(f.client.get_meta(&d), before_meta);
+    assert!(f.env.events().all().events().is_empty());
+}
+
+#[test]
+fn receive_asset_code_boundary_accepts_max_length_and_rejects_oversized_without_mutation() {
+    let f = setup();
+    f.env.ledger().set_sequence_number(1_000);
+    let d = domain(&f.env);
+    put(&f, &d);
+    let before_anchor = f.client.get_anchor(&d);
+
+    // Oversized asset code (boundary + 1) on an empty receive slot rejects with
+    // zero storage mutation and no events.
+    let res = f
+        .client
+        .try_put_receive(&d, &unbounded(&f.env, &[OVER_LIMIT_CODE]), &f.attester);
+    assert_eq!(res, Err(Ok(Error::InvalidAssetCode)));
+    assert!(!has_receive_entry(&f, &d));
+    assert_eq!(f.client.try_get_receive(&d), Err(Ok(Error::NotFound)));
+    assert!(f.env.events().all().events().is_empty());
+
+    // Exact ceiling: MAX_RECEIVE_ASSETS entries each with MAX_ASSET_CODE_LEN code.
+    let max_strings: std::vec::Vec<std::string::String> = (0..MAX_RECEIVE_ASSETS as usize)
+        .map(max_len_asset_code)
+        .collect();
+    let mut at_limit = Vec::new(&f.env);
+    for s in &max_strings {
+        at_limit.push_back(entry(&f.env, s, Some(ONE), Some(10 * ONE)));
+    }
+    f.client.put_receive(&d, &at_limit, &f.attester);
+    let before_receive = f.client.get_receive(&d);
+    assert_eq!(before_receive.assets, at_limit);
+    assert_eq!(before_receive.attested_ledger, 1_000);
+    assert_eq!(
+        f.client
+            .receive_limits(&d, &String::from_str(&f.env, &max_strings[0])),
+        Some(entry(&f.env, &max_strings[0], Some(ONE), Some(10 * ONE)))
+    );
+
+    // Subsequent rejected writes (boundary + 1 alone or mixed with a valid code)
+    // leave the stored receive list and anchor record completely untouched.
+    f.env.ledger().set_sequence_number(2_000);
+    for invalid_list in [&[OVER_LIMIT_CODE][..], &["NGN", OVER_LIMIT_CODE][..]] {
+        let res = f
+            .client
+            .try_put_receive(&d, &unbounded(&f.env, invalid_list), &f.attester);
+        assert_eq!(res, Err(Ok(Error::InvalidAssetCode)));
+        assert_eq!(f.client.get_receive(&d), before_receive);
+        assert_eq!(f.client.get_anchor(&d), before_anchor);
+        assert!(f.env.events().all().events().is_empty());
+    }
+}
+
 #[test]
 fn emits_its_own_event_for_metadata() {
     let f = setup();
@@ -1785,4 +2020,164 @@ fn bump_keeps_a_suspension_alive_alongside_the_record() {
     assert_eq!(ttl(), 100);
     f.client.bump(&d);
     assert_eq!(ttl(), TTL_EXTEND_TO);
+}
+
+// --- quorum & active attester governance ----------------------------------
+
+#[test]
+fn genesis_enrolls_initial_attester_with_quorum_one() {
+    let f = setup();
+    assert_eq!(f.client.quorum(), 1);
+    assert_eq!(f.client.active_attester_count(), 1);
+    assert_eq!(
+        f.client.active_attesters(),
+        Vec::from_array(&f.env, [f.attester.clone()])
+    );
+    assert!(f.client.is_attester(&f.attester));
+}
+
+#[test]
+fn quorum_and_attester_transitions_follow_safety_rules() {
+    let f = setup();
+    let bob = Address::generate(&f.env);
+    let carol = Address::generate(&f.env);
+
+    // Add two more attesters and raise quorum to 2-of-3.
+    f.client.add_attester(&bob);
+    f.client.add_attester(&carol);
+    assert_eq!(f.client.active_attester_count(), 3);
+    assert!(f.client.is_attester(&bob));
+    assert!(f.client.is_attester(&carol));
+
+    f.client.set_quorum(&2);
+    assert_eq!(f.client.quorum(), 2);
+
+    // Removing one leaves 2-of-2, which is valid.
+    f.client.remove_attester(&carol);
+    assert_eq!(f.client.active_attester_count(), 2);
+    assert!(!f.client.is_attester(&carol));
+
+    // Removing another would drop active count to 1 < quorum (2) -> refused.
+    assert_eq!(
+        f.client.try_remove_attester(&bob),
+        Err(Ok(Error::QuorumWouldExceedAttesters))
+    );
+    assert_eq!(f.client.active_attester_count(), 2);
+    assert!(f.client.is_attester(&bob));
+
+    // Lower quorum first, then remove the genesis attester cleanly.
+    f.client.set_quorum(&1);
+    f.client.remove_attester(&f.attester);
+    assert_eq!(f.client.active_attester_count(), 1);
+    assert!(!f.client.is_attester(&f.attester));
+    assert!(f.client.is_attester(&bob));
+
+    // Cannot remove the last remaining attester while quorum is 1.
+    assert_eq!(
+        f.client.try_remove_attester(&bob),
+        Err(Ok(Error::QuorumWouldExceedAttesters))
+    );
+
+    // Re-adding a previously removed attester succeeds.
+    f.client.add_attester(&carol);
+    assert_eq!(f.client.active_attester_count(), 2);
+    assert!(f.client.is_attester(&carol));
+}
+
+#[test]
+fn invalid_quorum_and_attester_operations_return_typed_errors() {
+    let f = setup();
+    let stranger = Address::generate(&f.env);
+
+    // Duplicate enrollment.
+    assert_eq!(
+        f.client.try_add_attester(&f.attester),
+        Err(Ok(Error::AttesterAlreadyEnrolled))
+    );
+
+    // Removing an address that is not enrolled.
+    assert_eq!(
+        f.client.try_remove_attester(&stranger),
+        Err(Ok(Error::AttesterNotFound))
+    );
+
+    // Quorum cannot be zero or exceed active attester count.
+    assert_eq!(f.client.try_set_quorum(&0), Err(Ok(Error::InvalidQuorum)));
+    assert_eq!(f.client.try_set_quorum(&2), Err(Ok(Error::InvalidQuorum)));
+    assert_eq!(f.client.quorum(), 1);
+}
+
+#[test]
+fn rejects_enrolling_more_than_max_attesters() {
+    let f = setup();
+    // Genesis already enrolled 1 attester.
+    for _ in 1..MAX_ATTESTERS {
+        f.client.add_attester(&Address::generate(&f.env));
+    }
+    assert_eq!(f.client.active_attester_count(), MAX_ATTESTERS);
+
+    let overflow = Address::generate(&f.env);
+    assert_eq!(
+        f.client.try_add_attester(&overflow),
+        Err(Ok(Error::TooManyAttesters))
+    );
+    assert_eq!(f.client.active_attester_count(), MAX_ATTESTERS);
+}
+
+#[test]
+fn upgraded_contract_without_quorum_keys_falls_back_cleanly() {
+    let f = setup();
+    // Simulate a pre-upgrade contract instance that lacks Attesters and Quorum keys.
+    f.env.as_contract(&f.client.address, || {
+        f.env.storage().instance().remove(&DataKey::Attesters);
+        f.env.storage().instance().remove(&DataKey::Quorum);
+    });
+
+    assert_eq!(f.client.quorum(), 1);
+    assert_eq!(f.client.active_attester_count(), 1);
+    assert!(f.client.is_attester(&f.attester));
+
+    // Removing the sole fallback attester is still refused.
+    assert_eq!(
+        f.client.try_remove_attester(&f.attester),
+        Err(Ok(Error::QuorumWouldExceedAttesters))
+    );
+
+    // Adding a second attester materializes the keys and allows quorum 2.
+    let second = Address::generate(&f.env);
+    f.client.add_attester(&second);
+    f.client.set_quorum(&2);
+    assert_eq!(f.client.quorum(), 2);
+    assert_eq!(f.client.active_attester_count(), 2);
+}
+
+#[test]
+fn emits_events_for_quorum_and_attester_changes() {
+    let f = setup();
+    let bob = Address::generate(&f.env);
+
+    f.client.add_attester(&bob);
+    let added = AttesterAdded {
+        attester: bob.clone(),
+        active_attesters: 2,
+    }
+    .to_xdr(&f.env, &f.client.address);
+    assert_eq!(f.env.events().all().events(), [added]);
+
+    f.client.set_quorum(&2);
+    let updated = QuorumUpdated {
+        threshold: 2,
+        active_attesters: 2,
+    }
+    .to_xdr(&f.env, &f.client.address);
+    assert_eq!(f.env.events().all().events(), [updated]);
+
+    f.client.set_quorum(&1);
+    f.client.remove_attester(&bob);
+    let removed = AttesterRemoved {
+        attester: bob,
+        active_attesters: 1,
+    }
+    .to_xdr(&f.env, &f.client.address);
+    assert_eq!(f.env.events().all().events(), [removed]);
 }

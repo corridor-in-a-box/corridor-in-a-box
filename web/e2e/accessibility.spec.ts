@@ -698,6 +698,14 @@ test.describe("receipt pages (/receipts)", () => {
     await expectAccessible(page, "receipt views");
   });
 
+  test("every receipt shown says how strong it is", async ({ page }) => {
+    await page.goto(RECEIPT_FIXTURE_PAGE);
+    // Once beside the detail figures, once on each of the two listed receipts.
+    await expect(page.getByText("Anchor signed", { exact: true })).toHaveCount(2);
+    await expect(page.getByText("Unsigned", { exact: true })).toHaveCount(1);
+    await expect(page.getByText(/The anchor cannot later deny this statement/)).toBeVisible();
+  });
+
   test("the figures are a term/value list a screen reader can pair up", async ({ page }) => {
     await page.goto(RECEIPT_FIXTURE_PAGE);
     const terms = page.locator("dl dt");

@@ -1,7 +1,10 @@
+import type { ReceiptProvenance } from "./receipt-provenance";
+
 export interface CorridorReceiptItem {
   readonly hash: string;
   readonly anchorDomain: string;
   readonly status: string;
+  readonly provenance: ReceiptProvenance;
   readonly deliveredSummary: string | null;
   readonly recordedAt: string;
   readonly isFixture: boolean;

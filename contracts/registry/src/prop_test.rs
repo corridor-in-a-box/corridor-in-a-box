@@ -65,6 +65,31 @@ fn domain_strategy() -> impl Strategy<Value = std::string::String> {
     "[a-z0-9.-]{1,64}"
 }
 
+const ATTESTER_POOL_SIZE: usize = 8;
+
+#[derive(Clone, Debug)]
+enum QuorumOp {
+    AddAttester(usize),
+    RemoveAttester(usize),
+    SetQuorum(u32),
+}
+
+fn quorum_op_strategy() -> impl Strategy<Value = QuorumOp> {
+    prop_oneof![
+        4 => (0..ATTESTER_POOL_SIZE).prop_map(QuorumOp::AddAttester),
+        4 => (0..ATTESTER_POOL_SIZE).prop_map(QuorumOp::RemoveAttester),
+        4 => prop_oneof![
+            1 => Just(0u32),
+            6 => 1u32..=(ATTESTER_POOL_SIZE as u32 + 2),
+            1 => Just(u32::MAX),
+        ].prop_map(QuorumOp::SetQuorum),
+    ]
+}
+
+fn quorum_ops_strategy() -> impl Strategy<Value = std::vec::Vec<QuorumOp>> {
+    proptest::collection::vec(quorum_op_strategy(), 1..=48)
+}
+
 proptest! {
     #![proptest_config(config())]
 
@@ -229,5 +254,162 @@ proptest! {
         }]);
         prop_assert!(client.try_put_anchor(&d, &seps, &h, &run, &passed, &attester).is_ok());
         prop_assert_eq!(client.get_anchor(&d).seps, seps);
+    }
+
+    /// Arbitrary sequences of `add_attester`, `remove_attester`, and `set_quorum`
+    /// never leave the registry deadlocked (`quorum > active_attesters`) or with a
+    /// zero quorum. Every invalid transition returns the exact typed `Error` and
+    /// leaves contract state untouched.
+    #[test]
+    fn quorum_state_machine_preserves_invariants(ops in quorum_ops_strategy()) {
+        let f = setup();
+        let mut pool: std::vec::Vec<Address> = std::vec::Vec::with_capacity(ATTESTER_POOL_SIZE);
+        // Index 0 is the genesis attester enrolled by `__constructor`.
+        pool.push(f.attester.clone());
+        for _ in 1..ATTESTER_POOL_SIZE {
+            pool.push(Address::generate(&f.env));
+        }
+
+        let mut model_active: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        model_active.insert(0);
+        let mut model_quorum: u32 = 1;
+
+        // Initial invariants at genesis.
+        prop_assert_eq!(f.client.quorum(), 1);
+        prop_assert_eq!(f.client.active_attester_count(), 1);
+        prop_assert!(f.client.quorum() <= f.client.active_attester_count());
+
+        for op in ops {
+            let prev_quorum = f.client.quorum();
+            let prev_attesters = f.client.active_attesters();
+
+            match op {
+                QuorumOp::AddAttester(idx) => {
+                    let addr = &pool[idx];
+                    let res = f.client.try_add_attester(addr);
+                    if model_active.contains(&idx) {
+                        prop_assert_eq!(res.unwrap_err().unwrap(), Error::AttesterAlreadyEnrolled);
+                        prop_assert_eq!(f.client.quorum(), prev_quorum);
+                        prop_assert_eq!(f.client.active_attesters(), prev_attesters);
+                    } else {
+                        prop_assert!(res.is_ok());
+                        model_active.insert(idx);
+                    }
+                }
+                QuorumOp::RemoveAttester(idx) => {
+                    let addr = &pool[idx];
+                    let res = f.client.try_remove_attester(addr);
+                    if !model_active.contains(&idx) {
+                        prop_assert_eq!(res.unwrap_err().unwrap(), Error::AttesterNotFound);
+                        prop_assert_eq!(f.client.quorum(), prev_quorum);
+                        prop_assert_eq!(f.client.active_attesters(), prev_attesters);
+                    } else if (model_active.len() as u32) - 1 < model_quorum {
+                        prop_assert_eq!(
+                            res.unwrap_err().unwrap(),
+                            Error::QuorumWouldExceedAttesters
+                        );
+                        prop_assert_eq!(f.client.quorum(), prev_quorum);
+                        prop_assert_eq!(f.client.active_attesters(), prev_attesters);
+                    } else {
+                        prop_assert!(res.is_ok());
+                        model_active.remove(&idx);
+                    }
+                }
+                QuorumOp::SetQuorum(threshold) => {
+                    let res = f.client.try_set_quorum(&threshold);
+                    if threshold == 0 || threshold > model_active.len() as u32 {
+                        prop_assert_eq!(res.unwrap_err().unwrap(), Error::InvalidQuorum);
+                        prop_assert_eq!(f.client.quorum(), prev_quorum);
+                        prop_assert_eq!(f.client.active_attesters(), prev_attesters);
+                    } else {
+                        prop_assert!(res.is_ok());
+                        model_quorum = threshold;
+                    }
+                }
+            }
+
+            // Core quorum invariants after every transition.
+            let q = f.client.quorum();
+            let active = f.client.active_attesters();
+            let count = f.client.active_attester_count();
+
+            prop_assert!(q >= 1);
+            prop_assert!(count >= 1);
+            prop_assert!(q <= count);
+            prop_assert_eq!(count, active.len());
+            prop_assert_eq!(q, model_quorum);
+            prop_assert_eq!(count, model_active.len() as u32);
+
+            // Set membership matches the reference model with no duplicates.
+            for (i, addr) in pool.iter().enumerate() {
+                prop_assert_eq!(f.client.is_attester(addr), model_active.contains(&i));
+            }
+            for i in 0..active.len() {
+                for j in (i + 1)..active.len() {
+                    prop_assert_ne!(active.get_unchecked(i), active.get_unchecked(j));
+                }
+            }
+        }
+    }
+
+    /// A non-admin caller (even an enrolled attester) can never mutate the
+    /// active attester set or quorum threshold.
+    #[test]
+    fn non_admin_cannot_mutate_quorum_state(op in quorum_op_strategy()) {
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let attester = Address::generate(&env);
+        let intruder = Address::generate(&env);
+        let id = env.register(Registry, (admin, attester.clone()));
+        let client = RegistryClient::new(&env, &id);
+
+        let before_quorum = client.quorum();
+        let before_attesters = client.active_attesters();
+
+        match op {
+            QuorumOp::AddAttester(_) => {
+                let target = Address::generate(&env);
+                let args = (target.clone(),).into_val(&env);
+                env.mock_auths(&[MockAuth {
+                    address: &intruder,
+                    invoke: &MockAuthInvoke {
+                        contract: &id,
+                        fn_name: "add_attester",
+                        args,
+                        sub_invokes: &[],
+                    },
+                }]);
+                prop_assert!(client.try_add_attester(&target).is_err());
+            }
+            QuorumOp::RemoveAttester(_) => {
+                let args = (attester.clone(),).into_val(&env);
+                env.mock_auths(&[MockAuth {
+                    address: &intruder,
+                    invoke: &MockAuthInvoke {
+                        contract: &id,
+                        fn_name: "remove_attester",
+                        args,
+                        sub_invokes: &[],
+                    },
+                }]);
+                prop_assert!(client.try_remove_attester(&attester).is_err());
+            }
+            QuorumOp::SetQuorum(threshold) => {
+                let args = (threshold,).into_val(&env);
+                env.mock_auths(&[MockAuth {
+                    address: &intruder,
+                    invoke: &MockAuthInvoke {
+                        contract: &id,
+                        fn_name: "set_quorum",
+                        args,
+                        sub_invokes: &[],
+                    },
+                }]);
+                prop_assert!(client.try_set_quorum(&threshold).is_err());
+            }
+        }
+
+        prop_assert_eq!(client.quorum(), before_quorum);
+        prop_assert_eq!(client.active_attesters(), before_attesters);
     }
 }

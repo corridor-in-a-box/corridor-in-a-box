@@ -232,6 +232,7 @@ describe("openapi.yaml: the document", () => {
         "/metrics",
         "/payments",
         "/payments/{key}",
+        "/payments/{key}/receipt",
         "/readyz",
         "/routes",
         "/routes/compare",

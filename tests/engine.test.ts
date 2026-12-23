@@ -36,6 +36,7 @@ import {
   type StoredRun,
 } from "@corridor/engine";
 import type { TransactionStatus } from "@corridor/adapter-kit";
+import type { Receipt, ReceiptContractClient } from "@corridor/receipts";
 import { fail, ok, type Outcome, type PaymentIntent, settlementId } from "@corridor/types";
 import { StellarPathPaymentStrategy, StellarSettlementSubmitter } from "@corridor/stellar";
 import { Account, Keypair, type Horizon, type Transaction } from "@stellar/stellar-sdk";
@@ -3688,5 +3689,114 @@ describe("routing choice in the audit trail", () => {
     expect(choice.top[1]).not.toHaveProperty("label");
     expect(JSON.stringify(choice)).not.toContain("guaranteed");
     expect(JSON.stringify(choice)).not.toContain("SPEI");
+  });
+});
+
+describe("sender-recorded quote commitment (#928)", () => {
+  it("commits the quote before settling, labelled as the sender's", async () => {
+    const d = deps();
+    const order: string[] = [];
+    const submit = d.submitter.submit.bind(d.submitter);
+    const commitQuote = vi.fn(async () => {
+      order.push("commit");
+    });
+    const r = await execute(intent("commit"), corridor(), {
+      ...d,
+      submitter: {
+        ...d.submitter,
+        submit: async (req) => {
+          order.push("settle");
+          return submit(req);
+        },
+      },
+      commitQuote,
+    });
+
+    expect(r.ok).toBe(true);
+    expect(order).toEqual(["commit", "settle"]);
+    expect(commitQuote).toHaveBeenCalledWith({
+      provenance: "sender-recorded",
+      idempotencyKey: "commit",
+      quoteHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+  });
+
+  it("goes on paying when the commitment fails", async () => {
+    const r = await execute(intent("commit-fails"), corridor(), {
+      ...deps(),
+      commitQuote: async () => {
+        throw new Error("rpc down");
+      },
+    });
+    expect(r.ok).toBe(true);
+  });
+});
+
+describe("promised amounts (#927)", () => {
+  it("keeps the quoted destination amount and quote id on the run", async () => {
+    const d = deps();
+    const r = await execute(intent("promised"), corridor(), d);
+    expect(r.ok).toBe(true);
+    const run = await d.idempotency!.get("promised");
+    expect(run?.quoteId).toBeTruthy();
+    expect(run?.promisedAmount?.asset).toBeTruthy();
+    expect(run?.promisedAmount?.amount).toMatch(/^\d+(\.\d+)?$/);
+  });
+});
+
+describe("publishing receipts after completion (#925)", () => {
+  const receipt: Receipt = {
+    id: "a".repeat(64),
+    sep: 31,
+    anchorDomain: "d.example",
+    transactionId: "tx",
+    kind: "receive",
+    status: "completed",
+    provenance: "anchor-signed",
+    evidence: {
+      rawBody: new Uint8Array([123, 125]),
+      host: "business.example",
+      timestamp: 1,
+      signature: new Uint8Array(64),
+    },
+  };
+  const publishing = (submit: ReceiptContractClient["submit"], found = receipt) => ({
+    client: { submit: vi.fn(submit) },
+    find: () => found,
+  });
+  const accepted: ReceiptContractClient["submit"] = async () => ok({ txHash: "h" });
+
+  it("submits a completed run's signed receipt", async () => {
+    const publishReceipts = publishing(accepted);
+    const r = await execute(intent("publish"), corridor(), { ...deps(), publishReceipts });
+    expect(r.ok).toBe(true);
+    expect(publishReceipts.client.submit).toHaveBeenCalledOnce();
+    expect(publishReceipts.client.submit).toHaveBeenCalledWith(receipt);
+  });
+
+  it("submits nothing for a run that did not complete", async () => {
+    const publishReceipts = publishing(accepted);
+    const d: EngineDeps = { ...deps(), publishReceipts, unsafeSkipPreSettleGate: false };
+    const r = await execute(intent("publish-refused"), corridor(), d);
+    expect(r.ok).toBe(false);
+    expect(publishReceipts.client.submit).not.toHaveBeenCalled();
+  });
+
+  it("submits nothing that the anchor did not sign", async () => {
+    const publishReceipts = publishing(accepted, { ...receipt, provenance: "unsigned" });
+    await execute(intent("publish-unsigned"), corridor(), { ...deps(), publishReceipts });
+    expect(publishReceipts.client.submit).not.toHaveBeenCalled();
+  });
+
+  it("keeps the payment completed when publishing throws", async () => {
+    const publishReceipts = publishing(async () => {
+      throw new Error("rpc down");
+    });
+    const r = await execute(intent("publish-fails"), corridor(), {
+      ...deps(),
+      publishReceipts,
+    });
+    expect(r.ok).toBe(true);
+    expect(publishReceipts.client.submit).toHaveBeenCalledOnce();
   });
 });

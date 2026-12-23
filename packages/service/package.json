@@ -42,6 +42,7 @@
     "@corridor/types": "workspace:*",
     "@corridor/manifest": "workspace:*",
     "@corridor/engine": "workspace:*",
+    "@corridor/receipts": "workspace:*",
     "@corridor/adapter-kit": "workspace:*",
     "@corridor/probe": "workspace:*",
     "@corridor/router": "workspace:*",
