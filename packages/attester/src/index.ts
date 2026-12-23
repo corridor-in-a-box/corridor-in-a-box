@@ -70,7 +70,11 @@ export enum AttesterContractError {
   DuplicateAsset = 7,
   InvalidCountry = 8,
   InvalidAmount = 9,
+  BatchTooLarge = 10,
 }
+
+/** Mirrors `MAX_BATCH` in the attester contract. */
+export const MAX_BATCH = 20;
 
 /**
  * Mapped back to something legible because a bare "HostError: Error(Contract,
@@ -91,6 +95,7 @@ const CONTRACT_ERRORS: Record<AttesterContractError, string> = {
   [AttesterContractError.InvalidCountry]:
     "country must be an ISO-3166-1 alpha-2 code, two uppercase letters",
   [AttesterContractError.InvalidAmount]: "a receive bound is negative",
+  [AttesterContractError.BatchTooLarge]: `a batch holds at most ${MAX_BATCH} attestations`,
 };
 
 /**
@@ -178,6 +183,47 @@ export class AnchorAttester {
       xdr.ScVal.scvBytes(Buffer.from(result.tomlHash, "hex")),
       nativeToScVal(result.probesRun, { type: "u32" }),
       nativeToScVal(result.probesPassed, { type: "u32" }),
+    ]);
+  }
+
+  /**
+   * {@link AnchorAttester.attest} for up to {@link MAX_BATCH} results in one
+   * transaction. All or nothing: one refused entry writes none of them.
+   */
+  async batchAttest(
+    results: readonly ProbeResult[],
+  ): Promise<Outcome<AttestationRef, AttesterError>> {
+    const label = `batch of ${results.length}`;
+    if (results.length === 0 || results.length > MAX_BATCH) {
+      return fail("MANIFEST_INVALID", `${label}: send 1 to ${MAX_BATCH} attestations`);
+    }
+    const entries: xdr.ScVal[] = [];
+    for (const result of results) {
+      const bad = nonCanonicalDomain(result.domain);
+      if (bad) return bad;
+      if (result.probesPassed & ~result.probesRun) {
+        return fail(
+          "MANIFEST_INVALID",
+          `refusing to submit a result claiming probes passed that were never run ` +
+            `(${result.domain}: run=${result.probesRun} passed=${result.probesPassed})`,
+        );
+      }
+      // A contract struct is a map keyed by field name, in key order.
+      const field = (name: string, val: xdr.ScVal) =>
+        new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(name), val });
+      entries.push(
+        xdr.ScVal.scvMap([
+          field("domain", nativeToScVal(result.domain, { type: "string" })),
+          field("probes_passed", nativeToScVal(result.probesPassed, { type: "u32" })),
+          field("probes_run", nativeToScVal(result.probesRun, { type: "u32" })),
+          field("seps", nativeToScVal(result.seps, { type: "u32" })),
+          field("toml_hash", xdr.ScVal.scvBytes(Buffer.from(result.tomlHash, "hex"))),
+        ]),
+      );
+    }
+    return this.submit("batch_attest", label, [
+      nativeToScVal(this.signer.publicKey(), { type: "address" }),
+      xdr.ScVal.scvVec(entries),
     ]);
   }
 

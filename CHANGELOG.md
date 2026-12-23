@@ -7,6 +7,20 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — contract work missing from closed issues (#962, #964, #966, #968, #970, #963)
+
+- **Contracts now build with soroban-sdk 30 and need stellar-cli 30 or later.** See the migration note in `docs/deploy-rehearsal.md`. Nothing has been deployed or upgraded.
+- Registry: two-step admin handover (`propose_admin`, `accept_admin`, `cancel_admin_proposal`, `pending_admin`).
+- Attester: `batch_attest` for up to 20 domains, all or nothing. `@corridor/attester` adds `batchAttest`.
+- Registry and attester report `contract_version()` and embed source metadata. `@corridor/registry` adds `contractVersion()`.
+
+### Fixed — work missing from closed issues (#913, #972, #973, #1032)
+
+- The pre-settle quote window now refuses a firm quote with no readable expiry, and one with exactly the margin left.
+- `consoleLogger` keeps an error's `cause` chain (three deep) and redacts Authorization headers, bearer tokens and `S...` seeds. `formatLogLine` is exported.
+- `corridor lint` accepts `--json` (`corridor routes` already did).
+- A fair-rate figure in a parallel-market currency now carries its caveat.
+
 ### Added — `corridor receipts list` (#936)
 
 - Lists the receipts the contract holds for an anchor, with `--limit` and `--json`.

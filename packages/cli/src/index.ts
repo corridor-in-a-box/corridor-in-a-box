@@ -274,7 +274,10 @@ async function main(argv: string[]): Promise<number> {
   } else if (cmd === "lint") {
     const rest = argv.slice(1);
     strict = rest.includes("--strict");
-    const unknownFlag = rest.find((a) => a.startsWith("--") && a !== "--strict");
+    json = rest.includes("--json");
+    const unknownFlag = rest.find(
+      (a) => a.startsWith("--") && a !== "--strict" && a !== "--json",
+    );
     if (unknownFlag) {
       console.error(`unknown option for corridor lint: ${unknownFlag}`);
       return EXIT_USAGE;
@@ -284,7 +287,7 @@ async function main(argv: string[]): Promise<number> {
   if (!file) {
     console.error(
       cmd === "lint"
-        ? "usage: corridor lint <file.corridor.yaml> [--strict]"
+        ? "usage: corridor lint <file.corridor.yaml> [--strict] [--json]"
         : `usage: corridor ${cmd} <file.corridor.yaml>`,
     );
     return EXIT_USAGE;
@@ -309,11 +312,22 @@ async function main(argv: string[]): Promise<number> {
         strict,
       });
       const result = await lintCorridor(c);
+      const passed = result.ok && deprecations.exitCode === 0;
+      if (json) {
+        console.log(
+          JSON.stringify(
+            { ...result, ok: passed, deprecations: deprecations.warnings },
+            null,
+            2,
+          ),
+        );
+        return passed ? EXIT_OK : EXIT_FAILED;
+      }
       const output = formatLintResult(result);
       if (deprecations.warnings.length > 0) {
         (strict ? console.error : console.warn)(deprecations.output);
       }
-      if (result.ok && deprecations.exitCode === 0) {
+      if (passed) {
         console.log(output);
         return EXIT_OK;
       }

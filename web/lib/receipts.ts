@@ -1,6 +1,7 @@
 // Pure view-model helpers for /receipts/[hash].
 // No simulated or invented amounts: missing values stay null and render as "Not recorded".
 
+import { fairRateCaveat } from "../../packages/receipts/src/caveat";
 import type { ReceiptProvenance } from "./receipt-provenance";
 
 export interface ReceiptFigure {
@@ -39,6 +40,8 @@ export function formatReceiptFigure(figure: ReceiptFigure | null): string {
 }
 
 export function buildThreeNumbers(data: ReceiptPageData): readonly ReceiptCardEntry[] {
+  const fairDetail = data.fair?.note ?? "Public reference rate at the time of transfer.";
+  const caveat = data.fair ? fairRateCaveat(data.fair.asset) : undefined;
   return [
     {
       key: "promised",
@@ -56,7 +59,7 @@ export function buildThreeNumbers(data: ReceiptPageData): readonly ReceiptCardEn
       key: "fair",
       heading: "Fair rate",
       value: formatReceiptFigure(data.fair),
-      detail: data.fair?.note ?? "Public reference rate at the time of transfer.",
+      detail: caveat ? `${fairDetail} ${caveat}` : fairDetail,
     },
   ];
 }

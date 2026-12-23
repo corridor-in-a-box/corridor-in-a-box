@@ -988,6 +988,19 @@ describe("currentUser", () => {
   });
 });
 
+describe("--json output for CI (#1032)", () => {
+  it("prints a lint result that JSON.parse accepts, with the same exit code", () => {
+    const file = "corridors/reference.corridor.yaml";
+    const r = run(["lint", file, "--json"]);
+
+    expect(r.status).toBe(run(["lint", file]).status);
+    expect(JSON.parse(r.stdout)).toMatchObject({
+      ok: r.status === 0,
+      findings: expect.any(Array),
+    });
+  });
+});
+
 describe("corridor lint", () => {
   const cowrieManifest = () => {
     const loaded = loadCorridor(join(REPO_ROOT, "corridors/ng-cowrie.corridor.yaml"));
