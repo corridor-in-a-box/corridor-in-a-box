@@ -3,6 +3,7 @@
 
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { verifyReceiptSignature } from "@corridor/receipts";
 import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
 import { Sep10Client } from "@corridor/adapter-kit";
 import { loadCorridor, type Corridor } from "@corridor/manifest";
@@ -345,5 +346,31 @@ describe("mock anchor: opt-in /_admin/faults chaos endpoints", () => {
     } finally {
       await chaos.close();
     }
+  });
+});
+
+describe("signed poll responses (#918)", () => {
+  it("signs the exact body with the key in stellar.toml", async () => {
+    const toml = await (await fetch(`${anchor.url}/.well-known/stellar.toml`)).text();
+    const key = /SIGNING_KEY="(G[A-Z2-7]{55})"/.exec(toml)![1]!;
+    const opened = (await (
+      await fetch(`${anchor.url}/sep31/transactions`, {
+        method: "POST",
+        body: JSON.stringify({ amount: "10", receiver_id: "r" }),
+      })
+    ).json()) as { id: string };
+
+    const res = await fetch(`${anchor.url}/sep31/transactions/${opened.id}`);
+    const body = await res.text();
+    const [, t, s] = /^t=(\d+), s=(.+)$/.exec(res.headers.get("signature") ?? "")!;
+    const verify = (sent: string) =>
+      verifyReceiptSignature(
+        Buffer.from(`${t}.${new URL(anchor.url).host}.${sent}`),
+        Buffer.from(s!, "base64"),
+        key,
+      ).ok;
+
+    expect(verify(body)).toBe(true);
+    expect(verify(body.replace('"10"', '"11"'))).toBe(false);
   });
 });

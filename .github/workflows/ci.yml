@@ -189,7 +189,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec vitest run --no-file-parallelism tests/integration/idempotency-pg.test.ts tests/integration/audit-pg.test.ts
+      - run: pnpm exec vitest run --no-file-parallelism tests/integration/idempotency-pg.test.ts tests/integration/audit-pg.test.ts tests/integration/receipts-pg.test.ts
 
   integration-redis:
     runs-on: ubuntu-latest
@@ -256,3 +256,6 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm build
+      # The receipt page in a real browser (#948), on labelled fixture data.
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright test e2e/receipt-page.spec.ts

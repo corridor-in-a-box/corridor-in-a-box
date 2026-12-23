@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
+import { ProvenanceBadge } from "@/components/ProvenanceBadge";
 import type { CorridorReceiptItem } from "@/lib/corridor-receipts";
 
 export function CorridorReceiptsSection({
@@ -43,7 +44,8 @@ export function CorridorReceiptsSection({
                     {receipt.hash.slice(0, 12)}
                     <span aria-hidden>…</span>
                   </Link>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ProvenanceBadge provenance={receipt.provenance} />
                     <Badge variant={receipt.status === "completed" ? "success" : "default"}>
                       {receipt.status}
                     </Badge>

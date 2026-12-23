@@ -1,6 +1,8 @@
 // Pure view-model helpers for /receipts/[hash].
 // No simulated or invented amounts: missing values stay null and render as "Not recorded".
 
+import type { ReceiptProvenance } from "./receipt-provenance";
+
 export interface ReceiptFigure {
   readonly amount: string;
   readonly asset: string;
@@ -11,6 +13,8 @@ export interface ReceiptPageData {
   readonly hash: string;
   readonly anchorDomain: string;
   readonly status: string;
+  /** How strong the receipt is. Required, so no view can leave it out. */
+  readonly provenance: ReceiptProvenance;
   readonly promised: ReceiptFigure | null;
   readonly delivered: ReceiptFigure | null;
   readonly fair: ReceiptFigure | null;

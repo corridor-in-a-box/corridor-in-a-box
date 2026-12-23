@@ -36,6 +36,29 @@ Which currencies the feed covers, how many decimals it uses, how long it keeps o
 prices, and whether testnet has a fiat feed at all are recorded separately before
 any code depends on them (#908).
 
+## The reading the contract can store
+
+`submit` can also read the oracle and keep what it said at submit time (#915).
+It is off until the admin calls `set_oracle(Some(address))`, and read back with
+`get_reference(id)`. It reads the payout currency from the body's
+`amount_out_asset` (`iso4217:XXX`), and stores price, decimals and the oracle's
+timestamp. A currency the feed does not list, or a failing oracle, leaves the
+receipt stored without a price. This is the rate at submit time, not at the time
+of the transfer.
+
+Run on testnet on 2026-12-22 against the Reflector fiat feed
+`CCSSOHTBL3LEWUCBBEB5NJFC2OKFRC74OWEIJIZLRJBGAAU4VMU5NV4W` (base USD, 14
+decimals), with made-up receipts:
+
+| Submit                                                                                                                              | Price stored | CPU instructions | Bytes written | Fee       |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ------------ | ---------------- | ------------- | --------- |
+| [BRL](https://stellar.expert/explorer/testnet/tx/9b562c1e3d35b41eb88127a17233dc1bf6910b21699d23c9698c9332de7636e5)                  | yes          | 4,419,542        | 1,080         | 0.566 XLM |
+| [NGN, not in the feed](https://stellar.expert/explorer/testnet/tx/c2bc7a165c446766aafe92818d636a5728eeaec1c6879dccfaf719c917eb8139) | no           | 3,761,902        | 764           | 0.380 XLM |
+
+The test contract is `CBG2O77KCX7VH6PA6IF3T7EH6J43K2K4XNZVWRTV77NPXHDXEBOSHWYL`.
+The feed listed EUR, GBP, CHF, CAD, MXN, ARS, BRL, THB and XAU, so NGN receipts
+get no price there.
+
 ## How the numbers are worked out
 
 The cost figure follows the method of the World Bank's

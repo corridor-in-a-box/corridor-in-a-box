@@ -22,6 +22,7 @@ describe("web receipt page helpers", () => {
 
   it("builds Promised, Delivered, and Fair rate entries in plain words", () => {
     const receipt: ReceiptPageData = {
+      provenance: "unsigned",
       hash: VALID_HASH,
       anchorDomain: "testanchor.stellar.org",
       status: "completed",
