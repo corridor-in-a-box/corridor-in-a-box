@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PROVENANCE_VALUES } from "@corridor/receipts";
+import { PROVENANCE_VALUES, ReceiptSchema } from "@corridor/receipts";
 import {
   PROVENANCE_META,
   RECEIPT_PROVENANCE_VALUES,
@@ -16,5 +16,12 @@ describe("web receipt provenance badge metadata", () => {
     }
     expect(PROVENANCE_META["anchor-signed"].variant).toBe("success");
     expect(PROVENANCE_META.unsigned.variant).toBe("default");
+  });
+});
+
+describe("provenance is never optional", () => {
+  it("is refused by the receipt schema when missing or unknown", () => {
+    expect(ReceiptSchema.shape.provenance.safeParse(undefined).success).toBe(false);
+    expect(ReceiptSchema.shape.provenance.safeParse("trusted").success).toBe(false);
   });
 });

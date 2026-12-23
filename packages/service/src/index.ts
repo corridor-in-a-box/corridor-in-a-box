@@ -9,6 +9,7 @@
 // The core is a pure `route()` you can unit-test without binding a socket;
 // `server()` is a thin node:http adapter around it.
 
+import { PROVENANCE_VALUES, type Receipt } from "@corridor/receipts";
 import {
   createServer as httpCreateServer,
   type IncomingMessage,
@@ -159,11 +160,18 @@ export interface ReadinessCheck {
   check: () => Promise<void>;
 }
 
+/** Where stored receipts are read from. `PostgresReceiptStore` is one. */
+export interface ReceiptReader {
+  listForTransaction(anchorDomain: string, transactionId: string): Promise<Receipt[]>;
+}
+
 export interface ServiceOptions {
   /** Corridor manifests, keyed by corridor id. */
   corridors: Map<string, Corridor>;
   /** Engine dependencies (resolver, submitter, store, …). */
   deps: EngineDeps;
+  /** Stored receipts. Without it the receipt routes answer 501. */
+  receipts?: ReceiptReader;
   /**
    * If set, requests must carry `Authorization: Bearer <key>` with a known,
    * unexpired key. Give a `Map` of key id to `{secret, tenant, notAfter?,
@@ -1311,24 +1319,31 @@ export function createService(options: ServiceOptions): Service {
     // --- GET /payments/:key ---
     const m = path.match(/^\/payments\/([^/]+)$/);
     if (req.method === "GET" && m) {
-      const store = options.deps.idempotency;
-      // A caller-chosen idempotency key is often guessable ("demo-0001"), so the
-      // key alone cannot be the authorization. Scope the read to the tenant that
-      // created the run.
-      let key: string;
-      try {
-        key = decodeURIComponent(m[1]);
-      } catch {
-        // Malformed percent-encoding — nothing can match it.
-        return { status: 404, body: { error: "not found" } };
-      }
-      const run = store ? await store.get(key) : undefined;
-      // 404 rather than 403 on an ownership mismatch: a 403 would confirm the
-      // key exists, which is itself the enumeration oracle we are closing.
-      if (!run || (caller && !isOwnedBy(run.owner, caller))) {
-        return { status: 404, body: { error: "not found" } };
-      }
+      const run = await ownedRun(m[1], caller);
+      if (!run) return { status: 404, body: { error: "not found" } };
       return { status: 200, body: runStatus(run) };
+    }
+
+    // --- GET /payments/:key/receipt ---
+    const receiptPath = path.match(/^\/payments\/([^/]+)\/receipt$/);
+    if (req.method === "GET" && receiptPath) {
+      if (!options.receipts) {
+        return {
+          status: 501,
+          body: {
+            error: "RECEIPTS_UNSUPPORTED",
+            message: "this service has no receipt store",
+          },
+        };
+      }
+      const run = await ownedRun(receiptPath[1], caller);
+      if (!run) return { status: 404, body: { error: "not found" } };
+      const receipt = await bestReceipt(options.receipts, run);
+      if (!receipt) return { status: 404, body: { error: "no receipt for this payment" } };
+      return {
+        status: 200,
+        body: { provenance: receipt.provenance, receipt: receiptView(receipt) },
+      };
     }
 
     // --- GET /payments ---
@@ -1370,6 +1385,44 @@ export function createService(options: ServiceOptions): Service {
     }
 
     return { status: 404, body: { error: "not found" } };
+  }
+
+  /**
+   * The run behind a `/payments/:key` path, only if the caller may see it. A
+   * caller-chosen key is often guessable ("demo-0001"), so the key alone cannot
+   * be the authorization. A run owned by someone else reads as absent: a 403
+   * would confirm the key exists.
+   */
+  async function ownedRun(
+    encodedKey: string,
+    caller: Extract<ApiKeyMatch, { ok: true }> | undefined,
+  ): Promise<StoredRun | undefined> {
+    let key: string;
+    try {
+      key = decodeURIComponent(encodedKey);
+    } catch {
+      return undefined;
+    }
+    const run = await options.deps.idempotency?.get(key);
+    if (!run || (caller && !isOwnedBy(run.owner, caller))) return undefined;
+    return run;
+  }
+
+  /** The strongest receipt stored for a run; the newest among equals. */
+  async function bestReceipt(
+    reader: ReceiptReader,
+    run: StoredRun,
+  ): Promise<Receipt | undefined> {
+    const domain =
+      run.receivingDomain ?? options.corridors.get(run.corridorId)?.dest.endpoints.home_domain;
+    if (!domain || !run.transactionId) return undefined;
+    const found = await reader.listForTransaction(domain, run.transactionId);
+    return found
+      .reverse()
+      .sort(
+        (a, b) =>
+          PROVENANCE_VALUES.indexOf(a.provenance) - PROVENANCE_VALUES.indexOf(b.provenance),
+      )[0];
   }
 
   /** What a run looks like to its owner, from both read routes. */
@@ -1577,6 +1630,19 @@ function parseListQuery(params: URLSearchParams): Outcome<ListQuery, PaymentBody
 
 /** `lastError` is stored as "CODE: message". Surface only the code — the message
  *  carries anchor URLs and upstream response text that must not leave the box. */
+function receiptView(receipt: Receipt) {
+  const { rawBody, signature, ...evidence } = receipt.evidence;
+  return {
+    ...receipt,
+    evidence: {
+      ...evidence,
+      // Base64: the signature covers these exact bytes.
+      rawBody: Buffer.from(rawBody).toString("base64"),
+      ...(signature ? { signature: Buffer.from(signature).toString("base64") } : {}),
+    },
+  };
+}
+
 function errorCode(lastError: string | undefined): string | undefined {
   if (!lastError) return undefined;
   const idx = lastError.indexOf(":");

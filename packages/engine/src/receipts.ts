@@ -3,9 +3,9 @@
 // on-chain receipts contract are all a `ReceiptSink` behind this port, injected
 // on `EngineDeps.receipts` the same way `Metrics` is.
 
-import type { Receipt } from "@corridor/receipts";
+import type { Receipt, ReceiptContractClient } from "@corridor/receipts";
 import type { StoredRun } from "./idempotency";
-import type { AuditSink } from "./observability";
+import type { AuditSink, Logger } from "./observability";
 
 /**
  * Receives each receipt the engine collects for a run. Implementations must
@@ -58,4 +58,50 @@ export async function recordRunReceipt(
     receiptProvenance: receipt.provenance,
     receiptStatus: receipt.status,
   });
+}
+
+/**
+ * Publishing completed runs' receipts on chain (#925). Off unless set on
+ * `EngineDeps.publishReceipts`. `client` signs with the business's own key.
+ */
+export interface ReceiptPublishing {
+  readonly client: ReceiptContractClient;
+  /** The receipt collected for a run, or `undefined` when there is none. */
+  find(run: StoredRun): Promise<Receipt | undefined> | Receipt | undefined;
+}
+
+/**
+ * Never throws: the money has already arrived, so a failed publication is logged
+ * and leaves the run `completed`. Only an anchor-signed receipt is submitted.
+ */
+export async function publishRunReceipt(
+  publishing: ReceiptPublishing | undefined,
+  run: StoredRun,
+  logger: Logger,
+): Promise<void> {
+  if (!publishing) return;
+  const fields = { idempotencyKey: run.idempotencyKey, corridorId: run.corridorId };
+  try {
+    const receipt = await publishing.find(run);
+    if (receipt?.provenance !== "anchor-signed") return;
+    const result = await publishing.client.submit(receipt);
+    if (result.ok) {
+      logger.log("info", "corridor.receipt.published", {
+        ...fields,
+        receiptId: receipt.id,
+        txHash: result.value.txHash,
+      });
+    } else {
+      logger.log("warn", "corridor.receipt.publish_failed", {
+        ...fields,
+        receiptId: receipt.id,
+        error: `${result.error.code}: ${result.error.message}`,
+      });
+    }
+  } catch (cause) {
+    logger.log("warn", "corridor.receipt.publish_failed", {
+      ...fields,
+      error: cause instanceof Error ? cause.message : String(cause),
+    });
+  }
 }
