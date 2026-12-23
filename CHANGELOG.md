@@ -12,6 +12,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 - A run now keeps what the quote said the recipient would get (`promisedAmount`), beside `quoteId`.
 - `migrate()` adds `corridor_runs.promised_amount` and `promised_asset`, so re-run it when you upgrade.
 
+### Added — publish a receipt on chain after completion (#925)
+
+- `EngineDeps.publishReceipts` submits a completed run's anchor-signed receipt to the receipts contract. Off unless set. A failure is logged and does not fail the payment.
+- `@corridor/receipts` adds `SorobanReceiptContractClient`, which signs with the business's own key and refuses the public network unless `allowPublicNetwork` is set.
+
+### Added — receipts table in the run store (#929)
+
+- `migrate()` now creates `corridor_receipts`, so re-run it when you upgrade.
+- `@corridor/engine` exports `PostgresReceiptStore`, a `ReceiptSink` that keeps the raw signed body byte for byte and never overwrites a stored receipt.
+- `RECEIPTS_ROLLBACK_SQL` drops the table. `migrate()` never runs it.
+
 ### Fixed — `stellar.toml` hash pin accepts uppercase hex (#1003)
 
 - `@corridor/stellar`'s `tomlHashCheck` normalizes the attested pin (trim +

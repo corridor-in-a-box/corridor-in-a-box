@@ -15,6 +15,48 @@ A licensed partner preparing a pilot with real money should work through
 [pilot-readiness.md](./pilot-readiness.md), which puts this runbook, the key-management guide
 and the threat model into one checklist.
 
+## Local durable stack in five minutes
+
+Postgres for runs and audit, the mock anchor, and the service from
+[`examples/run-service.ts`](../examples/run-service.ts). Everything is local or
+testnet. Needs Node 22+, `pnpm` and `podman` (`docker` takes the same
+arguments). Run from the repository root after `pnpm install`.
+
+```bash
+# 1. Postgres and Redis
+podman run -d --rm --name corridor-pg -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_USER=corridor -e POSTGRES_PASSWORD=corridor -e POSTGRES_DB=corridor \
+  docker.io/library/postgres:16
+podman run -d --rm --name corridor-redis -p 127.0.0.1:6379:6379 docker.io/library/redis:7
+until podman exec corridor-pg pg_isready -h 127.0.0.1 -U corridor; do sleep 1; done
+
+# 2. Mock anchor, in its own terminal (port 8089, which mock.corridor.yaml expects)
+pnpm mock:anchor
+
+# 3. Service, in another terminal. The seed is a throwaway made here.
+export DATABASE_URL=postgres://corridor:corridor@127.0.0.1:5432/corridor
+export PORT=8080 CORRIDORS_DIR=corridors
+export CORRIDOR_SIGNER_SECRET=$(node -e 'const {Keypair}=require(require.resolve("@stellar/stellar-sdk",{paths:["packages/stellar"]}));process.stdout.write(Keypair.random().secret())')
+pnpm serve
+```
+
+The service runs the migrations itself (§4). Check it:
+
+```bash
+curl localhost:8080/readyz          # {"status":"ok","checks":[{"name":"store","ok":true}]}
+pnpm cli plan corridors/mock.corridor.yaml
+```
+
+The seed's account is new and unfunded, so this is enough to start the service
+and plan a route, not to settle a payment. For that, see §1.
+
+`pnpm serve` does **not** use Redis: its rate limit is per process
+(`CORRIDOR_RATELIMIT_CAPACITY`). To share one limit between replicas, pass a
+`RedisTokenBucket` in your own entrypoint as shown in §5; the Redis above, at
+`127.0.0.1:6379`, is for trying that.
+
+Stop with `Ctrl-C`, then `podman stop corridor-pg corridor-redis`.
+
 ## 0. Adding an anchor to the fleet
 
 `contracts/anchors.json` is the fleet's curated list of anchors. It is **not**
@@ -1060,6 +1102,11 @@ fail every payment on a missing table. The schema is intentionally tiny
 (`packages/engine/src/idempotency-pg.ts`, `packages/engine/src/breaker-pg.ts`).
 The `version` column carries optimistic concurrency — never edit it by hand. Any
 future schema change ships as an additive migration with a CHANGELOG entry.
+
+Receipts (RFC 0005) live in `corridor_receipts`, created by the same
+`migrate()`. To store them, pass `new PostgresReceiptStore(pool)` as
+`EngineDeps.receipts`. To undo the migration, run `RECEIPTS_ROLLBACK_SQL`; it
+deletes every stored receipt.
 
 ### The audit table is append-only
 
