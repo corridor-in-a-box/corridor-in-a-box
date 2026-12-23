@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+extern crate std;
+
 use super::*;
 use corridor_registry::{Registry, RegistryClient as RegistryDirect};
 use soroban_sdk::{
@@ -1144,4 +1146,94 @@ fn decodes_the_receive_list_the_typescript_client_sends() {
     assert_eq!(usdc.code, String::from_str(&f.env, "USDC"));
     assert_eq!(usdc.min_amount, Some(1_000_000));
     assert_eq!(usdc.max_amount, None);
+}
+
+// ─── batches (#968), version (#964) and record lifetime (#963) ──────────────
+
+fn attestation(env: &Env, n: u32) -> Attestation {
+    let name = std::format!("anchor{n}.example.org");
+    Attestation {
+        domain: String::from_str(env, &name),
+        seps: SEP31,
+        toml_hash: hash(env, 1),
+        probes_run: PROBE_SEP31_INFO,
+        probes_passed: PROBE_SEP31_INFO,
+    }
+}
+
+fn batch(env: &Env, size: u32) -> Vec<Attestation> {
+    let mut entries = Vec::new(env);
+    for n in 0..size {
+        entries.push_back(attestation(env, n));
+    }
+    entries
+}
+
+#[test]
+fn reports_its_interface_version() {
+    assert_eq!(setup().attester_client.contract_version(), CONTRACT_VERSION);
+}
+
+#[test]
+fn a_batch_writes_every_entry_with_one_authorisation() {
+    let f = setup();
+    let entries = batch(&f.env, 3);
+    f.attester_client.batch_attest(&f.alice, &entries);
+
+    assert_eq!(f.env.auths().len(), 1);
+    for e in entries.iter() {
+        assert_eq!(f.registry_client.get_anchor(&e.domain).attester, f.alice);
+    }
+}
+
+#[test]
+fn a_batch_takes_the_maximum_and_refuses_one_more() {
+    let f = setup();
+    f.attester_client
+        .batch_attest(&f.alice, &batch(&f.env, MAX_BATCH));
+    assert_eq!(f.registry_client.domains().len(), MAX_BATCH);
+
+    let f = setup();
+    let res = f
+        .attester_client
+        .try_batch_attest(&f.alice, &batch(&f.env, MAX_BATCH + 1));
+    assert_eq!(res, Err(Ok(Error::BatchTooLarge)));
+    assert_eq!(f.registry_client.domains().len(), 0);
+}
+
+#[test]
+fn a_batch_is_all_or_nothing() {
+    let f = setup();
+    let mut entries = batch(&f.env, 2);
+    entries.push_back(attestation(&f.env, 0));
+
+    let res = f.attester_client.try_batch_attest(&f.alice, &entries);
+    assert_eq!(res, Err(Ok(Error::TooSoon)));
+    assert_eq!(f.registry_client.domains().len(), 0);
+}
+
+#[test]
+fn a_batch_needs_an_enrolled_attester() {
+    let f = setup();
+    let mallory = Address::generate(&f.env);
+    let res = f
+        .attester_client
+        .try_batch_attest(&mallory, &batch(&f.env, 1));
+    assert_eq!(res, Err(Ok(Error::NotAnAttester)));
+}
+
+#[test]
+fn the_cooldown_marker_is_kept_alive_on_first_and_repeat_attestations() {
+    let f = setup();
+    let d = domain(&f.env);
+    let key = DataKey::LastAttest(d.clone());
+
+    attest(&f, &d);
+    assert_eq!(entry_ttl(&f, &key), TTL_EXTEND_TO);
+
+    // Let it run down below the threshold, then attest the same domain again.
+    advance(&f, TTL_EXTEND_TO - TTL_THRESHOLD + 1);
+    assert!(entry_ttl(&f, &key) < TTL_THRESHOLD);
+    attest(&f, &d);
+    assert_eq!(entry_ttl(&f, &key), TTL_EXTEND_TO);
 }

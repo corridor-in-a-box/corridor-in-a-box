@@ -79,7 +79,7 @@ cd contracts
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-cargo build --release --target wasm32v1-none
+stellar contract build   # stellar-cli 30 or later
 ```
 
 All CI checks are also mirrored in [`justfile`](./justfile) (`just --list`, `just check`, `just contracts`, `just ci`).

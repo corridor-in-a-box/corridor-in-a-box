@@ -117,9 +117,23 @@
 //! suspended, which covers every record written before this existed.
 
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, Address, BytesN, Env,
-    String, Vec,
+    contract, contracterror, contractevent, contractimpl, contractmeta, contracttype, Address,
+    BytesN, ContractExecutable, Env, String, Vec,
 };
+
+contractmeta!(
+    key = "source_repo",
+    val = "github:corridor-in-a-box/corridor-in-a-box"
+);
+contractmeta!(
+    key = "description",
+    val = "Corridor anchor registry: attested facts about payment anchors"
+);
+contractmeta!(key = "protocol", val = "30");
+
+/// Bumped when the contract's interface changes, so an operator can tell what is
+/// deployed without comparing wasm hashes.
+pub const CONTRACT_VERSION: u32 = 1;
 
 /// SEP numbers this registry can express, in bit order: bit `i` of a `seps`
 /// bitmap corresponds to `SEP_NUMBERS[i]`.
@@ -328,6 +342,8 @@ enum DataKey {
     /// Minimum number of active attesters required for quorum (K). Always
     /// satisfies `1 <= quorum <= active_attesters.len()`.
     Quorum,
+    /// The address proposed as the next admin, until it accepts. Appended.
+    PendingAdmin,
 }
 
 #[contracterror]
@@ -370,6 +386,8 @@ pub enum Error {
     /// Removing this attester would drop `active_attesters.len()` below the
     /// configured quorum threshold. Lower the quorum first.
     QuorumWouldExceedAttesters = 17,
+    /// No admin handover has been proposed.
+    NoPendingAdmin = 18,
 }
 
 const SEP_MASK: u32 = (1u32 << SEP_NUMBERS.len()) - 1;
@@ -502,6 +520,31 @@ pub struct AttesterRemoved {
 pub struct QuorumUpdated {
     pub threshold: u32,
     pub active_attesters: u32,
+}
+
+/// Emitted when the admin proposes a successor.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposed {
+    #[topic]
+    pub pending_admin: Address,
+}
+
+/// Emitted when the proposed admin accepts and takes over.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminTransferred {
+    #[topic]
+    pub new_admin: Address,
+    pub previous_admin: Address,
+}
+
+/// Emitted when the admin withdraws a proposal.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposalCancelled {
+    #[topic]
+    pub pending_admin: Address,
 }
 
 /// Load the active attester list, falling back to the single configured
@@ -1068,6 +1111,58 @@ impl Registry {
             .ok_or(Error::NotInitialised)
     }
 
+    /// The interface version of the deployed code. See [`CONTRACT_VERSION`].
+    pub fn contract_version(_env: Env) -> u32 {
+        CONTRACT_VERSION
+    }
+
+    /// Name the next admin. Nothing changes until that address calls
+    /// [`Registry::accept_admin`], so a mistyped address cannot lock the
+    /// contract. Proposing again replaces the pending address. Admin only.
+    pub fn propose_admin(env: Env, new_admin: Address) -> Result<(), Error> {
+        Self::admin(env.clone())?.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
+        extend_instance(&env);
+        AdminProposed {
+            pending_admin: new_admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Withdraw a pending proposal. Admin only.
+    pub fn cancel_admin_proposal(env: Env) -> Result<(), Error> {
+        Self::admin(env.clone())?.require_auth();
+        let pending_admin = Self::pending_admin(env.clone()).ok_or(Error::NoPendingAdmin)?;
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+        extend_instance(&env);
+        AdminProposalCancelled { pending_admin }.publish(&env);
+        Ok(())
+    }
+
+    /// Take over as admin. Only the proposed address can.
+    pub fn accept_admin(env: Env) -> Result<(), Error> {
+        let new_admin = Self::pending_admin(env.clone()).ok_or(Error::NoPendingAdmin)?;
+        new_admin.require_auth();
+        let previous_admin = Self::admin(env.clone())?;
+        env.storage().instance().set(&DataKey::Admin, &new_admin);
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+        extend_instance(&env);
+        AdminTransferred {
+            new_admin,
+            previous_admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// The proposed admin, if a handover is in progress.
+    pub fn pending_admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::PendingAdmin)
+    }
+
     pub fn attester(env: Env) -> Result<Address, Error> {
         env.storage()
             .instance()
@@ -1194,7 +1289,8 @@ impl Registry {
     /// possible after the fact.
     pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), Error> {
         Self::admin(env.clone())?.require_auth();
-        env.deployer().update_current_contract_wasm(new_wasm_hash);
+        env.deployer()
+            .update_current_contract(ContractExecutable::Wasm(new_wasm_hash));
         Ok(())
     }
 }

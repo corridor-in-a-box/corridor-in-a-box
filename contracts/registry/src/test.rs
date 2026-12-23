@@ -1741,20 +1741,19 @@ fn a_stored_struct_reads_back_in_the_shape_it_was_written_in() {
     );
 }
 
+// soroban-sdk 27 refused to decode this and SDK 30 reads the absent field as
+// `None`. Held here so the next SDK change to stored shapes is noticed. It is not
+// a licence to add fields: a deployed SDK 27 reader still refuses the new shape.
 #[test]
-#[should_panic(expected = "UnexpectedSize")]
-fn a_stored_struct_cannot_gain_a_field() {
+fn a_new_optional_field_reads_as_none_from_an_old_entry() {
     use soroban_sdk::{IntoVal, TryFromVal, Val};
 
     let env = Env::default();
     let stored: Val = as_first_stored(&env).into_val(&env);
 
-    // The same value, read as the same struct with one field added, and an
-    // optional one at that. There is no default to fall back on: the host
-    // refuses the decode outright, which inside a contract is a trap and not an
-    // error a caller could handle. Every entry written before the change would
-    // stop reading.
-    let _ = ShapeWithOneMoreField::try_from_val(&env, &stored);
+    let read = ShapeWithOneMoreField::try_from_val(&env, &stored).unwrap();
+    assert_eq!(read.attested_ledger, 1_000);
+    assert_eq!(read.added_later, None);
 }
 
 /// `AnchorMeta` exactly as the first metadata entries were stored.
@@ -2180,4 +2179,64 @@ fn emits_events_for_quorum_and_attester_changes() {
     }
     .to_xdr(&f.env, &f.client.address);
     assert_eq!(f.env.events().all().events(), [removed]);
+}
+
+// ─── admin handover (#966) and version (#964) ───────────────────────────────
+
+#[test]
+fn reports_its_interface_version() {
+    assert_eq!(setup().client.contract_version(), CONTRACT_VERSION);
+}
+
+#[test]
+fn a_proposed_admin_takes_over_only_by_accepting() {
+    let f = setup();
+    let next = Address::generate(&f.env);
+    let old = f.client.admin();
+
+    f.client.propose_admin(&next);
+    assert_eq!(f.env.auths()[0].0, old);
+    assert_eq!(f.client.admin(), old);
+    assert_eq!(f.client.pending_admin(), Some(next.clone()));
+
+    f.client.accept_admin();
+    assert_eq!(f.env.auths()[0].0, next);
+    assert_eq!(f.client.admin(), next);
+    assert_eq!(f.client.pending_admin(), None);
+}
+
+#[test]
+fn a_proposal_can_be_replaced_or_withdrawn() {
+    let f = setup();
+    let first = Address::generate(&f.env);
+    let second = Address::generate(&f.env);
+
+    f.client.propose_admin(&first);
+    f.client.propose_admin(&second);
+    assert_eq!(f.client.pending_admin(), Some(second));
+
+    f.client.cancel_admin_proposal();
+    assert_eq!(f.client.try_accept_admin(), Err(Ok(Error::NoPendingAdmin)));
+    assert_eq!(
+        f.client.try_cancel_admin_proposal(),
+        Err(Ok(Error::NoPendingAdmin))
+    );
+}
+
+#[test]
+fn nobody_else_can_propose_withdraw_or_accept() {
+    let f = setup();
+    let next = Address::generate(&f.env);
+    let old = f.client.admin();
+    f.client.propose_admin(&next);
+
+    f.env.set_auths(&[]);
+    assert!(f
+        .client
+        .try_propose_admin(&Address::generate(&f.env))
+        .is_err());
+    assert!(f.client.try_cancel_admin_proposal().is_err());
+    assert!(f.client.try_accept_admin().is_err());
+    assert_eq!(f.client.admin(), old);
+    assert_eq!(f.client.pending_admin(), Some(next));
 }

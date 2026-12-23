@@ -54,9 +54,23 @@
 //! registry crate's header for the details, which apply here unchanged.
 
 use soroban_sdk::{
-    contract, contractclient, contracterror, contractevent, contractimpl, contracttype, Address,
-    Bytes, BytesN, Env, String, Vec,
+    contract, contractclient, contracterror, contractevent, contractimpl, contractmeta,
+    contracttype, Address, Bytes, BytesN, ContractExecutable, Env, String, Vec,
 };
+
+contractmeta!(
+    key = "source_repo",
+    val = "github:corridor-in-a-box/corridor-in-a-box"
+);
+contractmeta!(
+    key = "description",
+    val = "Corridor attester: who may write to the anchor registry"
+);
+contractmeta!(key = "protocol", val = "30");
+
+/// Bumped when the contract's interface changes, so an operator can tell what is
+/// deployed without comparing wasm hashes.
+pub const CONTRACT_VERSION: u32 = 1;
 
 /// The slice of the registry's interface this contract calls.
 ///
@@ -112,6 +126,21 @@ pub struct ReceiveAsset {
     pub max_amount: Option<i128>,
 }
 
+/// One domain's observation inside [`Attester::batch_attest`]: the arguments of
+/// [`Attester::attest`] without the signer, which the batch states once.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Attestation {
+    pub domain: String,
+    pub seps: u32,
+    pub toml_hash: BytesN<32>,
+    pub probes_run: u32,
+    pub probes_passed: u32,
+}
+
+/// Most entries one batch may carry, to keep its cost predictable.
+pub const MAX_BATCH: u32 = 20;
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
@@ -158,6 +187,8 @@ pub enum Error {
     InvalidCountry = 8,
     /// A receive bound below zero.
     InvalidAmount = 9,
+    /// More than [`MAX_BATCH`] entries in one batch.
+    BatchTooLarge = 10,
 }
 
 /// Ledgers close about every 5 seconds.
@@ -290,14 +321,14 @@ fn touch_submission(env: &Env, last_key: &DataKey, attester: &Address) {
     extend_instance(env);
 }
 
-/// The authorisation, domain and cooldown gates every submission path shares.
+/// The enrolment, domain and cooldown gates every submission path shares. The
+/// caller has already required `attester`'s authorisation.
 fn check_submission(
     env: &Env,
     attester: &Address,
     domain: &String,
     last_key: &DataKey,
 ) -> Result<u32, Error> {
-    attester.require_auth();
     if !Attester::is_attester(env.clone(), attester.clone()) {
         return Err(Error::NotAnAttester);
     }
@@ -424,6 +455,7 @@ impl Attester {
         probes_run: u32,
         probes_passed: u32,
     ) -> Result<(), Error> {
+        attester.require_auth();
         let last_key = DataKey::LastAttest(domain.clone());
         let now = check_submission(&env, &attester, &domain, &last_key)?;
 
@@ -451,6 +483,47 @@ impl Attester {
         Ok(())
     }
 
+    /// [`Attester::attest`] for up to [`MAX_BATCH`] domains in one transaction,
+    /// with one authorisation. All or nothing: one entry the contract refuses,
+    /// including a domain listed twice, leaves none of them written.
+    pub fn batch_attest(
+        env: Env,
+        attester: Address,
+        entries: Vec<Attestation>,
+    ) -> Result<(), Error> {
+        attester.require_auth();
+        if entries.len() > MAX_BATCH {
+            return Err(Error::BatchTooLarge);
+        }
+        let registry: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Registry)
+            .ok_or(Error::NotInitialised)?;
+        let client = RegistryClient::new(&env, &registry);
+
+        for entry in entries.iter() {
+            let last_key = DataKey::LastAttest(entry.domain.clone());
+            let now = check_submission(&env, &attester, &entry.domain, &last_key)?;
+            client.put_anchor(
+                &entry.domain,
+                &entry.seps,
+                &entry.toml_hash,
+                &entry.probes_run,
+                &entry.probes_passed,
+                &attester,
+            );
+            env.storage().persistent().set(&last_key, &now);
+            touch_submission(&env, &last_key, &attester);
+            Attested {
+                domain: entry.domain,
+                attester: attester.clone(),
+            }
+            .publish(&env);
+        }
+        Ok(())
+    }
+
     /// Submit the observed receive assets and declared country for `domain`.
     ///
     /// A separate call from `attest`, not extra arguments on it, so that the
@@ -468,6 +541,7 @@ impl Attester {
         receive_assets: Vec<String>,
         country: Option<String>,
     ) -> Result<(), Error> {
+        attester.require_auth();
         let last_key = DataKey::LastMeta(domain.clone());
         let now = check_submission(&env, &attester, &domain, &last_key)?;
         check_receive_assets(&receive_assets)?;
@@ -504,6 +578,7 @@ impl Attester {
         domain: String,
         assets: Vec<ReceiveAsset>,
     ) -> Result<(), Error> {
+        attester.require_auth();
         let last_key = DataKey::LastReceive(domain.clone());
         let now = check_submission(&env, &attester, &domain, &last_key)?;
         check_receive_list(&assets)?;
@@ -520,6 +595,11 @@ impl Attester {
         touch_submission(&env, &last_key, &attester);
         ReceiveAttested { domain, attester }.publish(&env);
         Ok(())
+    }
+
+    /// The interface version of the deployed code. See [`CONTRACT_VERSION`].
+    pub fn contract_version(_env: Env) -> u32 {
+        CONTRACT_VERSION
     }
 
     pub fn is_attester(env: Env, who: Address) -> bool {
@@ -581,7 +661,8 @@ impl Attester {
     /// deployment because it cannot be retrofitted afterwards.
     pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), Error> {
         Self::admin(env.clone())?.require_auth();
-        env.deployer().update_current_contract_wasm(new_wasm_hash);
+        env.deployer()
+            .update_current_contract(ContractExecutable::Wasm(new_wasm_hash));
         Ok(())
     }
 }

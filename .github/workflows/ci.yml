@@ -90,7 +90,17 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
-      - run: cargo build --release --target wasm32v1-none
+      # soroban-sdk 30 builds a contract only through stellar-cli 30 or later,
+      # which also strips unused types from the spec ("spec shaking").
+      - uses: stellar/stellar-cli@91ab0ef30cfe5c01264433970f496d54fac70b7a # v30.1.0
+      - run: stellar contract build
+      # The network refuses contract code over 128 KiB.
+      - run: |
+          for wasm in target/wasm32v1-none/release/*.wasm; do
+            size=$(stat -c %s "$wasm")
+            echo "$wasm: $size bytes"
+            test "$size" -le 131072
+          done
 
   build:
     runs-on: ubuntu-latest

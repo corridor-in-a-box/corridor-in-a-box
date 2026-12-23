@@ -61,7 +61,7 @@ contracts:
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test
-    cargo build --release --target wasm32v1-none
+    stellar contract build
 
 # The showcase app is a standalone Next.js project with its own lockfile,
 # installed outside the workspace by `just install`.

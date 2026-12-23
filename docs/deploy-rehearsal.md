@@ -96,3 +96,15 @@ $ pnpm deploy:registry ... --send ./twice.xdr
 transaction b0303f8cc4ad5326efeef57e8772d5d3125d67c70cbd6b3e7b6e1dd5280201af succeeded in ledger 6006680
 ✓ done: both contracts are deployed and linked.
 ```
+
+## Moving to soroban-sdk 30
+
+- **stellar-cli 30 or later is required** to build. A plain `cargo build` for
+  `wasm32v1-none` now fails, including the build step inside `pnpm deploy:registry`
+  and `pnpm upgrade:registry` if the installed CLI is older.
+- The wasm is different, so its hash is too. Contracts already deployed keep
+  running their old code until an admin upgrades them.
+- SDK 30 reads a missing `Option` field of a stored struct as `None`, where 27
+  refused the entry. The rule that stored structs never gain fields still holds.
+- The rehearsal above was run on the earlier SDK. **It has not been repeated**, and
+  no upgrade to an SDK 30 build has been run on any network.

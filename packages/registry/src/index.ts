@@ -379,6 +379,14 @@ export class AnchorRegistry {
     return scValToNative(sim.result.retval) as T;
   }
 
+  /**
+   * Interface version of the deployed contract. Throws on a contract deployed
+   * before it reported one.
+   */
+  async contractVersion(): Promise<number> {
+    return this.read<number>("contract_version");
+  }
+
   /** Every domain with an attestation. */
   async domains(): Promise<string[]> {
     return this.read<string[]>("domains");
