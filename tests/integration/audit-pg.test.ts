@@ -10,6 +10,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  CREATE_AUDIT_TABLE_SQL,
   PostgresAuditSink,
   migrate,
   type AuditEntry,
@@ -143,5 +144,27 @@ run("PostgresAuditSink (live Postgres)", () => {
       await pool.query(`revoke all on sequence corridor_audit_id_seq from ${role}`);
       await pool.query(`drop role ${role}`);
     }
+  });
+
+  it("keeps receipt events beside the transition at the same version (#924)", async () => {
+    const s = sink();
+    const quoted = entry("k-rcpt", "created", "quoted", 1);
+    const event = (receiptId: string) => ({ ...quoted, from: "quoted" as const, receiptId });
+    for (const e of [quoted, event("r1"), event("r2"), event("r1"), quoted]) await s.record(e);
+    expect((await s.listAudit("k-rcpt")).map((e) => e.receiptId)).toEqual([
+      undefined,
+      "r1",
+      "r2",
+    ]);
+  });
+
+  it("widens the constraint on a trail made by the previous version (#924)", async () => {
+    await pool.query("drop table corridor_audit");
+    await pool.query(CREATE_AUDIT_TABLE_SQL);
+    await sink().record(entry("k-old", "created", "quoted", 1));
+    await migrate(pool as unknown as Queryable);
+    await migrate(pool as unknown as Queryable);
+    await sink().record({ ...entry("k-old", "quoted", "quoted", 1), receiptId: "r1" });
+    expect(await sink().listAudit("k-old")).toHaveLength(2);
   });
 });

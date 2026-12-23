@@ -432,7 +432,17 @@ export async function startMockAnchor(opts: MockAnchorOptions = {}): Promise<Moc
     const m = path.match(/^\/sep31\/transactions\/([^/]+)$/);
     if (m && method === "GET") {
       const tx = txs.get(m[1]!);
-      return tx ? send(res, 200, record(tx)) : send(res, 404, { error: "not found" });
+      if (!tx) return send(res, 404, { error: "not found" });
+      // Signed like a SEP callback: `t=…, s=…` over `<t>.<host>.<body>`. The host
+      // is the one the poll was sent to. The SEP draft for pull mode may change it.
+      const body = JSON.stringify(record(tx));
+      const t = Math.floor(Date.now() / 1000);
+      const signed = Buffer.from(`${t}.${req.headers.host ?? ""}.${body}`);
+      res.setHeader(
+        "signature",
+        `t=${t}, s=${Buffer.from(serverKey.sign(signed)).toString("base64")}`,
+      );
+      return send(res, 200, body);
     }
 
     // --- control ---

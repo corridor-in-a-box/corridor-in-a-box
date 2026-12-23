@@ -26,9 +26,10 @@ import {
 // breaker-pg's types, so there is no module cycle at runtime.
 import { CREATE_BREAKERS_TABLE_SQL, BREAKERS_MIGRATION_SQL } from "./breaker-pg";
 // Same arrangement for the audit table: audit-pg imports only types from here.
-import { CREATE_AUDIT_TABLE_SQL } from "./audit-pg";
+import { AUDIT_MIGRATION_SQL, CREATE_AUDIT_TABLE_SQL } from "./audit-pg";
 // And for rate history (RFC 0004 §3, #589): rate-samples-pg imports only types from here.
 import { RATE_HISTORY_MIGRATION_SQL } from "./rate-samples-pg";
+import { RECEIPTS_MIGRATION_SQL } from "./receipts-pg";
 
 export interface QueryResult<R = Record<string, unknown>> {
   rows: R[];
@@ -58,6 +59,8 @@ create table if not exists corridor_runs (
   route_protocol  text,
   price_label     text,
   settlement_amount text,
+  promised_amount text,
+  promised_asset  text,
   stellar_tx_hash text,
   settlement_kind text,
   settlement_ref  text,
@@ -115,6 +118,9 @@ const ALTER_TABLE_SQL = [
   `alter table corridor_runs add column if not exists price_label text;`,
   // Estimate gap when a business guarantees estimated prices (#627).
   `alter table corridor_runs add column if not exists estimate_gap text;`,
+  // What the quote promised the recipient (RFC 0005, #927).
+  `alter table corridor_runs add column if not exists promised_amount text;`,
+  `alter table corridor_runs add column if not exists promised_asset text;`,
   // Listing newest first (#267). Rows from before this column all get the time of
   // the migration, and so order by key among themselves.
   `alter table corridor_runs add column if not exists created_at timestamptz not null default now();`,
@@ -128,8 +134,11 @@ export async function migrate(db: Queryable): Promise<void> {
   // The append-only audit trail (audit-pg.ts) ships from the same entry point,
   // so a deployment cannot end up with runs but no audit table.
   await db.query(CREATE_AUDIT_TABLE_SQL);
+  await db.query(AUDIT_MIGRATION_SQL);
   // Rate history (RFC 0004 §3, #589): raw samples and their daily summaries.
   for (const sql of RATE_HISTORY_MIGRATION_SQL) await db.query(sql);
+  // Transfer receipts (RFC 0005, #929).
+  for (const sql of RECEIPTS_MIGRATION_SQL) await db.query(sql);
   // The circuit-breaker table ships from the same entry point on purpose. It is
   // one more `create table if not exists`, so a deployment that has not run
   // migrate() since upgrading would get breaker errors on every payment — the
@@ -156,6 +165,8 @@ interface Row {
   route_protocol: string | null;
   price_label: string | null;
   settlement_amount: string | null;
+  promised_amount: string | null;
+  promised_asset: string | null;
   stellar_tx_hash: string | null;
   settlement_kind: string | null;
   settlement_ref: string | null;
@@ -205,6 +216,10 @@ function toRun(r: Row): StoredRun {
     routeProtocol: r.route_protocol ?? undefined,
     priceLabel: (r.price_label as StoredRun["priceLabel"]) ?? undefined,
     settlementAmount: r.settlement_amount ?? undefined,
+    promisedAmount:
+      r.promised_amount && r.promised_asset
+        ? { asset: r.promised_asset, amount: r.promised_amount }
+        : undefined,
     stellarTxHash: r.stellar_tx_hash ?? undefined,
     settlementKind,
     settlementRef,
@@ -247,8 +262,9 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
           quote_id, quote_expires_at, quote_firm, settlement_amount,
           stellar_tx_hash, settlement_kind, settlement_ref, deposit_address, memo, memo_type,
           refund_id, last_error, owner, settlement, manifest_hash,
-          receiving_domain, route_protocol, price_label, estimate_gap, updated_at)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25, now())
+          receiving_domain, route_protocol, price_label, estimate_gap,
+          promised_amount, promised_asset, updated_at)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27, now())
        on conflict (idempotency_key) do nothing
        returning idempotency_key`,
       [
@@ -277,6 +293,8 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
         run.routeProtocol ?? null,
         run.priceLabel ?? null,
         run.estimateGap ?? null,
+        run.promisedAmount?.amount ?? null,
+        run.promisedAmount?.asset ?? null,
       ],
     );
     return res.rows.length > 0;
@@ -288,7 +306,8 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
               quote_id, quote_expires_at, quote_firm, settlement_amount,
               stellar_tx_hash, settlement_kind, settlement_ref, deposit_address, memo, memo_type,
               refund_id, last_error, owner, settlement, manifest_hash,
-              receiving_domain, route_protocol, price_label, estimate_gap, updated_at
+              receiving_domain, route_protocol, price_label, estimate_gap,
+              promised_amount, promised_asset, updated_at
          from corridor_runs where idempotency_key = $1`,
       [key],
     );
@@ -309,7 +328,8 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
     const result = await this.db.query<Row>(
       `select idempotency_key, corridor_id, state, version, transaction_id, source_transaction_id,
               quote_id, stellar_tx_hash, settlement_kind, settlement_ref, refund_id, last_error, owner, manifest_hash,
-              receiving_domain, route_protocol, price_label, estimate_gap, updated_at
+              receiving_domain, route_protocol, price_label, estimate_gap,
+              promised_amount, promised_asset, updated_at
          from corridor_runs where state = $1 ${corridor}
         order by updated_at desc, idempotency_key asc limit ${limitParam}`,
       params,
@@ -341,6 +361,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
               stellar_tx_hash, settlement_kind, settlement_ref, deposit_address, memo, memo_type,
               refund_id, last_error, owner, settlement, manifest_hash,
               receiving_domain, route_protocol, price_label, estimate_gap,
+              promised_amount, promised_asset,
               to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at
          from corridor_runs ${where.length ? `where ${where.join(" and ")}` : ""}
         order by created_at desc, idempotency_key asc limit ${bind(limit + 1)}`,
@@ -440,8 +461,9 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
           quote_id, quote_expires_at, quote_firm, settlement_amount,
           stellar_tx_hash, settlement_kind, settlement_ref, deposit_address, memo, memo_type,
           refund_id, last_error, owner, settlement, manifest_hash,
-          receiving_domain, route_protocol, price_label, estimate_gap, updated_at)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25, now())
+          receiving_domain, route_protocol, price_label, estimate_gap,
+          promised_amount, promised_asset, updated_at)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27, now())
        on conflict (idempotency_key) do update set
          manifest_hash   = coalesce(corridor_runs.manifest_hash, excluded.manifest_hash),
          receiving_domain = coalesce(corridor_runs.receiving_domain, excluded.receiving_domain),
@@ -465,6 +487,8 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
          last_error      = excluded.last_error,
          settlement      = coalesce(corridor_runs.settlement, excluded.settlement),
          estimate_gap    = coalesce(excluded.estimate_gap, corridor_runs.estimate_gap),
+         promised_amount = coalesce(excluded.promised_amount, corridor_runs.promised_amount),
+         promised_asset  = coalesce(excluded.promised_asset, corridor_runs.promised_asset),
          updated_at      = now()
        where corridor_runs.version < excluded.version`,
       [
@@ -493,6 +517,8 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
         run.routeProtocol ?? null,
         run.priceLabel ?? null,
         run.estimateGap ?? null,
+        run.promisedAmount?.amount ?? null,
+        run.promisedAmount?.asset ?? null,
       ],
     );
   }

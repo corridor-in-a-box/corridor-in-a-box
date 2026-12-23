@@ -40,3 +40,34 @@ Plain, one-sentence definitions of key terms used across `corridor-in-a-box` and
 - **Indicative Price**: A prevailing market exchange rate queried from an anchor's live price feed when a firm guaranteed quote is unavailable.
 - **Estimated Price**: A fallback price projection calculated from historical rates when an anchor publishes neither firm quotes nor a live price feed.
 - **Pre-Settle Gate**: A mandatory verification check performed immediately before broadcasting on-chain funds to confirm anchor acceptance.
+
+---
+
+### Receipts
+
+Terms from [RFC 0005, signed transfer receipts](rfcs/0005-signed-receipts.md).
+
+- **Receipt**: The receiving anchor's statement about one transfer, kept exactly as received together with its details in one common shape.
+- **Provenance**: The label on a receipt that says where it came from and so how much it can be trusted.
+- **anchor-signed**: The provenance of a receipt whose exact text the anchor signed with its signing key.
+- **zk-notarized**: The provenance of a receipt that a TLS notary proof vouches for, which is research only for now.
+- **sender-recorded**: The provenance of a record the sending business wrote down itself, such as a quote hash committed before paying.
+- **unsigned**: The provenance of a receipt nobody signed, which is only the sender's word.
+- **Signing Key**: The public key an anchor publishes as `SIGNING_KEY` in its `stellar.toml`, used to check what the anchor signed.
+- **Key Binding**: The attester's record on chain of which signing key belongs to which anchor domain.
+- **Attester**: The account trusted to write facts about anchors on chain, including key bindings.
+- **Rotation Window**: The period after an anchor changes its signing key during which the previous key is still accepted.
+- **Status Callback**: A message an anchor sends to the business when a transfer changes state, signed with its signing key.
+- **Raw Body**: The exact bytes of a callback as they arrived, which must be kept unchanged for the signature to verify.
+- **Freshness Window**: How old a signed timestamp may be before a callback is rejected.
+- **Replay**: Sending a genuine signed message a second time to have it counted again.
+- **TLS Notary**: A third party that helps prove a server really sent a particular response over an encrypted connection.
+- **Receipts Contract**: A Soroban contract that stores a record of a receipt only if the key bound to the anchor's domain signed it.
+- **Oracle**: A service that publishes outside data, such as exchange rates, where a contract or program can read it.
+- **Reference Rate**: A public exchange rate, with its source and time, used as a yardstick for a transfer.
+- **Fair Rate**: The reference rate at the time a transfer completed, which shows what the recipient would have got and is not a price anyone offered.
+- **Mid-Market Rate**: The midpoint between the buying and selling price of a currency.
+- **Parallel Market**: An unofficial exchange market where a currency trades at a rate that differs from the official one.
+- **FX Mark-Up**: How much worse the exchange rate a customer got is than the reference rate.
+- **All-In Cost**: Everything a transfer cost, fees and exchange rate together, as a percentage.
+- **Ex-Ante and Ex-Post**: What was estimated before a payment compared with what actually happened after it.

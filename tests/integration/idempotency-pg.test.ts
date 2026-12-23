@@ -531,3 +531,30 @@ run("own_payment samples (live Postgres, #594)", () => {
     }
   });
 });
+
+(url ? describe : describe.skip)("promised amount (live Postgres, #927)", () => {
+  it("round-trips, and a later snapshot without it does not erase it", async () => {
+    const { Pool } = await import("pg");
+    const pool = new Pool({ connectionString: url });
+    try {
+      const db = pool as unknown as Parameters<typeof migrate>[0];
+      await migrate(db);
+      await pool.query("delete from corridor_runs where idempotency_key = 'promised'");
+      const store = new PostgresIdempotencyStore(db);
+      const promisedAmount = { asset: "iso4217:NGN", amount: "1500.00" };
+      const run = {
+        idempotencyKey: "promised",
+        corridorId: "c",
+        state: "quoted" as const,
+        version: 1,
+        quoteId: "q-1",
+      };
+      await store.create({ ...run, promisedAmount });
+      expect((await store.get("promised"))?.promisedAmount).toEqual(promisedAmount);
+      await store.put({ ...run, version: 2 });
+      expect((await store.get("promised"))?.promisedAmount).toEqual(promisedAmount);
+    } finally {
+      await pool.end();
+    }
+  });
+});
