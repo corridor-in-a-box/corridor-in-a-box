@@ -70,9 +70,13 @@ export interface ReceiptPublishing {
   find(run: StoredRun): Promise<Receipt | undefined> | Receipt | undefined;
 }
 
+/** Anchor statuses that end a transfer without success (#926). */
+const UNSUCCESSFUL: readonly Receipt["status"][] = ["error", "refunded", "expired"];
+
 /**
- * Never throws: the money has already arrived, so a failed publication is logged
- * and leaves the run `completed`. Only an anchor-signed receipt is submitted.
+ * Never throws: a failed publication is logged and leaves the run as it was.
+ * Only an anchor-signed receipt is submitted, and for a run that did not
+ * complete, only one that says so.
  */
 export async function publishRunReceipt(
   publishing: ReceiptPublishing | undefined,
@@ -84,6 +88,7 @@ export async function publishRunReceipt(
   try {
     const receipt = await publishing.find(run);
     if (receipt?.provenance !== "anchor-signed") return;
+    if (run.state !== "completed" && !UNSUCCESSFUL.includes(receipt.status)) return;
     const result = await publishing.client.submit(receipt);
     if (result.ok) {
       logger.log("info", "corridor.receipt.published", {
