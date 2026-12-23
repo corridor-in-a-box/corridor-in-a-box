@@ -114,3 +114,101 @@ export function filterChoices(anchors: readonly AnchorAttestation[]): {
   }
   return { assets: [...assets].sort(), countries: [...countries].sort() };
 }
+
+/**
+ * Minimal structural shape of a DOM event target so keyboard-shortcut helpers stay pure and
+ * unit-testable without DOM typings.
+ */
+export interface KeyboardShortcutTarget {
+  tagName?: string;
+  isContentEditable?: boolean;
+  contentEditable?: string;
+  getAttribute?: (name: string) => string | null;
+  closest?: (selector: string) => unknown;
+}
+
+/** Minimal structural shape of a `KeyboardEvent` needed to resolve search shortcuts. */
+export interface KeyboardShortcutEvent {
+  key: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  isComposing?: boolean;
+  defaultPrevented?: boolean;
+  target?: unknown;
+}
+
+export type SearchShortcutAction = "focus" | "clear" | "blur" | null;
+
+const EDITABLE_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+const EDITABLE_ROLES = new Set(["textbox", "searchbox", "combobox"]);
+const CONTENT_EDITABLE_VALUES = new Set(["", "true", "plaintext-only"]);
+const CONTENT_EDITABLE_SELECTOR =
+  '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
+
+/**
+ * Returns true when `target` is an interactive form/text control where single-character
+ * shortcuts like `/` must not hijack typing.
+ */
+export function isEditableTarget(target: unknown): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as KeyboardShortcutTarget;
+
+  if (typeof el.tagName === "string" && EDITABLE_TAGS.has(el.tagName.toUpperCase())) {
+    return true;
+  }
+  if (el.isContentEditable === true) return true;
+  if (
+    typeof el.contentEditable === "string" &&
+    CONTENT_EDITABLE_VALUES.has(el.contentEditable.toLowerCase())
+  ) {
+    return true;
+  }
+  if (typeof el.getAttribute === "function") {
+    const attr = el.getAttribute("contenteditable");
+    if (attr !== null && CONTENT_EDITABLE_VALUES.has(attr.toLowerCase())) {
+      return true;
+    }
+    const role = el.getAttribute("role");
+    if (role !== null && EDITABLE_ROLES.has(role.toLowerCase())) {
+      return true;
+    }
+  }
+  if (typeof el.closest === "function" && el.closest(CONTENT_EDITABLE_SELECTOR)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Decides what a global `keydown` should do for the dashboard anchor search input (#1042):
+ * - `/` focuses the search input when no modifier (Ctrl/Meta/Alt) is held and focus is not
+ *   already inside an editable control (Shift is allowed because some keyboard layouts type
+ *   `/` with Shift).
+ * - `Escape` clears a non-empty search query (while focused in the search input, or when
+ *   focus is outside other editable controls) and blurs the search input when already empty.
+ */
+export function resolveSearchShortcut(
+  event: KeyboardShortcutEvent,
+  state: { isSearchFocused: boolean; hasQuery: boolean },
+): SearchShortcutAction {
+  if (event.defaultPrevented || event.isComposing) return null;
+  if (event.ctrlKey || event.metaKey || event.altKey) return null;
+
+  if (event.key === "/") {
+    if (state.isSearchFocused || isEditableTarget(event.target)) return null;
+    return "focus";
+  }
+
+  if (event.key === "Escape") {
+    if (state.isSearchFocused) {
+      return state.hasQuery ? "clear" : "blur";
+    }
+    if (state.hasQuery && !isEditableTarget(event.target)) {
+      return "clear";
+    }
+    return null;
+  }
+
+  return null;
+}

@@ -75,6 +75,14 @@ sets all of that up and runs it nightly. Since `/send` is not wired to the servi
 server route `/api/send/payments`, and follows that payment on the `/payments`
 runner.
 
+## Verifying receipts in the browser
+
+`/receipts/[hash]` can re-check a receipt's signature from public Soroban testnet
+RPC data. Set `NEXT_PUBLIC_RECEIPTS_CONTRACT_ID` to the receipts contract, at
+build time. The reader supplies the `submit` transaction hash, or follows a link
+with `?tx=<hash>`. RPC servers keep transactions for a limited time, so an older
+receipt cannot be checked this way.
+
 ## How it talks to the engine
 
 By default the **Run a payment** page calls a local API route

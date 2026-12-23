@@ -115,6 +115,13 @@ export interface AuditEntry extends LogFields {
   /** Whether the quote was pre-fetched / supplied to execute() rather than fetched. */
   readonly quoteSupplied?: boolean;
   /**
+   * Set on a receipt event (RFC 0005): an entry whose `from` and `to` are the
+   * run's current state, recording that a receipt became part of its history.
+   */
+  readonly receiptId?: string;
+  readonly receiptProvenance?: string;
+  readonly receiptStatus?: string;
+  /**
    * Pre-settle gate results, one per configured check: recorded on the
    * transition into `verifying` and again on the one leaving it (`settling`,
    * `failed`, or `recovering` on the way to `held`).
