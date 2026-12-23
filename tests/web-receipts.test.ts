@@ -40,3 +40,27 @@ describe("web receipt page helpers", () => {
     ]);
   });
 });
+
+describe("parallel-market caveat on the fair rate (#913)", () => {
+  const data = (fair: ReceiptPageData["fair"]): ReceiptPageData => ({
+    hash: "0".repeat(64),
+    anchorDomain: "anchor.example",
+    status: "completed",
+    provenance: "unsigned",
+    promised: null,
+    delivered: null,
+    fair,
+    isFixture: true,
+  });
+  const fairDetail = (fair: ReceiptPageData["fair"]) =>
+    buildThreeNumbers(data(fair))[2]!.detail;
+
+  it("qualifies a fair figure in a parallel-market currency", () => {
+    expect(fairDetail({ amount: "100", asset: "NGN" })).toContain("parallel market");
+  });
+
+  it("says nothing for other currencies, or with no figure", () => {
+    expect(fairDetail({ amount: "100", asset: "BRL" })).not.toContain("parallel market");
+    expect(fairDetail(null)).not.toContain("parallel market");
+  });
+});

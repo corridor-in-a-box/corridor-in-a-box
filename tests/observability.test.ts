@@ -3,6 +3,7 @@ import { parseCorridor, type Corridor } from "@corridor/manifest";
 import { createMockAdapter } from "@corridor/adapter-kit";
 import { StaticRouteResolver } from "@corridor/router";
 import {
+  formatLogLine,
   InMemoryAuditLog,
   InMemoryAlerting,
   InMemoryIdempotencyStore,
@@ -648,5 +649,32 @@ describe("request scope in logs and audit", () => {
       requestId: "req-9",
       traceparent: "00-aaaabbbbccccddddeeeeffff00001111-0123456789abcdef-01",
     });
+  });
+});
+
+describe("error causes in structured logs (#973)", () => {
+  const seed = `S${"A".repeat(55)}`;
+
+  it("keeps the cause chain three causes deep", () => {
+    let error = new Error("level 4");
+    for (const level of [3, 2, 1, 0]) error = new Error(`level ${level}`, { cause: error });
+    const line = formatLogLine({ error });
+
+    expect(JSON.parse(line).error.cause.cause.cause.message).toBe("level 3");
+    expect(line).not.toContain("level 4");
+  });
+
+  it("never writes a bearer token, an Authorization header or a secret seed", () => {
+    const cause = Object.assign(new Error(`signing with ${seed}`), { code: "E_SIGN" });
+    const line = formatLogLine({
+      error: new Error("401 for Bearer abc.def-ghi", { cause }),
+      headers: { Authorization: "Basic dXNlcjpwYXNz" },
+      nested: { cause: { authorization: "Bearer zzz", note: `seed=${seed}` } },
+    });
+
+    for (const secret of [seed, "abc.def-ghi", "dXNlcjpwYXNz", "zzz"]) {
+      expect(line).not.toContain(secret);
+    }
+    expect(JSON.parse(line).error.cause.code).toBe("E_SIGN");
   });
 });

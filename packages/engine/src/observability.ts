@@ -46,10 +46,45 @@ export function childLogger(logger: Logger, fields: LogFields): Logger {
   return logger.child ? logger.child(fields) : mergingLogger(logger, fields);
 }
 
+const MAX_CAUSE_DEPTH = 3;
+
+/** Stellar secret seeds and bearer tokens, wherever they appear in a string. */
+function redact(text: string): string {
+  return text
+    .replace(/S[A-Z2-7]{55}/g, "[redacted]")
+    .replace(/\bBearer\s+[^\s"',}]+/gi, "Bearer [redacted]");
+}
+
+function errorFields(error: Error, depth: number): LogFields {
+  const { name, message, cause } = error;
+  const code = (error as { code?: unknown }).code;
+  return {
+    name,
+    message,
+    ...(code !== undefined ? { code } : {}),
+    ...(cause !== undefined && depth < MAX_CAUSE_DEPTH
+      ? { cause: cause instanceof Error ? errorFields(cause, depth + 1) : cause }
+      : {}),
+  };
+}
+
+/**
+ * One log line as JSON. An `Error` keeps its `cause` chain, three causes deep
+ * (plain `JSON.stringify` writes `{}`), and no Authorization header, bearer token
+ * or secret seed is written.
+ */
+export function formatLogLine(fields: LogFields): string {
+  return JSON.stringify(fields, (key, value: unknown) => {
+    if (/^(proxy-)?authorization$/i.test(key)) return "[redacted]";
+    if (value instanceof Error) return errorFields(value, 0);
+    return typeof value === "string" ? redact(value) : value;
+  });
+}
+
 /** Emits one JSON object per line — friendly to log shippers and grep alike. */
 export const consoleLogger: Logger = {
   log(level, msg, fields) {
-    const line = JSON.stringify({ ts: new Date().toISOString(), level, msg, ...fields });
+    const line = formatLogLine({ ts: new Date().toISOString(), level, msg, ...fields });
     if (level === "error") console.error(line);
     else if (level === "warn") console.warn(line);
     else if (level === "debug") (console.debug ?? console.log)(line);

@@ -7,6 +7,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Fixed — work missing from closed issues (#913, #972, #973, #1032)
+
+- The pre-settle quote window now refuses a firm quote with no readable expiry, and one with exactly the margin left.
+- `consoleLogger` keeps an error's `cause` chain (three deep) and redacts Authorization headers, bearer tokens and `S...` seeds. `formatLogLine` is exported.
+- `corridor lint` accepts `--json` (`corridor routes` already did).
+- A fair-rate figure in a parallel-market currency now carries its caveat.
+
 ### Added — `corridor receipts list` (#936)
 
 - Lists the receipts the contract holds for an anchor, with `--limit` and `--json`.

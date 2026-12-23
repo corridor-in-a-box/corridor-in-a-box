@@ -188,6 +188,7 @@ export {
 } from "./gate";
 export {
   consoleLogger,
+  formatLogLine,
   silentLogger,
   childLogger,
   scopedAuditSink,

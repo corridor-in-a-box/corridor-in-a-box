@@ -81,10 +81,26 @@ describe("quoteWindowCheck (quote.window)", () => {
     expect(result.detail).toContain("46s left");
   });
 
-  it("passes when remaining time equals the margin exactly", async () => {
-    const result = await quoteWindowCheck().run(ctxWith({ expiresAt: NOW + 45_000 }, 45));
-    expect(result.passed).toBe(true);
+  // #972: expired from `now >= expiresAt - margin`, to the millisecond.
+  it.each([
+    ["1ms outside the margin", NOW + 45_001, 45, true],
+    ["exactly at the margin", NOW + 45_000, 45, false],
+    ["1ms inside the margin", NOW + 44_999, 45, false],
+    ["exactly at expiry", NOW, 45, false],
+    ["1ms after expiry", NOW - 1, 45, false],
+  ])("%s", async (_name, expiresAt, margin, passed) => {
+    const result = await quoteWindowCheck().run(ctxWith({ expiresAt }, margin));
+    expect(result.passed).toBe(passed);
   });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, undefined])(
+    "refuses, without throwing, an expiry of %s",
+    async (expiresAt) => {
+      const result = await quoteWindowCheck().run(ctxWith({ expiresAt: expiresAt as number }));
+      expect(result.passed).toBe(false);
+      expect(result.code).toBe("PRESETTLE_QUOTE_WINDOW");
+    },
+  );
 
   it("fails when remaining time is below the margin", async () => {
     // 2s left is exactly the incident shape from the issue: alive now,
