@@ -16,3 +16,4 @@ soroban-sdk = { workspace = true }
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
 ed25519-dalek = "3"
+kanatoko = { version = "30", default-features = false, features = ["capture"] }
