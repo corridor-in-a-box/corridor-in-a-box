@@ -1,0 +1,21 @@
+{
+  "network": "testnet",
+  "at": "2026-12-24T21:49:42.281Z",
+  "contractId": "CC4BCBSZFYCABR3ZYOSJLRMO7QTTPAFVR375GBW53ZG4I2WF2WAGDUJG",
+  "signingKey": "GA7XOQAM2PBOE4XARYS2UJI3QQTUHBIXVTAEEEDSCLGLZZNX2YYQJDRI",
+  "currency": "BRL",
+  "sent": "10.00",
+  "promised": "55.25",
+  "delivered": "55.25",
+  "fair": "55.92",
+  "fee": "1.00%",
+  "margin": "1.21%",
+  "total": "2.21%",
+  "transactions": {
+    "payment": "4df2c14d080eab1acea53644f85f07eeae5b19f348a3f918b9e161aba77d9b2c",
+    "bindKey": "f24dd7b9020e2c89ffe1108dd0294ca1c7b320f1e5fc64e2426bcace6fc83022",
+    "publish": "739c95ab4daca4841de5d3df360aa74fb1ada16b0af57b2cad9e5170ec8e3462",
+    "refusedOneDigitChanged": "c61899ec0ce88c893bcbd6f779932503b9e4efe5faeb7d61cba42a492f5510de",
+    "refusedSecondTime": "8b5f9df46ab19acf826fd45bfa57a88536f5924ba3c2a3a6c6de80666c5e90a3"
+  }
+}

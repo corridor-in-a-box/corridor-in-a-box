@@ -32,7 +32,7 @@ export function AnchorCard({
   const copy = anchorCardCopy(anchor, stale);
 
   return (
-    <Card className="flex flex-col gap-4">
+    <Card className="flex min-w-0 flex-col gap-4">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="truncate font-mono text-sm font-semibold">{anchor.domain}</h3>

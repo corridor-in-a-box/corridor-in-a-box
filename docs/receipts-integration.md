@@ -29,10 +29,11 @@ who holds it.
 | Receipt type and schema (`@corridor/receipts`) | Built: `Receipt`, `parseReceipt`, the provenance values (#842).                                                                                                                     |
 | Signature check (`@corridor/receipts`)         | Built: `verifyReceiptSignature(payload, signature, publicKey)` (#845).                                                                                                              |
 | SEP-31 callback route in the service           | Built, but not for receipts: `POST /callbacks/sep31/:corridorId` checks the anchor's signature and wakes the waiting run. It does not keep the body, so no receipt is produced yet. |
-| Receipts contract (`contracts/receipts`)       | Built: `bind_key`, `submit`, `get_receipt`, `receipts_for` (#890, #898). Not deployed for production use.                                                                           |
-| Engine port for storing receipts               | In review: a `ReceiptSink` on `EngineDeps.receipts`, no-op by default (#923).                                                                                                       |
-| Callback receiver, receipt storage, endpoints  | Not built: #855 to #864, #929, #931, #932.                                                                                                                                          |
-| CLI commands                                   | Not built: #933 to #938.                                                                                                                                                            |
+| Receipts contract (`contracts/receipts`)       | Built: `bind_key`, `submit`, `get_receipt`, `receipts_for` (#890, #898). On testnet, see [the receipt demo](../examples/receipt-demo/README.md). Not deployed for production use.   |
+| Receipt storage                                | Built: a `ReceiptSink` on `EngineDeps.receipts`, no-op by default (#923), and a Postgres store.                                                                                     |
+| Service endpoints                              | Built: `GET /payments/:key/receipt` (#931) and `GET /receipts` (#932).                                                                                                              |
+| Per-run callback URLs for receipts             | Not built: #855, #859, #864.                                                                                                                                                        |
+| CLI commands                                   | Built: `receipt show`, `receipt verify`, `receipt submit`, `receipts list` and `keys check`.                                                                                        |
 
 ## Turning receipts on
 
@@ -77,14 +78,14 @@ signature covers those exact bytes, so a re-serialised body no longer verifies.
 
 ### 4. Read receipts back
 
-_Planned_ service endpoints:
+Service endpoints:
 
-| Endpoint                    | Returns                                                   |
-| --------------------------- | --------------------------------------------------------- |
-| `GET /payments/:id/receipt` | The receipt for one payment, with its provenance (#931).  |
-| `GET /receipts`             | A paginated list, filterable by anchor and status (#932). |
+| Endpoint                     | Returns                                                   |
+| ---------------------------- | --------------------------------------------------------- |
+| `GET /payments/:key/receipt` | The receipt for one payment, with its provenance (#931).  |
+| `GET /receipts`              | A paginated list, filterable by anchor and status (#932). |
 
-_Planned_ CLI commands:
+CLI commands:
 
 | Command                                    | What it does                                             |
 | ------------------------------------------ | -------------------------------------------------------- |

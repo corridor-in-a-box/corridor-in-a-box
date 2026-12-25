@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { ReceiptDetail } from "@/components/ReceiptDetail";
 import { ReceiptVerifier } from "@/components/ReceiptVerifier";
+import deployments from "../../../../contracts/deployments.json";
 import { isReceiptHash, type ReceiptPageData } from "@/lib/receipts";
 
 export async function generateMetadata({
@@ -38,7 +39,7 @@ export default async function ReceiptPage({
       {validHash ? (
         <ReceiptVerifier
           hash={hash}
-          contractId={process.env.NEXT_PUBLIC_RECEIPTS_CONTRACT_ID || null}
+          contractId={process.env.NEXT_PUBLIC_RECEIPTS_CONTRACT_ID || deployments.testnet.receipts}
           initialTxHash={typeof tx === "string" ? tx : ""}
         />
       ) : null}

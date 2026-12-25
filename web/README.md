@@ -78,8 +78,9 @@ runner.
 ## Verifying receipts in the browser
 
 `/receipts/[hash]` can re-check a receipt's signature from public Soroban testnet
-RPC data. Set `NEXT_PUBLIC_RECEIPTS_CONTRACT_ID` to the receipts contract, at
-build time. The reader supplies the `submit` transaction hash, or follows a link
+RPC data. It uses the receipts contract in `contracts/deployments.json`; set
+`NEXT_PUBLIC_RECEIPTS_CONTRACT_ID` at build time to use another. `/receipts/demo` shows
+the recorded demonstration in `examples/receipt-demo`. The reader supplies the `submit` transaction hash, or follows a link
 with `?tx=<hash>`. RPC servers keep transactions for a limited time, so an older
 receipt cannot be checked this way.
 

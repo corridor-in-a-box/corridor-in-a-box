@@ -12,6 +12,7 @@
     "rpcUrl": "https://soroban-testnet.stellar.org",
     "registry": "CDFOVONWR3GGMGH2OC7YATRZE64RKSRAS7UMF7R2TSC6LNNO5G32RSX4",
     "attester": "CAHSKTAVHIES6MX2DUGNBA4VDB77WYNKEIZPOT7QX2RMJUL5RUIVKX2L",
+    "receipts": "CC4BCBSZFYCABR3ZYOSJLRMO7QTTPAFVR375GBW53ZG4I2WF2WAGDUJG",
     "deployedAt": "2026-08-08",
     "wasm": {
       "registry": "target/wasm32v1-none/release/corridor_registry.wasm",
