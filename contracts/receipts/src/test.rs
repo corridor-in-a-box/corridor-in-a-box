@@ -7,6 +7,8 @@ use soroban_sdk::{
 };
 use std::format;
 
+mod reflector;
+
 struct Fixture {
     env: Env,
     client: ReceiptsClient<'static>,
@@ -15,7 +17,10 @@ struct Fixture {
 }
 
 fn setup() -> Fixture {
-    let env = Env::default();
+    setup_in(Env::default())
+}
+
+fn setup_in(env: Env) -> Fixture {
     env.mock_all_auths();
     let admin = Address::generate(&env);
     let attester = Address::generate(&env);

@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — receipts contract tested against Reflector's mainnet feed (#908)
+
+- `cargo test` runs `submit` against a saved copy of the mainnet fiat feed, for BRL and NGN.
+- `docs/receipts-fair-rate.md` lists the mainnet feed's currencies, which include NGN, and says what it returns once it stops updating.
+
 ### Added — contract work missing from closed issues (#962, #964, #966, #968, #970, #963)
 
 - **Contracts now build with soroban-sdk 30 and need stellar-cli 30 or later.** See the migration note in `docs/deploy-rehearsal.md`. Nothing has been deployed or upgraded.
