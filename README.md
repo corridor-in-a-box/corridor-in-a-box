@@ -4,6 +4,46 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white)](./.nvmrc)
 
+**When you pay someone abroad, get a receipt the payout company signed and nobody can edit.**
+
+A business sends USDC, and a payout company pays the recipient in local currency. Today the
+business has only its own logs to show what arrived. Here the payout company signs what it
+delivered, the receipt goes on Stellar, and it is stored with the public exchange rate of that
+moment, so anyone can see what the transfer really cost.
+
+It is for businesses and wallets that pay people in other countries, and for the auditors and
+partners who ask them for proof.
+
+**Entry for Stellar Hacks: Full Orbit.** Stellar testnet only, not audited.
+
+```bash
+corepack enable && pnpm install
+pnpm demo:receipt   # checks a published receipt, then tries to cheat; no keys needed
+```
+
+Receipts contract: [`CC4BCBSZFYCABR3ZYOSJLRMO7QTTPAFVR375GBW53ZG4I2WF2WAGDUJG`](https://stellar.expert/explorer/testnet/contract/CC4BCBSZFYCABR3ZYOSJLRMO7QTTPAFVR375GBW53ZG4I2WF2WAGDUJG)
+(source: [`contracts/receipts`](contracts/receipts/src/lib.rs)). From the recorded run in
+[`examples/receipt-demo`](examples/receipt-demo/README.md):
+
+| Step                                               | Result   | Transaction                                                                                                               |
+| -------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------- |
+| A business pays 10.00 test USDC through the engine | Paid     | [`4df2c14d`](https://stellar.expert/explorer/testnet/tx/4df2c14d080eab1acea53644f85f07eeae5b19f348a3f918b9e161aba77d9b2c) |
+| The payout company's signed receipt is published   | Accepted | [`739c95ab`](https://stellar.expert/explorer/testnet/tx/739c95ab4daca4841de5d3df360aa74fb1ada16b0af57b2cad9e5170ec8e3462) |
+| A copy with one digit changed                      | Refused  | [`c61899ec`](https://stellar.expert/explorer/testnet/tx/c61899ec0ce88c893bcbd6f779932503b9e4efe5faeb7d61cba42a492f5510de) |
+| The same receipt, sent a second time               | Refused  | [`8b5f9df4`](https://stellar.expert/explorer/testnet/tx/8b5f9df46ab19acf826fd45bfa57a88536f5924ba3c2a3a6c6de80666c5e90a3) |
+
+In that run the quote promised 55.25 BRL, the payout company signed for 55.25 BRL,
+and the public rate made 55.92 BRL fair. Total cost: 2.21% (1.00% in fees, 1.21% in the exchange rate).
+
+**What is not real yet:** the payout company is a stand-in this project ran, and nobody was paid.
+No real payout company has signed a receipt here. A receipt also proves what the payout company
+said, not that the money reached the recipient ([limits](docs/receipts.md#what-it-does-not-prove)).
+
+**New since the event opened on 14 December 2026:** signed receipts, meaning the contract, the
+signature checks, the commands and this demo. The payment engine below is earlier work.
+
+## The payment engine
+
 An open, **manifest-driven engine for Stellar SEP-31 cross-border corridors**. A
 corridor is _configuration, not code_: the engine runs `quote → comply → settle →
 reconcile → recover` over any standards-compliant anchor pair, and adding a new
@@ -30,9 +70,9 @@ here. The current default resolver lets the open repo run corridors on its own.
 Everything in this repo is publishable as-is.
 
 > No smart contract required. SEP-31 is off-chain orchestration of a single
-> **native** Stellar payment (the settle leg). Soroban only ever enters as an
-> optional, separate on-chain oracle for publishing corridor data — never as part
-> of moving money.
+> **native** Stellar payment (the settle leg). Soroban only ever enters as
+> optional, separate contracts that publish corridor data and signed receipts — never
+> as part of moving money.
 
 **Custody.** The project never holds your funds, or a key that can move them. Each
 business runs the engine against its own account with its own signer. Who holds the

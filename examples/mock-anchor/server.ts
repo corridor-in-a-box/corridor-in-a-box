@@ -71,6 +71,16 @@ export interface MockAnchorOptions {
    * Disabled by default unless `true` or `MOCK_ANCHOR_ENABLE_FAULTS=1|true`.
    */
   enableFaults?: boolean;
+  /** Key that signs status answers, published as `SIGNING_KEY`. Default: a new one. */
+  signingKey?: Keypair;
+  /** Account payments are sent to. Default: a new, unfunded one. */
+  depositKey?: Keypair;
+  /**
+   * Quote and report payouts in another currency: `asset` as in SEP-38
+   * (`iso4217:BRL`) and how much of it one unit of the sell asset buys, before
+   * `quoteFee`. Status answers then carry the payout amounts too.
+   */
+  payout?: { asset: string; rate: string };
 }
 
 export interface MockAnchorFaultConfig {
@@ -91,6 +101,8 @@ interface Tx {
   polls: number;
   /** Polls seen since the payment was marked received; drives the post-receipt statuses. */
   sinceReceived: number | undefined;
+  /** Hash of the Stellar payment, when `markReceived` was given one. */
+  stellarTxHash?: string;
 }
 
 export interface MockAnchor {
@@ -101,7 +113,7 @@ export interface MockAnchor {
   transactionIds(): string[];
   setScenario(scenario: Scenario): void;
   /** Mark one transaction (or, with no id, every open one) as paid. */
-  markReceived(id?: string): void;
+  markReceived(id?: string, stellarTxHash?: string): void;
   close(): Promise<void>;
 }
 
@@ -124,8 +136,20 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
 }
 
 export async function startMockAnchor(opts: MockAnchorOptions = {}): Promise<MockAnchor> {
-  const serverKey = Keypair.random();
-  const depositKey = Keypair.random();
+  const serverKey = opts.signingKey ?? Keypair.random();
+  const depositKey = opts.depositKey ?? Keypair.random();
+  /** What `sell` buys at the payout rate, after the fee, cut to cents. */
+  const payoutFor = (sell: string): string | undefined => {
+    const scaled = [sell, opts.quoteFee ?? "0", opts.payout?.rate ?? "0"].map((n) =>
+      toScaled(n),
+    );
+    const [amount, fee, rate] = scaled.map((s) => (s.ok ? s.value : 0n));
+    if (!opts.payout || amount! <= fee! || rate === 0n) return undefined;
+    const unit = 10n ** BigInt(STROOP_SCALE);
+    const bought = ((amount! - fee!) * rate!) / unit;
+    const cents = bought / (unit / 100n);
+    return `${cents / 100n}.${String(cents % 100n).padStart(2, "0")}`;
+  };
   const txs = new Map<string, Tx>();
   const customers = new Map<string, "ACCEPTED" | "REJECTED">();
   let scenario: Scenario = opts.scenario ?? "happy";
@@ -200,6 +224,16 @@ export async function startMockAnchor(opts: MockAnchorOptions = {}): Promise<Moc
         stellar_account_id: depositKey.publicKey(),
         stellar_memo: tx.memo,
         stellar_memo_type: "text",
+        ...(opts.payout
+          ? {
+              amount_in_asset: `stellar:USDC:${USDC_ISSUER}`,
+              amount_out: payoutFor(tx.amount),
+              amount_out_asset: opts.payout.asset,
+              amount_fee: opts.quoteFee ?? "0",
+              amount_fee_asset: `stellar:USDC:${USDC_ISSUER}`,
+            }
+          : {}),
+        ...(tx.stellarTxHash ? { stellar_transaction_id: tx.stellarTxHash } : {}),
         ...(refunds ? { refunds } : {}),
       },
     };
@@ -365,8 +399,21 @@ export async function startMockAnchor(opts: MockAnchorOptions = {}): Promise<Moc
       const expires = Date.now() + (scenario === "quote_expired" ? -1_000 : 60_000);
       const fee = opts.quoteFee ?? "0.00";
       let buy = sell;
+      let price = "1.00";
       let totalPrice = "1.00";
-      if (opts.quoteFee) {
+      if (opts.payout) {
+        const paidOut = payoutFor(sell);
+        if (!paidOut) return send(res, 400, { error: "sell_amount does not cover the fee" });
+        // SEP-38 prices are the sell asset per unit of the buy asset.
+        const perUnit = (n: string, by: string) => {
+          const [a, b] = [toScaled(n), toScaled(by)];
+          if (!a.ok || !b.ok) return "0";
+          return fromScaled((a.value * 10n ** BigInt(STROOP_SCALE)) / b.value);
+        };
+        buy = paidOut;
+        price = perUnit("1", opts.payout.rate);
+        totalPrice = perUnit(sell, paidOut);
+      } else if (opts.quoteFee) {
         const sellScaled = toScaled(sell);
         const feeScaled = toScaled(fee);
         if (!sellScaled.ok || !feeScaled.ok || sellScaled.value <= feeScaled.value) {
@@ -378,7 +425,7 @@ export async function startMockAnchor(opts: MockAnchorOptions = {}): Promise<Moc
       }
       return send(res, 201, {
         id: `quote-${randomUUID()}`,
-        price: "1.00",
+        price,
         total_price: totalPrice,
         expires_at: new Date(expires).toISOString(),
         sell_asset: body.sell_asset,
@@ -463,9 +510,12 @@ export async function startMockAnchor(opts: MockAnchorOptions = {}): Promise<Moc
     return send(res, 404, { error: "not found" });
   };
 
-  const markReceived = (id?: string) => {
+  const markReceived = (id?: string, stellarTxHash?: string) => {
     for (const tx of id ? [txs.get(id)] : txs.values()) {
-      if (tx && tx.sinceReceived === undefined) tx.sinceReceived = 0;
+      if (tx && tx.sinceReceived === undefined) {
+        tx.sinceReceived = 0;
+        tx.stellarTxHash = stellarTxHash;
+      }
     }
   };
 

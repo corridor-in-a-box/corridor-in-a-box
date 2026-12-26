@@ -1,0 +1,8 @@
+{
+  "id": "9bb688ded693ba1efdcccc08d4ecef34a59ffd71983dae8531882e28ddc5b3ad",
+  "anchorDomain": "stand-in-payouts.example",
+  "host": "127.0.0.1:38475",
+  "timestamp": 1798148949,
+  "signature": "Bo8z+uKQgrJexWUJe9xOWUXmHll8k7xY9pjyzY32/FJiMQqgBi6DSBVlsCcjYapjC2TGkkI780r3OnXSAf7sAQ==",
+  "body": "{\"transaction\":{\"id\":\"tx-831c67df-cf37-4585-ae43-6bafd6ffb867\",\"status\":\"completed\",\"amount_in\":\"10.00\",\"stellar_account_id\":\"GBFYW7HOGFRILHHSORA3U5ESW36LMBOBXSYQ6ACFCBE3PMVFLEKPZNLO\",\"stellar_memo\":\"71190d3dddd14fc4912e\",\"stellar_memo_type\":\"text\",\"amount_in_asset\":\"stellar:USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5\",\"amount_out\":\"55.25\",\"amount_out_asset\":\"iso4217:BRL\",\"amount_fee\":\"0.10\",\"amount_fee_asset\":\"stellar:USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5\",\"stellar_transaction_id\":\"4df2c14d080eab1acea53644f85f07eeae5b19f348a3f918b9e161aba77d9b2c\"}}"
+}

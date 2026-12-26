@@ -5,6 +5,7 @@ import { ThemeToggle } from "./ThemeToggle";
 
 const links = [
   { href: "/", label: "Dashboard" },
+  { href: "/receipts/demo", label: "Receipts" },
   { href: "/send", label: "Send" },
   { href: "/payments", label: "Run a payment" },
   { href: "/rates", label: "Rates" },
@@ -31,7 +32,7 @@ export function Navbar() {
             </Link>
           ))}
           <a
-            href="https://github.com"
+            href="https://github.com/corridor-in-a-box/corridor-in-a-box"
             target="_blank"
             rel="noreferrer"
             aria-label="GitHub (opens in a new tab)"
