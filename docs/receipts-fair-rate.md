@@ -59,6 +59,15 @@ The test contract is `CBG2O77KCX7VH6PA6IF3T7EH6J43K2K4XNZVWRTV77NPXHDXEBOSHWYL`.
 The feed listed EUR, GBP, CHF, CAD, MXN, ARS, BRL, THB and XAU, so NGN receipts
 get no price there.
 
+The mainnet fiat feed, `CBKGPWGKSKZF52CFHMTRR23TBWTPMRDIYZ4O2P5VS65BMHYH4DXMCJZC`
+(also base USD, 14 decimals), does list NGN. Checked on 2026-12-24, its currencies
+were EUR, GBP, CAD, BRL, JPY, CNY, MXN, KRW, TRY, ARS, PEN, VES, CLP, CRC, CDF, COP,
+HKD, INR, NGN, PHP, RUB, ZAR, XAU and KES. It updates every five minutes, but if it
+stops, it goes on answering with its last price: a receipt submitted a week later
+still gets one, and only the stored timestamp shows its age.
+`contracts/receipts/src/test/reflector.rs` runs `submit` against a saved copy of this
+feed.
+
 ## How the numbers are worked out
 
 The cost figure follows the method of the World Bank's

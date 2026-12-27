@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — receipts contract tested against Reflector's mainnet feed (#1212)
+
+- `cargo test` runs `submit` against a saved copy of the mainnet fiat feed, for BRL and NGN.
+- `docs/receipts-fair-rate.md` lists the mainnet feed's currencies, which include NGN, and says what it returns once it stops updating.
+
 ### Added — signed receipts on testnet
 
 - The receipts contract is deployed to testnet and recorded as `receipts` in `contracts/deployments.json`.
