@@ -44,38 +44,40 @@ export default async function Home() {
       {/* Hero */}
       <section className="flex flex-col items-start gap-5 pt-6">
         <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-bg-subtle px-3 py-1 text-xs font-medium text-secondary-text">
-          <Boxes size={13} className="text-blue-600" /> Open SEP-31 corridor engine
+          <Boxes size={13} className="text-blue-600" /> Cross-border payments on Stellar
         </span>
         <h1 className="max-w-3xl text-4xl font-bold tracking-tight sm:text-5xl">
-          A corridor is <span className="text-blue-600">configuration</span>, not code.
+          A payout receipt <span className="text-blue-600">nobody can quietly edit</span>.
         </h1>
         <p className="max-w-2xl text-lg text-secondary-text">
-          A manifest-driven engine for Stellar SEP-31 cross-border corridors. It runs{" "}
-          <code className="rounded bg-bg-subtle px-1.5 py-0.5 text-sm">
-            quote → comply → settle → reconcile → recover
-          </code>{" "}
-          over any standards-compliant anchor pair — adding a corridor is a new YAML file, not a fork.
+          When you pay someone abroad, the payout company signs what it delivered. The receipt is
+          kept on Stellar next to the public exchange rate, so you can prove what arrived and see
+          what the transfer really cost.
         </p>
-        <div className="flex gap-3">
-          <Link href="/payments">
+        <div className="flex flex-wrap gap-3">
+          <Link href="/receipts/demo">
             <Button size="lg">
-              Run a payment <ArrowRight size={18} />
+              Try to change a receipt <ArrowRight size={18} />
             </Button>
           </Link>
-          <Link href="/docs">
+          <Link href="/payments">
             <Button size="lg" variant="secondary">
-              Read the docs
+              Run a payment
             </Button>
           </Link>
         </div>
-      </section>
-
-      <section aria-labelledby="latest-run-heading">
-        <LatestRealRun run={latestReferenceRun()} />
+        <p className="max-w-2xl text-sm text-secondary-text">
+          Testnet only. The receipt in the demonstration comes from a stand-in payout company that
+          this project ran.
+        </p>
       </section>
 
       <section aria-labelledby="latest-receipt-heading">
         <LatestReceipt receipt={latestTestnetReceipt()} />
+      </section>
+
+      <section aria-labelledby="latest-run-heading">
+        <LatestRealRun run={latestReferenceRun()} />
       </section>
 
       {/* Features */}

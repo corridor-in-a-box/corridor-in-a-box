@@ -36,6 +36,7 @@
     "example:stub": "tsx examples/run-stub-adapter.ts",
     "example:plan-and-pay": "tsx examples/plan-and-pay.ts",
     "testnet": "tsx examples/run-testnet.ts",
+    "demo:receipt": "tsx examples/receipt-demo/check.ts",
     "serve": "tsx examples/run-service.ts",
     "rate:collector": "tsx examples/run-rate-collector.ts",
     "rate:summary": "tsx examples/run-rate-summary.ts",

@@ -27,7 +27,12 @@ export function LatestReceipt({ receipt }: { receipt: HistoryReceipt | undefined
       </div>
 
       {!receipt ? (
-        <p className="text-sm text-secondary-text">No testnet receipt has been published yet.</p>
+        <p className="text-sm text-secondary-text">
+          No real payout company has signed a receipt yet.{" "}
+          <Link href="/receipts/demo" className="font-medium text-blue-600 hover:underline">
+            See the demonstration
+          </Link>
+        </p>
       ) : (
         <>
           <dl className="flex flex-col gap-2 border-t border-border pt-3 text-sm sm:flex-row sm:gap-8">

@@ -7,6 +7,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — signed receipts on testnet
+
+- The receipts contract is deployed to testnet and recorded as `receipts` in `contracts/deployments.json`.
+- `pnpm demo:receipt` checks a published receipt, then shows the network refusing a copy with one digit changed and the same receipt sent twice. No keys needed.
+- `/receipts/demo` lets a visitor change one digit and check the signature. The payout company in the demo is a stand-in this project ran.
+- `/receipts/[hash]` uses the deployed contract unless `NEXT_PUBLIC_RECEIPTS_CONTRACT_ID` names another.
+- The mock anchor can sign its status updates with a given key and quote a payout currency.
+
 ### Added — contract work missing from closed issues (#962, #964, #966, #968, #970, #963)
 
 - **Contracts now build with soroban-sdk 30 and need stellar-cli 30 or later.** See the migration note in `docs/deploy-rehearsal.md`. Nothing has been deployed or upgraded.

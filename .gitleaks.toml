@@ -29,6 +29,10 @@ regexes = [
   # The Anchor Platform reference server's testnet distribution account seed,
   # shipped in the public image (examples/fund-testnet-sender.ts).
   '''SAJW2O2NH5QMMVWYAN352OEXS2RUY675A2HPK5HEG2FRR2NXPYA4OLYN''',
+  # examples/receipt-demo/run.json: the stand-in payout company's public key (G...), and
+  # the hash of the testnet transaction that bound it.
+  '''GA7XOQAM2PBOE4XARYS2UJI3QQTUHBIXVTAEEEDSCLGLZZNX2YYQJDRI''',
+  '''f24dd7b9020e2c89ffe1108dd0294ca1c7b320f1e5fc64e2426bcace6fc83022''',
 ]
 
 # The generic high-entropy rule trips on public keys (G...) and fixtures in tests. Only

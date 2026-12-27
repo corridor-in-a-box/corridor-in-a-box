@@ -66,6 +66,10 @@
           "description": "Null until the attester is deployed on this network.",
           "oneOf": [{ "$ref": "#/$defs/contractId" }, { "type": "null" }]
         },
+        "receipts": {
+          "description": "The receipts contract (contracts/receipts). Left out until it is deployed on this network.",
+          "$ref": "#/$defs/contractId"
+        },
         "deployedAt": {
           "description": "UTC date of the first deployment. Required once a contract address is recorded.",
           "type": "string",
