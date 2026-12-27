@@ -36,6 +36,7 @@
     "example:stub": "tsx examples/run-stub-adapter.ts",
     "example:plan-and-pay": "tsx examples/plan-and-pay.ts",
     "testnet": "tsx examples/run-testnet.ts",
+    "demo:receipt": "tsx examples/receipt-demo/check.ts",
     "serve": "tsx examples/run-service.ts",
     "rate:collector": "tsx examples/run-rate-collector.ts",
     "rate:summary": "tsx examples/run-rate-summary.ts",
@@ -84,7 +85,7 @@
     "@eslint/js": "^10.0.1",
     "@opentelemetry/api": "1.9.1",
     "@opentelemetry/api-logs": "0.223.0",
-    "@opentelemetry/sdk-metrics": "2.12.1",
+    "@opentelemetry/sdk-metrics": "2.12.2",
     "@stellar/stellar-sdk": "^17.5.0",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
@@ -101,7 +102,7 @@
     "tsup": "9.0.0",
     "tsx": "^4.23.16",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.76.0",
+    "typescript-eslint": "^8.77.0",
     "vitest": "^2.1.0"
   },
   "packageManager": "pnpm@9.12.0"

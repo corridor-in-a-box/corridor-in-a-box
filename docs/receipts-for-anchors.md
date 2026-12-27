@@ -89,8 +89,9 @@ public key of your seed:
 curl -s https://<your domain>/.well-known/stellar.toml | grep SIGNING_KEY
 ```
 
-The on-chain receipts contract is not deployed yet, so nothing on chain needs your
-attention today. When it is, it will not read your `stellar.toml`. An attester
+The on-chain receipts contract runs on testnet only, for a
+[demonstration](../examples/receipt-demo/README.md), so nothing on chain needs your
+attention today. It does not read your `stellar.toml`. An attester
 binds your domain to a key with `bind_key`, and anyone can read the binding with
 `key_for`. It returns the raw 32-byte key, not the `G...` form. A command that
 compares the two is tracked in
