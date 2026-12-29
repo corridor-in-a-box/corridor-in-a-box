@@ -3,8 +3,8 @@ import { test, expect } from "@playwright/test";
 // The receipt page's content and states (#948). accessibility.spec.ts judges the
 // same views with axe; this spec is about what they say.
 //
-// /receipts/[hash] has no receipt to show until on-chain reads are wired, so the
-// page with figures is /receipts/a11y-fixture: the same <ReceiptDetail>, with
+// /receipts/[hash] does not read testnet while RECEIPTS_A11Y_FIXTURE=1, so the page
+// with figures is /receipts/a11y-fixture: the same <ReceiptDetail>, with
 // labelled fixture data, served only when RECEIPTS_A11Y_FIXTURE=1.
 
 const HASH = "0".repeat(64);

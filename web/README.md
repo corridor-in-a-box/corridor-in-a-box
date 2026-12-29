@@ -58,9 +58,10 @@ with those three wired to fetches the spec answers with `page.route`. That page 
 a 404 unless the server runs with `SEND_A11Y_FIXTURE=1`, which the Playwright config
 sets; a server you start yourself for the checks needs it too.
 
-The receipt pages are checked the same way. `/receipts/[hash]` has no published
-receipt to show yet, so `/receipts/a11y-fixture` renders the receipt detail with
-labelled fixture figures, the corridor receipt list, the lanes overview table and
+The receipt pages are checked the same way. `/receipts/[hash]` reads the
+testnet contract, which a check must not depend on, so with the variable below set it
+finds nothing, and `/receipts/a11y-fixture` renders the receipt detail with labelled
+fixture figures, the corridor receipt list, the lanes overview table and
 the loading, empty and error states. It is a 404 unless the server runs with
 `RECEIPTS_A11Y_FIXTURE=1`, which the Playwright config also sets.
 
@@ -75,14 +76,21 @@ sets all of that up and runs it nightly. Since `/send` is not wired to the servi
 server route `/api/send/payments`, and follows that payment on the `/payments`
 runner.
 
-## Verifying receipts in the browser
+## Showing and verifying receipts
 
-`/receipts/[hash]` can re-check a receipt's signature from public Soroban testnet
+`/receipts/[hash]` reads the receipt and the exchange rate stored with it from the
+receipts contract, on the server (`lib/chain-receipt.ts`). The contract holds no quote,
+so "Promised" stays "Not recorded". If testnet does not answer, the page says so rather
+than "not found". A receipt signed for a reserved `.example` domain is marked as a
+demonstration.
+
+`/receipts/[hash]` can also re-check a receipt's signature from public Soroban testnet
 RPC data. It uses the receipts contract in `contracts/deployments.json`; set
 `NEXT_PUBLIC_RECEIPTS_CONTRACT_ID` at build time to use another. `/receipts/demo` shows
 the recorded demonstration in `examples/receipt-demo`. The reader supplies the `submit` transaction hash, or follows a link
 with `?tx=<hash>`. RPC servers keep transactions for a limited time, so an older
-receipt cannot be checked this way.
+receipt cannot be checked this way. The demonstration receipt can: its signed text is in
+the repo, so its page checks that instead.
 
 ## How it talks to the engine
 

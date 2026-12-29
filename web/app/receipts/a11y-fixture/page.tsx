@@ -13,8 +13,8 @@ import type { LaneReceiptRow } from "@/lib/lanes-receipts-overview";
 import type { ReceiptPageData } from "@/lib/receipts";
 
 // Every receipt view with data in it, for web/e2e/accessibility.spec.ts only
-// (#947). /receipts/[hash] has no receipt to show until on-chain reads land,
-// and the corridor list, lanes overview and loading/error states are not yet
+// (#947). /receipts/[hash] shows only what testnet holds, which a check must not
+// depend on, and the corridor list, lanes overview and loading/error states are not yet
 // mounted on a page, so axe could not otherwise judge them.
 //
 // The figures are labelled fixtures. Nothing here is served unless the server

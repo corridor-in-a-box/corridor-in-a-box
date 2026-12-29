@@ -16,10 +16,24 @@ partners who ask them for proof.
 
 **Entry for Stellar Hacks: Full Orbit.** Stellar testnet only, not audited.
 
+## How to run
+
+You need Node 22.12 or later and an internet connection. No keys, accounts or environment
+variables.
+
 ```bash
 corepack enable && pnpm install
-pnpm demo:receipt   # checks a published receipt, then tries to cheat; no keys needed
+pnpm demo:receipt   # the demo: checks a published receipt, then tries to cheat
 ```
+
+The demo changes one digit of the receipt, then sends the original a second time. Both are real
+testnet transactions, and the network refuses both. To see the receipt in a browser:
+
+```bash
+cd web && pnpm install --ignore-workspace && pnpm dev   # then open localhost:3000/receipts/demo
+```
+
+## What is on Stellar
 
 Receipts contract: [`CC4BCBSZFYCABR3ZYOSJLRMO7QTTPAFVR375GBW53ZG4I2WF2WAGDUJG`](https://stellar.expert/explorer/testnet/contract/CC4BCBSZFYCABR3ZYOSJLRMO7QTTPAFVR375GBW53ZG4I2WF2WAGDUJG)
 (source: [`contracts/receipts`](contracts/receipts/src/lib.rs)). From the recorded run in
@@ -39,8 +53,17 @@ and the public rate made 55.92 BRL fair. Total cost: 2.21% (1.00% in fees, 1.21%
 No real payout company has signed a receipt here. A receipt also proves what the payout company
 said, not that the money reached the recipient ([limits](docs/receipts.md#what-it-does-not-prove)).
 
-**New since the event opened on 14 December 2026:** signed receipts, meaning the contract, the
-signature checks, the commands and this demo. The payment engine below is earlier work.
+**New since the event opened on 14 December 2026:** signed receipts, meaning the contract
+([`contracts/receipts`](contracts/receipts)), the signature checks
+([`packages/receipts`](packages/receipts)), the commands, the receipt pages and this demo. The
+payment engine below is earlier work: `9c687f9` is the last commit before the event opened, so
+`git diff 9c687f9 -- contracts/receipts packages/receipts examples/receipt-demo` shows the core
+of what is new. Outside contributors wrote part of it; `git shortlog -sn 9c687f9..HEAD` lists
+everyone.
+
+**Closest related work:** [Rampart](https://github.com/icylilac/Rampart) also keeps delivery
+receipts on Stellar, written by attesters its admin approves. Here the contract accepts a receipt
+only if the payout company's own signature on it checks out.
 
 ## The payment engine
 

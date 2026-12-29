@@ -19,6 +19,10 @@ export interface ReceiptPageData {
   readonly promised: ReceiptFigure | null;
   readonly delivered: ReceiptFigure | null;
   readonly fair: ReceiptFigure | null;
+  /** The Stellar payment the receipt names, as its signer stated it. */
+  readonly paymentTxHash?: string | null;
+  /** Signed by a stand-in this project ran, not by a real payout company. */
+  readonly isDemonstration?: boolean;
   /** True only for labelled test/example fixtures, never for real contract data. */
   readonly isFixture: boolean;
 }
@@ -36,7 +40,7 @@ export function isReceiptHash(value: string): boolean {
 
 export function formatReceiptFigure(figure: ReceiptFigure | null): string {
   if (!figure) return "Not recorded";
-  return `${figure.amount} ${figure.asset}`;
+  return `${figure.amount} ${figure.asset}`.trim();
 }
 
 export function buildThreeNumbers(data: ReceiptPageData): readonly ReceiptCardEntry[] {
@@ -47,7 +51,9 @@ export function buildThreeNumbers(data: ReceiptPageData): readonly ReceiptCardEn
       key: "promised",
       heading: "Promised",
       value: formatReceiptFigure(data.promised),
-      detail: data.promised?.note ?? "Quoted amount before the transfer started.",
+      detail: data.promised
+        ? (data.promised.note ?? "Quoted amount before the transfer started.")
+        : "No quote is stored with this receipt.",
     },
     {
       key: "delivered",
