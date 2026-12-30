@@ -666,8 +666,9 @@ test.describe("the payment runner (/payments)", () => {
 
 // --- Receipt pages (#947) ---------------------------------------------------
 //
-// /receipts/[hash] as deployed shows either "invalid ID" or "not found", since
-// on-chain reads are not wired yet. /receipts/a11y-fixture renders the same
+// /receipts/[hash] reads the testnet contract. With RECEIPTS_A11Y_FIXTURE=1 it skips
+// that read and finds nothing, so these checks do not need testnet to be up.
+// /receipts/a11y-fixture renders the same
 // receipt detail with labelled fixture figures, plus the corridor receipt list,
 // the lanes overview table and the loading/empty/error states, so axe judges
 // every receipt view. It is a 404 unless RECEIPTS_A11Y_FIXTURE=1.

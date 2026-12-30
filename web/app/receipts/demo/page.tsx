@@ -116,6 +116,10 @@ export default function DemoReceiptPage() {
           >
             Receipts contract
           </a>
+          .{" "}
+          <Link href={`/receipts/${receipt.id}`} className="text-blue-600 hover:underline">
+            See what the contract holds
+          </Link>
           . Run the same checks yourself with <code>pnpm demo:receipt</code>.
         </p>
       </section>

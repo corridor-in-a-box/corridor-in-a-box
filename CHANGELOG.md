@@ -7,6 +7,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — published receipts on their own page
+
+- `/receipts/[hash]` shows the receipt and the exchange rate the testnet contract holds. It used to say "not found" for every receipt.
+- It says so when testnet does not answer, and marks receipts signed by a stand-in as a demonstration.
+- The README has a "How to run" section and names the last commit before Stellar Hacks: Full Orbit opened.
+
 ### Added — receipts contract tested against Reflector's mainnet feed (#1212)
 
 - `cargo test` runs `submit` against a saved copy of the mainnet fiat feed, for BRL and NGN.

@@ -36,6 +36,17 @@ This repository contains **15 TypeScript workspace packages** under `packages/`,
 - `examples/` & `scripts/` — Runnable demos (`pnpm example`, `pnpm example:stub`, `pnpm example:plan-and-pay`), mock anchor, and repo automation.
 - `docs/` — Architecture guides, RFCs, security threat model, key management, and runbooks (`docs/README.md`).
 
+## Run the demo
+
+Needs Node 22.12 or later and internet access. No keys, accounts or environment variables.
+
+```bash
+corepack enable && pnpm install
+pnpm demo:receipt         # checks a published testnet receipt, then submits two copies the network refuses
+```
+
+What it shows, and what is made up, is in [`examples/receipt-demo/README.md`](./examples/receipt-demo/README.md).
+
 ## Verification Commands
 
 ### Single-command workspace check

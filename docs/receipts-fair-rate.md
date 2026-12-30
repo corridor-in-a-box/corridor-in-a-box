@@ -1,9 +1,11 @@
 # Design note: how the fair rate is worked out
 
-- **Status**: Proposed. This note describes how the fair rate on a receipt will be
-  worked out. None of it is built yet: the reference price client (#907), the
-  calculation (#909, #910) and the caveats (#912, #913) are still open issues. The
-  numbers below are a worked example, not output from the code.
+- **Status**: Partly built. The contract stores a reference price with each receipt
+  when a feed is set, [described below](#the-reading-the-contract-can-store), and
+  `pnpm demo:receipt` works out the fair amount from it
+  ([`figures.ts`](../examples/receipt-demo/figures.ts)). The reference price client
+  (#907) and the calculation in the engine (#909, #910) are not built. The worked
+  example below is not output from the code.
 - **Issue**: [#916](https://github.com/corridor-in-a-box/corridor-in-a-box/issues/916)
 - **Design reference**: [RFC 0005 §6, the fair rate](rfcs/0005-signed-receipts.md#6-the-fair-rate)
 

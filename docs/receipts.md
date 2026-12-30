@@ -1,7 +1,9 @@
 # Receipts, in plain words
 
-- **Status**: the design is [RFC 0005](rfcs/0005-signed-receipts.md). Parts of it
-  are built, but **receipts cannot be switched on end to end yet**. See
+- **Status**: the design is [RFC 0005](rfcs/0005-signed-receipts.md). Checking,
+  publishing and reading a signed receipt works on testnet: run
+  `pnpm demo:receipt`. **Not built yet**: collecting receipts automatically from a
+  payout company during a live payment. See
   [what exists today](receipts-integration.md#what-exists-today).
 
 ## What a receipt is

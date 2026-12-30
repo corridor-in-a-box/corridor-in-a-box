@@ -3,7 +3,8 @@ import { ArrowLeft } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
 import { ProvenanceBadge } from "@/components/ProvenanceBadge";
-import { ReceiptEmptyState } from "@/components/ReceiptStates";
+import { ReceiptEmptyState, ReceiptErrorState } from "@/components/ReceiptStates";
+import { buildReceiptExplorerLinks } from "@/lib/receipt-explorer";
 import { getProvenanceMeta } from "@/lib/receipt-provenance";
 import { buildThreeNumbers, type ReceiptPageData } from "@/lib/receipts";
 
@@ -16,11 +17,23 @@ export function ReceiptDetail({
   hash,
   validHash,
   receipt,
+  unavailable = false,
+  contractId = null,
 }: {
   hash: string;
   validHash: boolean;
   receipt: ReceiptPageData | null;
+  /** The network could not be read, so whether the receipt exists is unknown. */
+  unavailable?: boolean;
+  contractId?: string | null;
 }) {
+  const links = receipt
+    ? buildReceiptExplorerLinks({
+        network: "testnet",
+        paymentTxHash: receipt.paymentTxHash,
+        receiptsContractId: contractId,
+      })
+    : [];
   return (
     <div className="flex flex-col gap-8">
       <div>
@@ -39,6 +52,9 @@ export function ReceiptDetail({
             </p>
           </div>
           {receipt?.isFixture ? <Badge variant="warning">Fixture data</Badge> : null}
+          {receipt?.isDemonstration ? (
+            <Badge variant="warning">Demonstration, testnet</Badge>
+          ) : null}
         </div>
       </div>
 
@@ -49,6 +65,11 @@ export function ReceiptDetail({
             A receipt ID must be a 64-character hexadecimal hash.
           </p>
         </Card>
+      ) : unavailable ? (
+        <ReceiptErrorState
+          view="detail"
+          message="Stellar testnet did not answer, so this receipt could not be read. Reload to try again."
+        />
       ) : !receipt ? (
         <ReceiptEmptyState
           view="detail"
@@ -62,7 +83,9 @@ export function ReceiptDetail({
           <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
             <ProvenanceBadge provenance={receipt.provenance} />
             <p className="max-w-[65ch] text-sm text-secondary-text">
-              {getProvenanceMeta(receipt.provenance).explanation}
+              {receipt.isDemonstration
+                ? "Signed by a stand-in payout company this project ran. No real company signed it, and nobody was paid."
+                : getProvenanceMeta(receipt.provenance).explanation}
             </p>
           </div>
           <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -78,6 +101,26 @@ export function ReceiptDetail({
               </Card>
             ))}
           </dl>
+          <p className="mt-4 text-sm text-secondary-text">
+            Signed as <strong className="text-primary-text">{receipt.anchorDomain}</strong>, status{" "}
+            <strong className="text-primary-text">{receipt.status}</strong>.
+          </p>
+          {links.length > 0 ? (
+            <ul className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+              {links.map((link) => (
+                <li key={link.kind}>
+                  <a
+                    href={link.href}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-blue-600 hover:underline"
+                  >
+                    {link.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </section>
       )}
     </div>
