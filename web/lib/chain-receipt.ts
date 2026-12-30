@@ -4,6 +4,7 @@
 // of its own, so those stay "Not recorded" unless the stored rate names the currency.
 
 import { fairRateCaveat } from "../../packages/receipts/src/caveat";
+import { parseStatement, transferCost } from "./receipt-cost";
 import type { ReceiptProvenance } from "./receipt-provenance";
 import type { ReceiptPageData } from "./receipts";
 
@@ -12,6 +13,8 @@ export interface ChainReceiptRecord {
   readonly domain: string;
   readonly status: string;
   readonly amount_out?: string | null;
+  /** Unix seconds. */
+  readonly timestamp?: bigint | number;
   readonly stellar_transaction_id?: string | null;
   /** A contract enum without fields arrives as a one-item list. */
   readonly provenance: readonly string[];
@@ -63,10 +66,13 @@ export function toReceiptPageData(
   hash: string,
   record: ChainReceiptRecord,
   reference: ChainReferencePrice | null,
+  /** The signed text. The caller has checked that it hashes to `hash`. */
+  signedBody: string | null = null,
 ): ReceiptPageData {
   const provenance = PROVENANCE[record.provenance[0] ?? ""];
   if (!provenance) throw new Error(`unknown provenance: ${record.provenance.join(",")}`);
   const rate = reference ? perDollar(reference) : null;
+  const signed = signedBody ? parseStatement(signedBody) : null;
   const caveat = reference ? fairRateCaveat(reference.currency) : undefined;
   return {
     hash,
@@ -78,9 +84,7 @@ export function toReceiptPageData(
       ? {
           amount: record.amount_out,
           asset: reference?.currency ?? "",
-          note: reference
-            ? "What the payout company signed for."
-            : "What the payout company signed for. The contract does not store the currency.",
+          note: reference ? undefined : "The contract does not store the currency.",
         }
       : null,
     fair:
@@ -93,22 +97,39 @@ export function toReceiptPageData(
               .join(" "),
           }
         : null,
+    sent: signed ? { amount: signed.amountIn, asset: signed.assetIn } : null,
+    fee: signed ? { amount: signed.fee, asset: signed.feeAsset } : null,
+    cost:
+      signed && reference && rate && signed.assetOut === reference.currency
+        ? transferCost(signed, reference.price, reference.decimals)
+        : null,
+    signedAt: record.timestamp ? new Date(Number(record.timestamp) * 1000).toISOString() : null,
     paymentTxHash: record.stellar_transaction_id ?? null,
     isDemonstration: isDemonstrationDomain(record.domain),
     isFixture: false,
   };
 }
 
-/** A network failure is reported as one, never as "not found". */
+async function hashesTo(body: string, id: string): Promise<boolean> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
+  return Buffer.from(digest).toString("hex") === id;
+}
+
+/**
+ * A network failure is reported as one, never as "not found". `signedBody` is used only
+ * if it hashes to the receipt ID, so it cannot say anything the company did not sign.
+ */
 export async function lookUpReceipt(
   hash: string,
   source: ReceiptRecordSource,
+  signedBody: string | null = null,
 ): Promise<ReceiptLookup> {
   const id = hash.toLowerCase();
   try {
     const [record, reference] = await Promise.all([source.record(id), source.reference(id)]);
     if (!record) return { state: "missing" };
-    return { state: "found", receipt: toReceiptPageData(id, record, reference) };
+    const body = signedBody && (await hashesTo(signedBody, id)) ? signedBody : null;
+    return { state: "found", receipt: toReceiptPageData(id, record, reference, body) };
   } catch {
     return { state: "unavailable" };
   }

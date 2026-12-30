@@ -1,7 +1,9 @@
+import Link from "next/link";
 import { CircleCheck, CircleSlash, Clock, ExternalLink } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import type { ReferenceRun } from "@/lib/reference-runs";
+import { transactionPath } from "@/lib/transactions";
 
 const WHEN = new Intl.DateTimeFormat("en-GB", {
   dateStyle: "medium",
@@ -65,11 +67,14 @@ export function LatestRealRun({ run }: { run: ReferenceRun | undefined }) {
                 {run.txHashes.length === 0
                   ? "none recorded"
                   : run.txHashes.map((hash) => (
-                      <RunLink key={hash} href={`https://stellar.expert/explorer/testnet/tx/${hash}`}>
-                        <span className="font-mono">
-                          {hash.slice(0, 8)}…{hash.slice(-8)}
-                        </span>
-                      </RunLink>
+                      <Link
+                        key={hash}
+                        href={transactionPath(hash)}
+                        className="text-accent hover:underline"
+                      >
+                        See the payment
+                        <span className="sr-only"> {hash.slice(0, 8)}</span>
+                      </Link>
                     ))}
               </dd>
             </div>

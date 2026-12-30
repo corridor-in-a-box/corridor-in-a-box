@@ -9,6 +9,8 @@ import generated from "./generated/testnet-receipts.json";
 import { RECEIPT_PROVENANCE_VALUES, type ReceiptProvenance } from "./receipt-provenance";
 import { isReceiptHash } from "./receipts";
 
+export { assetCode } from "./money-text";
+
 export interface HistoryAmount {
   readonly asset: string;
   readonly amount: string;
@@ -49,10 +51,4 @@ export function latestTestnetReceipt(
       (latest, receipt) => (latest && latest.timestamp > receipt.timestamp ? latest : receipt),
       undefined,
     );
-}
-
-/** "stellar:USDC:G…" and "iso4217:BRL" → the code a person would recognise. */
-export function assetCode(asset: string): string {
-  const [scheme, code] = asset.split(":");
-  return code && (scheme === "stellar" || scheme === "iso4217") ? code : asset;
 }

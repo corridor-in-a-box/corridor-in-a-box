@@ -84,6 +84,11 @@ so "Promised" stays "Not recorded". If testnet does not answer, the page says so
 than "not found". A receipt signed for a reserved `.example` domain is marked as a
 demonstration.
 
+`/transactions/[hash]` says what one transaction did in plain words, from Stellar's public
+Horizon API (`lib/transactions.ts`, `lib/transaction-source.ts`), so nobody has to read a
+block explorer. For a refused receipt it checks the signature again to say why. Add
+`?network=public` for mainnet.
+
 `/receipts/[hash]` can also re-check a receipt's signature from public Soroban testnet
 RPC data. It uses the receipts contract in `contracts/deployments.json`; set
 `NEXT_PUBLIC_RECEIPTS_CONTRACT_ID` at build time to use another. `/receipts/demo` shows
