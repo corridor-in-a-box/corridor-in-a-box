@@ -118,3 +118,117 @@ body {
   color: var(--secondary-text);
   margin: 1rem 0;
 }
+
+/* The receipt slip (components/receipt/ReceiptSlip.tsx). Paper stays paper in the
+   dark theme, so its colours are fixed; every pair is at least 4.5:1. */
+.slip-stage {
+  border-radius: 1.5rem;
+  background: color-mix(in oklab, var(--accent) 9%, var(--background));
+}
+.dark .slip-stage {
+  background: color-mix(in oklab, var(--accent) 22%, var(--background));
+}
+.slip-shadow {
+  filter: drop-shadow(0 1px 1px rgb(16 24 43 / 0.08)) drop-shadow(0 14px 24px rgb(16 24 43 / 0.14));
+}
+.slip {
+  --tooth: 7px;
+  color: #10182b;
+  background: #fff;
+  border-radius: 0.5rem 0.5rem 0 0;
+  overflow: hidden;
+  /* A torn bottom edge: a row of triangles cut out of the paper. */
+  mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) 50% /
+    calc(2 * var(--tooth)) 100%;
+}
+.slip-muted {
+  color: #55607a;
+}
+.slip-rule {
+  border-top: 1.5px dashed #cdd5e3;
+}
+.slip-strip {
+  background: #10182b;
+  color: #fff;
+  padding: 0.5rem 1.75rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+.slip-amount {
+  font-size: clamp(2.25rem, 1.2rem + 5vw, 3.5rem);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.slip-amount-altered {
+  color: #b42318;
+}
+.slip-bar {
+  height: 0.5rem;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #e5484d;
+}
+.slip-bar > span {
+  display: block;
+  height: 100%;
+  background: #0b6b3a;
+  border-right: 2px solid #fff;
+}
+.slip-seal {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 5.75rem;
+  height: 5.75rem;
+  padding: 0.5rem;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  outline: 1px solid currentColor;
+  outline-offset: -7px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.15;
+  text-align: center;
+  rotate: -9deg;
+  color: #55607a;
+}
+.slip-seal[data-tone="good"] {
+  color: #0b6b3a;
+}
+.slip-seal[data-tone="bad"] {
+  color: #b42318;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .slip-seal {
+    animation: seal-press 260ms cubic-bezier(0.2, 0.9, 0.3, 1);
+  }
+}
+@keyframes seal-press {
+  from {
+    opacity: 0;
+    scale: 1.5;
+  }
+}
+
+/* Printing a receipt prints the slip, not the site around it. */
+@media print {
+  body > header,
+  body > footer,
+  .no-print {
+    display: none !important;
+  }
+  .slip-stage {
+    background: none;
+  }
+  .slip-shadow {
+    filter: none;
+  }
+  .slip {
+    border: 1px solid #cdd5e3;
+    mask: none;
+    print-color-adjust: exact;
+  }
+}

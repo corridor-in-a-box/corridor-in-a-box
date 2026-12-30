@@ -35,9 +35,13 @@ const RECEIPT: ReceiptPageData = {
   anchorDomain: "anchor.example.com",
   status: "completed",
   provenance: "anchor-signed",
+  sent: { amount: "20.00", asset: "USDC" },
+  fee: { amount: "0.20", asset: "USDC" },
   promised: { amount: "100.00", asset: "BRL" },
-  delivered: { amount: "99.40", asset: "BRL", note: "Fixture: anchor-reported payout." },
+  delivered: { amount: "99.40", asset: "BRL" },
   fair: null,
+  cost: { fair: "101.00", fee: "1.00%", margin: "1.58%", total: "2.58%" },
+  signedAt: "2026-12-20T10:00:00.000Z",
   isFixture: true,
 };
 

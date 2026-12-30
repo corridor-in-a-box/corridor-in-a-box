@@ -699,10 +699,19 @@ test.describe("receipt pages (/receipts)", () => {
     await expectAccessible(page, "receipt views");
   });
 
+  test("the demonstration receipt and a transaction pass axe", async ({ page }) => {
+    await page.goto("/receipts/demo");
+    await expectAccessible(page, "demonstration receipt");
+    await page.goto(`/transactions/${"b2".repeat(32)}`);
+    await page.getByText("Technical details").click();
+    await expectAccessible(page, "transaction");
+  });
+
   test("every receipt shown says how strong it is", async ({ page }) => {
     await page.goto(RECEIPT_FIXTURE_PAGE);
-    // Once beside the detail figures, once on each of the two listed receipts.
-    await expect(page.getByText("Anchor signed", { exact: true })).toHaveCount(2);
+    // The seal on the slip, then a badge on each of the two listed receipts.
+    await expect(page.getByText("Signed", { exact: true })).toHaveCount(1);
+    await expect(page.getByText("Anchor signed", { exact: true })).toHaveCount(1);
     await expect(page.getByText("Unsigned", { exact: true })).toHaveCount(1);
     await expect(page.getByText(/The anchor cannot later deny this statement/)).toBeVisible();
   });
@@ -710,8 +719,14 @@ test.describe("receipt pages (/receipts)", () => {
   test("the figures are a term/value list a screen reader can pair up", async ({ page }) => {
     await page.goto(RECEIPT_FIXTURE_PAGE);
     const terms = page.locator("dl dt");
-    await expect(terms).toHaveText(["Promised", "Delivered", "Fair rate"]);
-    await expect(page.locator("dl dd").first()).toHaveText("100.00 BRL");
+    await expect(terms).toHaveText([
+      "Delivered",
+      "Sent",
+      "Fee",
+      "Promised",
+      "Worth at the public rate",
+    ]);
+    await expect(page.locator("dl dd").first()).toHaveText("R$99.40");
     const table = page.getByRole("table", { name: "Receipts published per lane" });
     await expect(table.getByRole("columnheader")).toHaveCount(3);
     await expect(table.getByRole("rowheader")).toHaveCount(2);
@@ -729,15 +744,16 @@ test.describe("receipt pages (/receipts)", () => {
     expect(outline).toBe("solid");
 
     const names: string[] = [];
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 6; i += 1) {
       await page.keyboard.press("Tab");
       names.push(await focusedName(page));
     }
-    expect(names.slice(0, 2)).toEqual([
+    expect(names.slice(0, 2)).toEqual(["Copy link", "Print or save as PDF"]);
+    expect(names.slice(2, 4)).toEqual([
       `Receipt ${"3f".repeat(6)}, completed`,
       `Receipt ${"a1".repeat(6)}, pending`,
     ]);
-    expect(names.slice(2, 4)).toEqual(["USDC → BRL", "NGN → CNY"]);
+    expect(names.slice(4, 6)).toEqual(["USDC → BRL", "NGN → CNY"]);
   });
 
   test.describe("in the dark theme", () => {

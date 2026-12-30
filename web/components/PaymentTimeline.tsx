@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
-import { ExternalLink } from "lucide-react";
+import Link from "next/link";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
-import { isTxHash, txUrl } from "@/lib/explorer";
+import { isTxHash } from "@/lib/explorer";
+import { transactionPath } from "@/lib/transactions";
 import {
   OUTCOME_TEXT,
   STEP_TEXT,
@@ -208,18 +209,11 @@ export function PaymentTimeline({
 
         {hash && (
           <div className="rounded-lg bg-bg-subtle px-3 py-2 text-xs">
-            <span className="text-secondary-text">settlement tx: </span>
+            <span className="text-secondary-text">settled on Stellar: </span>
             {isTxHash(hash) ? (
-              <a
-                href={txUrl(network, hash)}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 font-mono break-all underline"
-              >
-                {hash}
-                <ExternalLink size={12} aria-hidden="true" />
-                <span className="sr-only">(opens stellar.expert in a new tab)</span>
-              </a>
+              <Link href={transactionPath(hash, network)} className="font-medium underline">
+                See the payment
+              </Link>
             ) : (
               <span className="font-mono break-all">{hash}</span>
             )}

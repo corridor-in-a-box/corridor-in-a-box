@@ -7,6 +7,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Fixed — `pnpm example` completes again
+
+- It sent 100 USDC through a corridor capped at 10 until proven, so the engine refused it. It now sends 10, exits with an error if the payment fails, and runs in CI.
+
+### Changed — receipts people can read
+
+- Receipts look like receipts: the amount paid out, the fee, the public rate and what the transfer cost out of every $100. They can be printed or saved as a PDF.
+- On the demonstration receipt a visitor changes the amount on the receipt itself, and its seal turns to "Not genuine".
+- New `/transactions/[hash]` page says in plain words what a transaction did and why a receipt was refused. Payment and receipt pages link there instead of to stellar.expert.
+
 ### Added — published receipts on their own page
 
 - `/receipts/[hash]` shows the receipt and the exchange rate the testnet contract holds. It used to say "not found" for every receipt.

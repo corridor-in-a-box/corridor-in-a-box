@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import demo from "../examples/receipt-demo/receipt.json";
 import {
   isDemonstrationDomain,
   lookUpReceipt,
@@ -7,7 +8,7 @@ import {
   type ChainReferencePrice,
   type ReceiptRecordSource,
 } from "../web/lib/chain-receipt";
-import { buildThreeNumbers } from "../web/lib/receipts";
+import { buildSlip } from "../web/lib/receipts";
 
 const HASH = "9b".repeat(32);
 const RECORD: ChainReceiptRecord = {
@@ -42,24 +43,24 @@ async function found(record: ChainReceiptRecord, reference: ChainReferencePrice 
 describe("reading a published receipt for /receipts/[hash]", () => {
   it("shows what the contract holds, and no quote, which it does not hold", async () => {
     const receipt = await found(RECORD, REFERENCE);
-    expect(buildThreeNumbers(receipt).map((n) => n.value)).toEqual([
-      "Not recorded",
-      "55.25 BRL",
-      "5.64 BRL per USD",
+    const slip = buildSlip(receipt);
+    expect(slip.delivered).toBe("R$55.25");
+    expect(slip.lines.map((l) => [l.term, l.value])).toEqual([
+      ["Promised", "Not recorded"],
+      ["Public rate", "5.64 BRL per USD"],
     ]);
-    expect(buildThreeNumbers(receipt)[0]!.detail).toBe(
-      "No quote is stored with this receipt.",
-    );
+    // Without the signed text the currency sent is unknown, so there is no cost to claim.
+    expect(slip.cost).toBeNull();
     expect(receipt.provenance).toBe("anchor-signed");
     expect(receipt.isFixture).toBe(false);
   });
 
   it("does not guess a currency or a rate the contract did not store", async () => {
     const receipt = await found(RECORD, null);
-    const [, delivered, fair] = buildThreeNumbers(receipt);
-    expect(delivered!.value).toBe("55.25");
-    expect(delivered!.detail).toContain("does not store the currency");
-    expect(fair!.value).toBe("Not recorded");
+    const slip = buildSlip(receipt);
+    expect(slip.delivered).toBe("55.25");
+    expect(slip.notes.join(" ")).toContain("does not store the currency");
+    expect(slip.lines.at(-1)!.value).toBe("Not recorded");
   });
 
   it("gives no dollar rate for a feed whose base currency is unknown", () => {
@@ -69,7 +70,29 @@ describe("reading a published receipt for /receipts/[hash]", () => {
 
   it("carries the parallel-market caveat", async () => {
     const receipt = await found(RECORD, { ...REFERENCE, currency: "NGN" });
-    expect(buildThreeNumbers(receipt)[2]!.detail).toContain("parallel market");
+    expect(buildSlip(receipt).notes.join(" ")).toContain("parallel market");
+  });
+
+  it("works out the cost from the signed text, but only the text of this receipt", async () => {
+    const id = demo.id;
+    const known = await lookUpReceipt(id, source(RECORD), demo.body);
+    if (known.state !== "found") throw new Error(known.state);
+    expect(known.receipt.cost).toEqual({
+      fair: "55.92",
+      fee: "1.00%",
+      margin: "1.21%",
+      total: "2.21%",
+    });
+    expect(known.receipt.sent).toEqual({ amount: "10.00", asset: "USDC" });
+
+    const altered = await lookUpReceipt(
+      id,
+      source(RECORD),
+      demo.body.replace("10.00", "90.00"),
+    );
+    if (altered.state !== "found") throw new Error(altered.state);
+    expect(altered.receipt.sent).toBeNull();
+    expect(altered.receipt.cost).toBeNull();
   });
 
   it("marks a receipt signed for a reserved domain as a demonstration", async () => {
