@@ -61,7 +61,7 @@ async function main(): Promise<void> {
     corridorId: corridor.id,
     sender: { id: "sender-1", jurisdiction: "US" },
     recipient: { id: "recipient-1", jurisdiction: "US" },
-    sourceAmount: { asset: "USDC", amount: "100.00" },
+    sourceAmount: { asset: "USDC", amount: "10.00" },
   };
 
   const dryRun = process.argv.includes("--dry-run");
@@ -89,6 +89,7 @@ async function main(): Promise<void> {
     console.log(`  audit:       ${audit.entries.length} transitions recorded`);
   } else {
     console.log(`✗ payment failed: ${result.error.code} — ${result.error.message}`);
+    process.exitCode = 1;
   }
 
   // Replaying the same idempotencyKey must NOT settle twice.

@@ -143,6 +143,7 @@ jobs:
       - run: pnpm test:coverage
       # Plan a route across in-process mock anchors and pay the top option end to
       # end (examples/plan-and-pay.ts). Loopback only, so it needs no network.
+      - run: pnpm example
       - run: pnpm example:plan-and-pay
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() }}
