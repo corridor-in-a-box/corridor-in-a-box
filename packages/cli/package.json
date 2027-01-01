@@ -59,7 +59,7 @@
     "@corridor/sep31": "workspace:*",
     "@corridor/stellar": "workspace:*",
     "@corridor/types": "workspace:*",
-    "ajv": "^8.20.0",
+    "ajv": "^8.21.0",
     "ajv-formats": "^3.0.1",
     "pg": "^8.23.1",
     "yaml": "^2.9.1",
